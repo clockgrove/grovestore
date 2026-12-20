@@ -1,0 +1,164 @@
+# Concepts
+
+The ideas behind GroveStore, each explained once. For exact signatures see the [API reference](reference.md); for task-sized examples see [Recipes](recipes.md).
+
+## Blobs and hashes
+
+A blob is a run of bytes. Its key is its hash: the lowercase SHA-256 hex of the bytes, 64 characters. Three things follow:
+
+- The same bytes are always the same blob. Storing them twice returns the same hash and stores nothing new.
+- A blob never changes. New content is a new blob with a new hash.
+- A reader can check what it got. GroveStore does this on every read (see [Integrity](#integrity)).
+
+Every method that takes a hash refuses one that is not 64 lowercase hex characters with `invalid_input`, before any I/O.
+
+## Stores and URIs
+
+A store is a place that holds blobs. You open one by URI, and the URI's scheme picks the adapter that serves it:
+
+| URI                                                                        | Store                       |
+| -------------------------------------------------------------------------- | --------------------------- |
+| `file:///srv/media`                                                        | a local folder              |
+| `https://cdn.example.com/media`                                            | a web host, read only       |
+| `s3://my-bucket/media?region=us-east-1`                                    | an AWS S3 bucket and prefix |
+| `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com` | a Cloudflare R2 bucket      |
+
+Each store keeps a blob at `<base>/sha256/<hash>`, so one layout serves all three. A scheme with no adapter fails `unknown_scheme`, and the error lists the schemes that are available.
+
+```ts
+import { openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("https://cdn.example.com/media");
+console.log(store.uri); // https://cdn.example.com/media
+
+try {
+  await openBlobStore("gs://my-bucket/media");
+} catch (error) {
+  console.log((error as Error).message); // No store adapter serves "gs"; available schemes: file, https, s3
+}
+```
+
+`openBlobStore` builds a fresh set of adapters on each call. To open many stores with the same adapters and credential sources, build one `StoreRegistry` and call its `open` ([reference](reference.md#storeregistry)).
+
+## Operations
+
+Every store has the same methods. Which of them work depends on the store.
+
+- **Always present:** `describe`, `put`, `get`, `has`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
+- **Present only when the adapter offers them:** `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. None of the built-in adapters offers `share`.
+
+## Integrity
+
+GroveStore hashes every read and compares the result with the hash you asked for. On a difference you get `hash_mismatch` with `details.hash` (asked for) and `details.actual` (what came back). A damaged file, a tampering server or a faulty adapter never hands you wrong bytes.
+
+- `get` and `getFile` fail and return nothing. `getFile` writes to a temporary file beside the target and moves it into place only after the hash checks out, so the target path is untouched on failure.
+- `getStream` hands out every chunk but the last, then errors `hash_mismatch` instead of ending. Treat a stream's bytes as good only once it ends cleanly.
+- Writes are checked too. `putStream` takes the hash and size up front and fails `hash_mismatch` if the bytes differ, leaving nothing under the key.
+
+## Streaming and memory
+
+| Method      | Takes or gives                              | Memory                  |
+| ----------- | ------------------------------------------- | ----------------------- |
+| `put`       | a `Uint8Array`, returns its hash            | the whole blob          |
+| `get`       | a hash, returns a `Uint8Array`              | the whole blob          |
+| `putFile`   | a file path, returns its hash               | flat on `file` and `s3` |
+| `getFile`   | a hash and a target path                    | flat on `file` and `s3` |
+| `putStream` | a hash, a web `ReadableStream` and its size | flat on `file` and `s3` |
+| `getStream` | a hash, returns a web `ReadableStream`      | flat on `file` and `s3` |
+
+`file` and `s3` stream natively. `https`, and any adapter without its own `putStream` or `getStream`, holds a whole blob in memory while the store streams it.
+
+`putStream` needs the hash before the bytes arrive. Use it when the hash is already known, such as a client that sends it with an upload. When it is not, use `putFile` (it hashes the file first) or `put`. A stream you pass to `putStream` is read once.
+
+## describe(): what this store lets you do
+
+`describe()` reports who the store acts as and the state of each operation, so an app can hide an upload button the caller cannot use.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore(pathToFileURL("media").href);
+const description = await store.describe();
+console.log(description.scheme); // file
+console.log(description.auth); // local
+console.log(description.operations.put.state); // allowed
+console.log(description.operations.put.learnedBy); // probe
+console.log(description.operations.share.state); // unsupported
+```
+
+Each operation has a `state`:
+
+| `state`       | Meaning                                                    |
+| ------------- | ---------------------------------------------------------- |
+| `allowed`     | the store lets this caller do it                           |
+| `denied`      | the store has it and refuses this caller                   |
+| `unsupported` | the store has no such operation                            |
+| `unknown`     | the store has it, and nothing has said yet whether you may |
+
+and a `learnedBy` that says how the state is known:
+
+| `learnedBy`  | Source                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| `adapter`    | the adapter states it from what the store is                                               |
+| `probe`      | the adapter checked (a folder's permissions), or a call showed it (success or `forbidden`) |
+| `credential` | the credential answer listed which operations it permits                                   |
+
+The store keeps what it learns. A call that succeeds marks its operation `allowed`; one that fails `forbidden` marks it `denied`. The latest thing learned wins over the adapter's own report. `put`, `putStream` and `putFile` count as `put`; `get`, `getStream` and `getFile` count as `get`.
+
+The description also carries `uri` and `scheme`, `identity` (the OS user, an access key id or caller ARN, or `anonymous`), `auth` (`none`, `local`, `bearer`, `basic` or `key`) and, when the adapter knows, `versioning` (`on`, `off` or `unknown`: whether the store keeps old versions of an object).
+
+## Errors
+
+Every failure is a `StoreError` with a `kind`, a `message`, a `details` object and, when there is one, a `cause`. Branch on `kind`, never on `message`.
+
+| Kind                | When                                                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_input`     | a URI the adapter refuses, a hash that is not 64 lowercase hex, or bytes, a stream, a size or a file that cannot be used  |
+| `unknown_scheme`    | no adapter serves the URI's scheme                                                                                        |
+| `not_found`         | the store has no blob with that hash                                                                                      |
+| `hash_mismatch`     | the bytes read or written do not match the hash (or, for a write, the size)                                               |
+| `unauthenticated`   | the store needs a credential that no source gave, or rejected the one it got                                              |
+| `forbidden`         | the store refuses this caller the operation                                                                               |
+| `unsupported`       | the store does not offer the operation, or a needed package is not installed                                              |
+| `unavailable`       | the store could not be used or reached; any non-`StoreError` an adapter throws becomes this, with the original as `cause` |
+| `credential_failed` | a credential source threw, or answered with a kind the adapter cannot use                                                 |
+| `expired`           | a credential or session token has lapsed                                                                                  |
+
+```ts
+import { pathToFileURL } from "node:url";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore(pathToFileURL("media").href);
+try {
+  await store.get("0".repeat(64));
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+  console.log(error.kind); // not_found
+  console.log(error.details.hash); // 0000000000000000000000000000000000000000000000000000000000000000
+}
+```
+
+`STORE_ERROR_KINDS` lists every kind, for exhaustive handling.
+
+## Credential sources
+
+A store that needs a secret asks your credential sources for one. The adapter never reads environment variables or files on its own, so you decide where secrets live: the environment, a secret manager, a token you mint per request.
+
+A source is a `name` and a `resolve(request)` function:
+
+- `request` carries the store's `scheme` and `uri` (without credentials), `accepts` (the credential kinds the adapter can use, in its order of preference) and `operations` (what the adapter means to do with it).
+- `resolve` returns one answer, or `undefined` to pass to the next source:
+  - `{ kind: "bearer", token, identity?, expiresAt?, operations? }`
+  - `{ kind: "basic", username, password, identity?, operations? }`
+  - `{ kind: "key", id, secret, sessionToken?, expiresAt?, identity?, operations? }`
+
+Sources are asked in the order you list them, and the first answer wins.
+
+- An answer whose `kind` is not in `accepts` fails `credential_failed`.
+- A `StoreError` a source throws reaches the caller unchanged; throw one of kind `unauthenticated`, `forbidden` or `credential_failed` to stop the search.
+- Anything else a source throws becomes `credential_failed`, naming the source, with the thrown value as `cause`.
+- `operations` in an answer tells `describe()` which operations the credential permits (see [Scoped keys](recipes.md#show-what-a-scoped-key-permits)).
+- `expiresAt` tells the adapter when to ask again. The `s3` adapter asks its sources for a fresh key once the held one lapses.
+
+What no answer means is up to the adapter. `s3` fails `unauthenticated` when it opens; `https` never asks and never sends a credential; `file` never asks.

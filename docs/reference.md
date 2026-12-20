@@ -1,0 +1,252 @@
+# API reference
+
+Everything `@clockgrove/grovestore` exports. The package is ESM only and ships its own type declarations. For the ideas behind these see [Concepts](concepts.md).
+
+- [Exports](#exports)
+- [openBlobStore](#openblobstore)
+- [BlobStore](#blobstore)
+- [StoreDescription](#storedescription)
+- [StoreError](#storeerror)
+- [StoreRegistry](#storeregistry)
+- [Credential types](#credential-types)
+- [Adapter types](#adapter-types)
+- [Built-in adapters](#built-in-adapters)
+- [runStoreSuite](#runstoresuite)
+- [withStoreFaults](#withstorefaults)
+- [Versioning](#versioning)
+
+## Exports
+
+| Export              | Kind     | What it is                                                          |
+| ------------------- | -------- | ------------------------------------------------------------------- |
+| `openBlobStore`     | function | Opens a store by URI with the built-in adapters plus any you pass   |
+| `StoreRegistry`     | class    | A reusable set of adapters and credential sources that opens stores |
+| `StoreError`        | class    | The error every store call throws                                   |
+| `isStoreError`      | function | `true` when a value is a `StoreError`                               |
+| `STORE_ERROR_KINDS` | constant | Every `StoreErrorKind`, in a fixed order                            |
+| `STORE_OPERATIONS`  | constant | `["put", "get", "has", "list", "remove", "share"]`                  |
+| `fileAdapter`       | adapter  | The built-in `file` adapter                                         |
+| `httpsAdapter`      | adapter  | The built-in `https` adapter                                        |
+| `s3Adapter`         | adapter  | The built-in `s3` adapter                                           |
+| `createS3Adapter`   | function | Builds an `s3` adapter with a custom SDK request handler            |
+| `S3_SDK_PACKAGES`   | constant | `["@aws-sdk/client-s3", "@aws-sdk/lib-storage"]`                    |
+| `S3_SDK_VERSION`    | constant | The exact SDK version the `s3` adapter needs, `"3.1194.0"`          |
+| `runStoreSuite`     | function | Runs the conformance checks against an adapter                      |
+| `withStoreFaults`   | function | Wraps an adapter so chosen calls fail with a chosen error kind      |
+
+Types: `AdapterContext`, `AuthKind`, `BlobStore`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutStreamOptions`, `ShareOptions`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `Versioning`.
+
+## openBlobStore
+
+```ts
+import type { BlobStore, OpenBlobStoreOptions } from "@clockgrove/grovestore";
+
+declare function openBlobStore(uri: string, options?: OpenBlobStoreOptions): Promise<BlobStore>;
+```
+
+Builds a registry with the built-in adapters, adds the options and opens `uri`.
+
+| Option              | Type                 | Default        | Effect                                                                   |
+| ------------------- | -------------------- | -------------- | ------------------------------------------------------------------------ |
+| `adapters`          | `StoreAdapter[]`     | none           | Registered after the built-ins; one with a built-in's scheme replaces it |
+| `credentialSources` | `CredentialSource[]` | none           | Asked in this order; the first answer wins                               |
+| `fetch`             | `typeof fetch`       | global `fetch` | The HTTP client adapters use (`https` does)                              |
+
+Fails `invalid_input` when `uri` cannot be parsed or its adapter refuses it, `unknown_scheme` when no adapter serves its scheme, and with whatever the adapter's `open` raises (an `s3` store fails `unsupported` without its SDK and `unauthenticated` without a credential).
+
+## BlobStore
+
+What `openBlobStore` and `StoreRegistry.open` return. Every hash is 64 lowercase hex characters; any other value fails `invalid_input` before the adapter is reached.
+
+| Member                               | Result                                                                                                                              | Errors                                                                                                                                                                                                                              |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `uri`                                | the URI the store was opened with, without username or password                                                                     |                                                                                                                                                                                                                                     |
+| `describe()`                         | a [`StoreDescription`](#storedescription)                                                                                           | `unavailable`, or what the adapter raises                                                                                                                                                                                           |
+| `put(bytes)`                         | the hash of `bytes` (a `Uint8Array`); putting the same bytes again changes nothing                                                  | `unsupported`, `invalid_input` when `bytes` is not a `Uint8Array`, `forbidden`, `unavailable`                                                                                                                                       |
+| `get(hash)`                          | the bytes, verified                                                                                                                 | `invalid_input`, `not_found`, `hash_mismatch`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                        |
+| `has(hash)`                          | `true` or `false`                                                                                                                   | `invalid_input`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                                                      |
+| `putStream(hash, stream, { size })`  | `hash`, once `stream` (a web `ReadableStream<Uint8Array>` of exactly `size` bytes) is stored                                        | `invalid_input` for a bad hash, size or stream; `hash_mismatch` when the bytes or count differ (nothing is stored); `unsupported`; `unavailable` when the adapter needs to restart and the stream cannot be read again; `forbidden` |
+| `getStream(hash)`                    | a web `ReadableStream<Uint8Array>` that errors `hash_mismatch` at its end when the bytes differ                                     | `invalid_input`, `not_found`, `unauthenticated`, `forbidden`, `unavailable` before it returns; `hash_mismatch` or `unavailable` on the stream                                                                                       |
+| `putFile(path)`                      | the hash of the file, which is stored                                                                                               | `invalid_input` when the file cannot be read, `unsupported`, `hash_mismatch` when the file changes while it is sent, `forbidden`, `unavailable`                                                                                     |
+| `getFile(hash, path)`                | nothing; the verified blob is at `path`, which is replaced if it exists. On failure `path` is untouched and no temporary file stays | `invalid_input`, `not_found`, `hash_mismatch`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                        |
+| `list?()`                            | an async iterable of hashes                                                                                                         | `forbidden`, `unavailable`                                                                                                                                                                                                          |
+| `remove?(hash)`                      | `true` when a blob was removed, `false` when there was none                                                                         | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
+| `share?(hash, { expiresInSeconds })` | a URL another party can read the blob from                                                                                          | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
+
+`list`, `remove` and `share` exist only when the adapter offers them. Check for the method, or read `describe()`, before calling.
+
+## StoreDescription
+
+```ts
+import type { AuthKind, OperationReport, StoreOperation, Versioning } from "@clockgrove/grovestore";
+
+interface StoreDescription {
+  uri: string; // without username or password
+  scheme: string; // "file", "https", "s3", ...
+  identity: string; // who the store acts as: "anonymous", an OS user, an access key id or caller ARN
+  auth: AuthKind; // "none" | "local" | "bearer" | "basic" | "key"
+  operations: Record<StoreOperation, OperationReport>; // { state, learnedBy } for each operation
+  versioning?: Versioning; // "on" | "off" | "unknown", when the adapter reports it
+}
+```
+
+`state` is `allowed`, `denied`, `unsupported` or `unknown`. `learnedBy` is `adapter`, `probe` or `credential`. What each means and how the store learns them: [Concepts](concepts.md#describe-what-this-store-lets-you-do).
+
+## StoreError
+
+```ts
+import type { StoreErrorKind } from "@clockgrove/grovestore";
+
+declare class StoreError extends Error {
+  readonly kind: StoreErrorKind;
+  readonly details: Record<string, unknown>;
+  constructor(
+    kind: StoreErrorKind,
+    message: string,
+    options?: { details?: Record<string, unknown>; cause?: unknown },
+  );
+}
+```
+
+Its `name` is `"StoreError"`. `kind` is one of `invalid_input`, `unknown_scheme`, `not_found`, `hash_mismatch`, `unauthenticated`, `forbidden`, `unsupported`, `unavailable`, `credential_failed` and `expired` ([when each occurs](concepts.md#errors)). `cause` holds the underlying error when there is one.
+
+`details` fields you can rely on:
+
+| Kind or source                    | `details`                                                                   |
+| --------------------------------- | --------------------------------------------------------------------------- |
+| `hash_mismatch` on a read         | `hash`, `actual`                                                            |
+| `hash_mismatch` on a write stream | `hash`, `actual`, `size`, `actualSize`                                      |
+| `unknown_scheme`                  | `scheme`, `schemes` (the schemes available)                                 |
+| `credential_failed`               | `source` (the source's name); for a wrong kind also `kind` and `accepts`    |
+| `https` adapter                   | `status`, `url`                                                             |
+| `s3` adapter                      | `store`, `operation`, `identity`, `status`, `code`; sometimes `mayBeAbsent` |
+| `s3` without its SDK              | `packages` (`{ name, version }[]`), `install` (the npm command)             |
+| `withStoreFaults`                 | `injected: true`, `operation`                                               |
+
+## StoreRegistry
+
+A set of adapters and credential sources that opens many stores. `openBlobStore` builds a new one on each call.
+
+```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { StoreRegistry } from "@clockgrove/grovestore";
+import type { CredentialSource } from "@clockgrove/grovestore";
+
+const none: CredentialSource = { name: "none", resolve: async () => undefined };
+
+const registry = new StoreRegistry(); // the built-in adapters and the global fetch
+registry.registerCredentialSource(none);
+console.log(registry.schemes().join(" ")); // file https s3
+
+const store = await registry.open(pathToFileURL(await mkdtemp(join(tmpdir(), "blobs-"))).href);
+console.log((await store.describe()).scheme); // file
+```
+
+| Member                             | Effect                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `new StoreRegistry(options?)`      | `builtIns` (default `true`; `false` starts with no adapters) and `fetch` (default global `fetch`) |
+| `registerAdapter(adapter)`         | adds an adapter, replacing one of the same scheme; returns the registry                           |
+| `registerCredentialSource(source)` | adds a source, asked after those registered before; returns the registry                          |
+| `schemes()`                        | the registered schemes, sorted                                                                    |
+| `open(uri)`                        | a `BlobStore`, with the same errors as `openBlobStore`                                            |
+
+## Credential types
+
+```ts
+import type { CredentialKind, StoreOperation } from "@clockgrove/grovestore";
+
+interface CredentialSource {
+  readonly name: string; // named in credential_failed errors
+  resolve(request: CredentialRequest): Promise<CredentialAnswer | undefined>; // undefined: ask the next source
+}
+
+interface CredentialRequest {
+  scheme: string;
+  uri: string; // without credentials
+  accepts: CredentialKind[]; // "bearer" | "basic" | "key", in the adapter's order of preference
+  operations: StoreOperation[]; // what the adapter will use the credential for
+}
+
+type CredentialAnswer =
+  | {
+      kind: "bearer";
+      token: string;
+      identity?: string;
+      expiresAt?: Date;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "basic";
+      username: string;
+      password: string;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "key";
+      id: string;
+      secret: string;
+      sessionToken?: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    };
+```
+
+How sources are asked and what each field does: [Concepts](concepts.md#credential-sources).
+
+## Adapter types
+
+`StoreAdapter`, `AdapterContext`, `StoreBackend`, `StreamSource` and `PutStreamOptions` are the types for writing an adapter. Their shapes and the guarantees the store adds around a backend: [Adapters](adapters.md#write-your-own-adapter).
+
+`OperationReport` is `{ state: OperationState; learnedBy: LearnedBy }`. `ShareOptions` is `{ expiresInSeconds?: number }`.
+
+## Built-in adapters
+
+| Export                                  | Scheme  | Details                                                                  |
+| --------------------------------------- | ------- | ------------------------------------------------------------------------ |
+| `fileAdapter`                           | `file`  | [file](adapters.md#file-a-local-folder)                                  |
+| `httpsAdapter`                          | `https` | [https](adapters.md#https-a-web-host-read-only)                          |
+| `s3Adapter`, `createS3Adapter(options)` | `s3`    | [s3](adapters.md#s3-aws-s3-cloudflare-r2-and-other-s3-compatible-stores) |
+
+`createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All three are registered by default; you need these exports only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
+
+## runStoreSuite
+
+```ts
+import type { StoreSuiteOptions, StoreSuiteReport } from "@clockgrove/grovestore";
+
+declare function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSuiteReport>;
+```
+
+| Option              | Type                                                 | Effect                                                                                       |
+| ------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `adapter`           | `StoreAdapter`                                       | the adapter under test, registered alone                                                     |
+| `uri`               | `string`                                             | a store the suite may write to when the adapter takes writes                                 |
+| `place`             | `(hash: string, bytes: Uint8Array) => Promise<void>` | writes raw bytes under a hash past the store: seeds a read-only store and plants wrong bytes |
+| `credentialSources` | `CredentialSource[]`                                 | sources for an adapter that needs a credential                                               |
+| `fetch`             | `typeof fetch`                                       | the HTTP client the adapter gets                                                             |
+
+The report is `{ passed, checks, skipped }`: `passed` is `true` when no check failed, `checks` holds each check's `{ name, status, error? }` with `status` `passed`, `failed` or `skipped` (a skipped check's `error` gives the reason), and `skipped` lists the skipped checks' names in run order. The checks and an example: [Prove an adapter](adapters.md#prove-an-adapter).
+
+## withStoreFaults
+
+```ts
+import type { FaultCall, StoreAdapter, StoreErrorKind } from "@clockgrove/grovestore";
+
+declare function withStoreFaults(
+  adapter: StoreAdapter,
+  inject: (call: FaultCall) => StoreErrorKind | undefined,
+): StoreAdapter;
+```
+
+Before each call, the wrapper calls `inject({ operation, hash? })`. `operation` is `open`, `describe`, `put`, `get`, `has`, `list`, `remove` or `share`; `put` covers the backend's `put` and `putStream`, and `get` covers `get` and `getStream`. When `inject` returns a kind, the call throws a `StoreError` of that kind with `details.injected: true`. For `hash_mismatch` on `get`, it returns altered bytes instead, so the store's own check raises the error. Example: [Test your error handling](recipes.md#test-your-error-handling).
+
+## Versioning
+
+The API on this page follows the package's semver version. While it is 0.x, a minor release may change it and a patch release does not.
+
+The package's `exports` point to compiled JavaScript and type declarations in `dist/`, so it needs no TypeScript tooling to use.

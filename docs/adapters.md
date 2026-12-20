@@ -1,0 +1,242 @@
+# Adapters
+
+An adapter serves one URI scheme. GroveStore has three built in, `file`, `https` and `s3`, and you can register your own. This page gives each built-in adapter's exact behavior, then shows how to write an adapter and prove it.
+
+- [file://](#file-a-local-folder)
+- [https://](#https-a-web-host-read-only)
+- [s3://](#s3-aws-s3-cloudflare-r2-and-other-s3-compatible-stores)
+- [Write your own adapter](#write-your-own-adapter)
+- [Prove an adapter](#prove-an-adapter)
+
+## file: a local folder
+
+`file:///srv/media` keeps each blob at `/srv/media/sha256/<hash>`, as raw bytes.
+
+| Aspect       | Behavior                                                                                                                                                                                                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Operations   | `put`, `get`, `has`, `list`, `remove`. No `share`.                                                                                                                                                                                                              |
+| Writes       | Write a temporary file in `<root>/sha256`, then rename it onto the key. A blob already present is left as it is.                                                                                                                                                |
+| Streams      | Native. `putStream` renames its temporary file onto the key only after the stream ends cleanly and removes it on any failure. `getStream` opens the file first, so an absent blob fails `not_found` before a stream is returned.                                |
+| `list`       | The names in `<root>/sha256` that are 64-character hashes, sorted. An absent folder lists nothing.                                                                                                                                                              |
+| `remove`     | `true` when a file was removed, `false` when there was none.                                                                                                                                                                                                    |
+| Identity     | The OS user name. `auth` is `local`. It asks no credential source.                                                                                                                                                                                              |
+| `describe()` | Probes `<root>/sha256`, or the nearest existing folder above it: read access for `get`, `has` and `list`, write access for `put` and `remove`, all `learnedBy: "probe"`. A read-only folder reports `put` as `denied`, and so does a root that is not a folder. |
+| Errors       | A missing file is `not_found`; `EACCES` or `EPERM` is `forbidden`; anything else is `unavailable` with `details.code`. A write into a folder that cannot exist is `unavailable`.                                                                                |
+| URI          | A `file` URI that names no local path, such as one with a host other than `localhost`, fails `invalid_input`.                                                                                                                                                   |
+
+The folder is created on the first write. Build URIs from paths with `pathToFileURL(path).href` from `node:url`, which handles Windows drive letters and characters that need escaping.
+
+## https: a web host, read only
+
+`https://cdn.example.com/media` reads each blob from `https://cdn.example.com/media/sha256/<hash>`.
+
+| Aspect       | Behavior                                                                                                                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Operations   | `get` (a GET) and `has` (a HEAD). Every write fails `unsupported`; `list`, `remove` and `share` are absent.                                                                                                         |
+| Credentials  | Never asks for one and never sends one. Identity is `anonymous`, `auth` is `none`.                                                                                                                                  |
+| Redirects    | Followed, so a server that answers 301 or 302 sends the read on to the host it names.                                                                                                                               |
+| Status codes | 200 is the blob. 404 or 410 is `not_found` (`has` answers `false`). 401 is `unauthenticated`. 403 is `forbidden`. Any other status, or a network failure, is `unavailable` with `details.status` and `details.url`. |
+| Streams      | Not native: the whole blob is read into memory, then streamed and verified.                                                                                                                                         |
+| URI          | A username, password, query or fragment fails `invalid_input`. A trailing `/` is ignored.                                                                                                                           |
+| Transport    | The `fetch` option of `openBlobStore` or `StoreRegistry` replaces the global `fetch`, for tests or a proxy.                                                                                                         |
+
+Any static host or CDN that serves the `<base>/sha256/<hash>` layout works, including a public bucket URL in front of a store written through `s3://`.
+
+## s3: AWS S3, Cloudflare R2 and other S3-compatible stores
+
+`s3://my-bucket/media?region=us-east-1` keeps each blob as the object `media/sha256/<hash>` in `my-bucket`. With no prefix (`s3://my-bucket`), the key is `sha256/<hash>`.
+
+The adapter is built in. Its SDK is an optional peer dependency, imported only when an `s3` store opens. Install it with `npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0`. Without it, opening an `s3` store fails `unsupported`. The error's `details.packages` lists each package's `name` and `version`, and `details.install` holds that command. The constants `S3_SDK_PACKAGES` and `S3_SDK_VERSION` carry the same values.
+
+### URI options
+
+| Option           | Values                   | Default                                            |
+| ---------------- | ------------------------ | -------------------------------------------------- |
+| `endpoint`       | an `http` or `https` URL | AWS. Set it for R2 and other S3-compatible stores. |
+| `region`         | a region name            | `auto` with an `endpoint`, `us-east-1` without     |
+| `forcePathStyle` | `true` or `false`        | the SDK's default                                  |
+
+For R2: `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto`.
+
+Any other option, a username or password, a fragment, a missing bucket or an invalid option value fails `invalid_input`. The prefix is the URI path with its leading and trailing `/` removed and its percent-encoding decoded.
+
+### Behavior
+
+| Aspect          | Behavior                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Operations      | `put`, `get`, `has`, `list`, `remove`. No `share`.                                                                                                                                                                                                                                                                                                                                                                   |
+| Credentials     | Asks for a `key` credential (`id`, `secret`, optional `sessionToken` and `expiresAt`) when the store opens. No answer fails `unauthenticated` naming the accepted kind `key`; an answer of another kind fails `credential_failed`; an answer already past its `expiresAt` fails `expired`. Once the held key's `expiresAt` passes, the adapter asks its sources again and signs the next request with the fresh key. |
+| Writes          | `put`, `putStream` and `putFile` upload through `@aws-sdk/lib-storage`, which switches to a multipart upload above its part size.                                                                                                                                                                                                                                                                                    |
+| No overwrite    | Every write sends `If-None-Match: *` on `PutObject` and `CompleteMultipartUpload`. A 412 means the key exists: the write counts as done once `HeadObject` confirms the expected size, and a different size is `unavailable`. A 409 (a conflicting delete) restarts the write once from the start of the stream; a second 409 is `unavailable`.                                                                       |
+| Reads           | `getStream` streams the object; `get` collects it.                                                                                                                                                                                                                                                                                                                                                                   |
+| `has`, `remove` | Use `HeadObject`. A HEAD that fails 400 or 403 has no body to name the error, so the adapter asks again with a ranged GET (`Range: bytes=0-0`): 404 is absent, 206 or 416 (an empty object) is present, any other error is mapped by its code. A 403 `AccessDenied` here carries `details.mayBeAbsent: true`, because a bucket that denies listing answers 403 for an absent key.                                    |
+| `list`          | Pages through `ListObjectsV2` under `<prefix>/sha256/` and yields the keys that end in a 64-character hash.                                                                                                                                                                                                                                                                                                          |
+| Checksums       | With an `endpoint`, the client sends and validates checksums only when required (`WHEN_REQUIRED`), which R2 needs. On AWS the SDK defaults apply.                                                                                                                                                                                                                                                                    |
+| Retries         | The SDK's `standard` retry mode with its defaults, which honours `Retry-After`. The adapter adds no retry loop.                                                                                                                                                                                                                                                                                                      |
+| `describe()`    | `auth` is `key`. `identity` is the access key id, or on AWS (no `endpoint`) the caller ARN from STS `GetCallerIdentity` when it answers. `versioning` is `on` for `Enabled`, `off` for `Suspended`, no status or `NotImplemented` (as R2 answers), and `unknown` for any other failure. Operation states stay `unknown` until a call or a credential answer's `operations` shows them.                               |
+
+### Errors
+
+Every error's `details` carry `store`, `operation`, `identity`, `status` (the HTTP status) and `code` (the S3 error code).
+
+| S3 answer                                                       | Kind              |
+| --------------------------------------------------------------- | ----------------- |
+| `ExpiredToken`, `ExpiredTokenException`, `TokenRefreshRequired` | `expired`         |
+| `InvalidAccessKeyId`, `SignatureDoesNotMatch`                   | `unauthenticated` |
+| 403 or `AccessDenied`                                           | `forbidden`       |
+| 404, `NoSuchKey`, `NotFound`, `NoSuchBucket`                    | `not_found`       |
+| anything else                                                   | `unavailable`     |
+
+### Custom transport
+
+`createS3Adapter({ requestHandler })` returns an `s3` adapter whose client sends requests through that SDK request handler, such as a proxy agent or an in-memory stub in tests. Register it with the `adapters` option; it replaces the built-in `s3` adapter for that store. `s3Adapter` is the built-in instance, `createS3Adapter()` with no handler.
+
+The repository's tests run this adapter offline against a scripted stub that answers as AWS and as R2 do, and against a pinned Versity Gateway binary that serves a real S3 API.
+
+## Write your own adapter
+
+An adapter is a `scheme` and an `open(uri, context)` that returns a `StoreBackend`. The backend offers an operation by having its method: `describe`, `get` and `has` are required, the rest optional.
+
+This in-memory adapter is complete. Register it with the `adapters` option:
+
+```ts
+import { openBlobStore, StoreError } from "@clockgrove/grovestore";
+import type { StoreAdapter } from "@clockgrove/grovestore";
+
+const blobs = new Map<string, Uint8Array>();
+
+const memoryAdapter: StoreAdapter = {
+  scheme: "memory",
+  open: () => ({
+    describe: async () => ({ identity: "process", auth: "local" }),
+    get: async (hash) => {
+      const bytes = blobs.get(hash);
+      if (!bytes) throw new StoreError("not_found", `No blob ${hash}`);
+      return bytes;
+    },
+    has: async (hash) => blobs.has(hash),
+    put: async (hash, bytes) => {
+      blobs.set(hash, bytes);
+    },
+    list: async function* () {
+      yield* blobs.keys();
+    },
+    remove: async (hash) => blobs.delete(hash),
+  }),
+};
+
+const store = await openBlobStore("memory://scratch", { adapters: [memoryAdapter] });
+const hash = await store.put(new TextEncoder().encode("hello"));
+console.log(hash); // 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+console.log(await store.remove?.(hash)); // true
+console.log((await store.describe()).operations.share.state); // unsupported
+```
+
+The full shapes:
+
+```ts
+import type {
+  AuthKind,
+  CredentialAnswer,
+  CredentialKind,
+  OperationReport,
+  ShareOptions,
+  StoreOperation,
+} from "@clockgrove/grovestore";
+
+interface StoreAdapter {
+  readonly scheme: string; // lowercase, without ":"
+  open(uri: URL, context: AdapterContext): StoreBackend | Promise<StoreBackend>;
+}
+
+interface AdapterContext {
+  credential(request: {
+    accepts: CredentialKind[];
+    operations: StoreOperation[];
+  }): Promise<CredentialAnswer | undefined>;
+  fetch: typeof fetch; // for HTTP, so a test can replace the transport
+}
+
+interface StoreBackend {
+  describe(): Promise<{
+    identity: string;
+    auth: AuthKind;
+    operations?: Partial<Record<StoreOperation, OperationReport>>;
+    versioning?: "on" | "off" | "unknown";
+  }>;
+  get(hash: string): Promise<Uint8Array>; // throw a not_found StoreError when absent
+  has(hash: string): Promise<boolean>;
+  put?(hash: string, bytes: Uint8Array): Promise<void>;
+  putStream?(
+    hash: string,
+    source: () => ReadableStream<Uint8Array>,
+    options: { size: number },
+  ): Promise<void>;
+  getStream?(hash: string): Promise<ReadableStream<Uint8Array>>;
+  list?(): AsyncIterable<string>;
+  remove?(hash: string): Promise<boolean>;
+  share?(hash: string, options: ShareOptions): Promise<string>;
+}
+```
+
+### What the store does for you
+
+The store wraps your backend, so every adapter behaves the same:
+
+- It validates every hash before your backend is called.
+- `put` computes the hash and calls `backend.put(hash, bytes)`. Store the bytes under that hash.
+- `get` and `getStream` results are checked against the hash ([Integrity](concepts.md#integrity)).
+- `putStream(hash, source, { size })` gets a `source` that opens the verified body from its start. Call it again to restart a write. Its streams error `hash_mismatch` at their end instead of ending, so make nothing visible under the key unless a stream ended cleanly.
+- A backend with only `put` still serves `putStream` and `putFile` (the store collects the verified bytes). A backend with only `putStream` still serves `put`. A backend without `getStream` serves `getStream` and `getFile` from `get`.
+- A backend with neither `put` nor `putStream` makes every write fail `unsupported`.
+- Anything your backend or `open` throws that is not a `StoreError` becomes `unavailable` with the original as `cause`. A `StoreError` passes through unchanged.
+- `describe()` reports a method you lack as `unsupported` by `adapter`, and an operation you have but did not report as `unknown` by `adapter`.
+- `uri` and `describe().uri` have the username and password removed.
+
+An adapter that needs a secret calls `context.credential({ accepts, operations })` and uses the answer ([Credential sources](concepts.md#credential-sources)). Registering an adapter for `file`, `https` or `s3` replaces the built-in one.
+
+## Prove an adapter
+
+`runStoreSuite` runs the conformance checks against an adapter and reports each one. It needs no test framework, so it fits any runner.
+
+```ts
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { fileAdapter, runStoreSuite } from "@clockgrove/grovestore";
+
+const root = await mkdtemp(join(tmpdir(), "blobs-"));
+const report = await runStoreSuite({
+  adapter: fileAdapter,
+  uri: pathToFileURL(root).href,
+  // Writes raw bytes under a hash, past the store, so the suite can plant wrong bytes.
+  place: async (hash, bytes) => {
+    await mkdir(join(root, "sha256"), { recursive: true });
+    await writeFile(join(root, "sha256", hash), bytes);
+  },
+});
+console.log(report.passed); // true
+console.log(report.checks.length); // 13
+console.log(report.skipped.join(", ")); // put unsupported
+```
+
+The suite needs a `uri` it may write to when the adapter takes writes. Give `place` for a read-only store (the suite cannot seed it otherwise) and to let the suite check `hash_mismatch` with planted bytes. A check that needs something the store lacks is `skipped`, with the reason in its `error`. The checks:
+
+| Check              | Proves                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `describe`         | identity, auth and every operation's state are valid; optional methods match their reported states                              |
+| `absent`           | `has` is `false` and `get` fails `not_found` for an absent hash                                                                 |
+| `round trip`       | 0 B, 1 B and 1 MiB blobs read back the same; `put` is idempotent                                                                |
+| `invalid hash`     | a malformed hash fails `invalid_input`                                                                                          |
+| `put unsupported`  | a store without writes fails `put` with `unsupported` (skipped when it takes writes)                                            |
+| `wrong bytes`      | planted wrong bytes fail `get` with `hash_mismatch` (needs `place`)                                                             |
+| `list`             | `list` yields what was stored, as 64-character hashes                                                                           |
+| `remove`           | `remove` answers `true`, then `false`, and the blob is gone                                                                     |
+| `put stream`       | `putStream` stores 0 B, 1 B and 1 MiB blobs                                                                                     |
+| `stream mismatch`  | wrong bytes or a wrong size fail `hash_mismatch` and leave the key empty or unchanged                                           |
+| `get stream`       | `getStream` returns the bytes, fails `not_found` when absent, and errors on planted wrong bytes                                 |
+| `files`            | `putFile` and `getFile` round-trip; a mismatch leaves no file and no temporary file                                             |
+| `every error kind` | with `withStoreFaults`, every error kind injected on `open`, `describe`, `get`, `has` and `put` reaches the caller as that kind |
+
+To test how your app handles failures, see [Test your error handling](recipes.md#test-your-error-handling), which uses `withStoreFaults`.
