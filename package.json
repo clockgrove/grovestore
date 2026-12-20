@@ -1,6 +1,6 @@
 {
   "name": "@clockgrove/grovestore",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Content-addressed media storage for any app: one store API over folders, HTTPS, buckets and Git, with typed errors, credential sources and a conformance suite.",
   "license": "MIT",
   "repository": {

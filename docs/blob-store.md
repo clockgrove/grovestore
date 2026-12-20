@@ -44,10 +44,10 @@ console.log(description.operations.put.learnedBy); // probe
 - Operations: `put`, `get`, `has`, `list` and `remove`; `share` is unsupported. `putStream` and `put` upload through lib-storage, which switches to a multipart upload above its part size; `getStream` streams the object.
 - No overwrite: every write sends `If-None-Match: *` on `PutObject` and on `CompleteMultipartUpload`. A 412 means the key exists, and the write counts as done once `HeadObject` confirms the object has the expected size (a different size is `unavailable`). A 409 (a conflicting delete) restarts the write once from the beginning of the stream; a second 409, or a 409 on a one-shot stream a caller gave to `putStream`, is `unavailable`.
 - Checksums: with an `endpoint`, the client sets `requestChecksumCalculation` and `responseChecksumValidation` to `WHEN_REQUIRED`; on AWS the SDK defaults apply. The upload sets no whole-object checksum.
-- Retries: the SDK's `standard` retry mode with its defaults; the adapter adds no retry loop of its own.
-- Credentials: it asks for a `key` credential (`id`, `secret`, optional `sessionToken` and `expiresAt`). No answer is `unauthenticated` naming the accepted kind `key`; an answer of another kind is `credential_failed`; an answer already past its `expiresAt` is `expired`. The adapter asks again when `expiresAt` has passed.
-- Errors: `details` carry `store`, `operation`, `identity`, `status` and `code`. A lapsed token (`ExpiredToken`) is `expired`; `InvalidAccessKeyId` and `SignatureDoesNotMatch` are `unauthenticated`; a 403 or `AccessDenied` is `forbidden`; a 404 is `not_found`; anything else is `unavailable`. A 403 on `HeadObject` (used by `has` and `remove`) is `forbidden` with `details.mayBeAbsent: true`, because a bucket that denies listing answers 403 for an absent key.
-- `describe()`: `auth` is `key`. The identity is the access key id; without an `endpoint` it is the caller ARN when STS `GetCallerIdentity` answers. `versioning` is `on` or `off` from the bucket's versioning status, and `unknown` when it cannot be read.
+- Retries: the SDK's `standard` retry mode with its defaults, which honours a `Retry-After` header by waiting the stated time before it retries; the adapter adds no retry loop of its own.
+- Credentials: it asks for a `key` credential (`id`, `secret`, optional `sessionToken` and `expiresAt`). No answer is `unauthenticated` naming the accepted kind `key`; an answer of another kind is `credential_failed`; an answer already past its `expiresAt` is `expired`. Once the held key's `expiresAt` has passed, the adapter asks its sources again and signs the next request with the fresh answer.
+- Errors: `details` carry `store`, `operation`, `identity`, `status` and `code`. A lapsed token (`ExpiredToken`) is `expired`; `InvalidAccessKeyId` and `SignatureDoesNotMatch` are `unauthenticated`; a 403 or `AccessDenied` is `forbidden`; a 404 is `not_found`; anything else is `unavailable`. A `HeadObject` (used by `has` and `remove`) that fails 400 or 403 carries no body, so the adapter asks again with a ranged GET (`Range: bytes=0-0`) and maps that reply: 404 is absent, 206 or 416 (an empty object) is present, and any other error is mapped by its code. A lapsed session is `expired`, `InvalidAccessKeyId` is `unauthenticated`, and a 403 `AccessDenied` is `forbidden` with `details.mayBeAbsent: true`, because a bucket that denies listing answers 403 for an absent key.
+- `describe()`: `auth` is `key`. The identity is the access key id; without an `endpoint` it is the caller ARN when STS `GetCallerIdentity` answers. `versioning` is `on` for `Enabled`, `off` for `Suspended`, no status, or a `NotImplemented` answer (as R2 gives), and `unknown` for any other failure.
 - Transport: `createS3Adapter({ requestHandler })` builds an adapter whose client uses that request handler, for a custom transport; register it with `adapters`.
 
 A scheme with no adapter is refused with `unknown_scheme`; the message and `details.schemes` name the schemes available.
@@ -77,7 +77,7 @@ Every `get` hashes the bytes the adapter returned and compares them with the has
 
 ### Streaming
 
-`putStream`, `getStream`, `putFile` and `getFile` work with every adapter; `put` and `get` stay for bytes in memory. `file` and `s3` stream natively and keep memory flat for large blobs; `https`, and any adapter without `putStream` or `getStream`, holds a whole blob in memory while the store streams it. A stream passed to `putStream` is read once. The registry holds back the last chunk of every stream it verifies until the hash (and, for a write, the size) checks out, so the stream a backend or a caller reads ends cleanly only when the bytes are right; on a difference the stream errors `hash_mismatch` (`details.hash`, `details.actual`, and for a write `details.size`, `details.actualSize`) instead of ending. A backend that has only `put` receives a write's bytes collected from the verified stream; a backend that has only `get` serves `getStream` from the bytes it returns.
+`putStream`, `getStream`, `putFile` and `getFile` work with every adapter; `put` and `get` stay for bytes in memory. `file` and `s3` stream natively and keep memory flat for large blobs (the tests run the `s3` adapter, over Versity Gateway, and the `file` adapter at 384 MiB and 768 MiB under one 256 MiB ceiling); `https`, and any adapter without `putStream` or `getStream`, holds a whole blob in memory while the store streams it. A stream passed to `putStream` is read once. The registry holds back the last chunk of every stream it verifies until the hash (and, for a write, the size) checks out, so the stream a backend or a caller reads ends cleanly only when the bytes are right; on a difference the stream errors `hash_mismatch` (`details.hash`, `details.actual`, and for a write `details.size`, `details.actualSize`) instead of ending. A backend that has only `put` receives a write's bytes collected from the verified stream; a backend that has only `get` serves `getStream` from the bytes it returns.
 
 ## describe()
 
@@ -102,10 +102,12 @@ interface StoreDescription {
 `learnedBy` says how the state is known:
 
 - `adapter`: the adapter states it from what the store is.
-- `probe`: the adapter checked the store, such as the folder's permissions.
-- `credential`: the credential the adapter holds tells it.
+- `probe`: the adapter checked the store, such as the folder's permissions, or a store call showed it (see below).
+- `credential`: the credential answer the adapter holds tells it.
 
-An operation the adapter does not implement is always `unsupported` by `adapter`; an implemented one the adapter did not report is `unknown` by `adapter`.
+The registry records what it learns. A credential answer's `operations` make each operation the adapter asked for `allowed` (listed) or `denied` (omitted), `learnedBy: "credential"`. A store call that succeeds records its operation `allowed`, and one refused `forbidden` records it `denied`, both `learnedBy: "probe"`; `put`, `putStream` and `putFile` count as `put`, `get`, `getStream` and `getFile` as `get`, and `has`, `list`, `remove` and `share` as themselves. The latest thing learned wins, except that where the adapter also reports a probe for that operation, `denied` from either wins. The `file` adapter asks no credential source.
+
+An operation the adapter does not implement is always `unsupported` by `adapter`; an implemented one the adapter did not report is `unknown` by `adapter` until something is learned.
 
 ## Errors
 
@@ -268,10 +270,11 @@ interface StoreSuiteOptions {
 interface StoreSuiteReport {
   passed: boolean;
   checks: { name: string; status: "passed" | "failed" | "skipped"; error?: string }[];
+  skipped: string[]; // names of the skipped checks, in run order
 }
 ```
 
-`place` is needed for a read only store, which the suite cannot write to, and to plant wrong bytes so the suite can see `hash_mismatch` raised. A check that needs something the store lacks is `skipped`.
+`place` is needed for a read only store, which the suite cannot write to, and to plant wrong bytes so the suite can see `hash_mismatch` raised. A check that needs something the store lacks is `skipped`, and `skipped` lists the names of those checks in run order.
 
 `withStoreFaults(adapter, inject)` calls `inject({ operation, hash? })` before each call (`operation` is `open`, `describe`, `put`, `get`, `has`, `list`, `remove` or `share`). When it returns an error kind, the call throws that `StoreError`; for `hash_mismatch` on `get` it returns altered bytes instead, so the store's own hash check raises it.
 
