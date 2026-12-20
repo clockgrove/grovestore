@@ -23,8 +23,10 @@ console.log(await store.has(hash)); // true
 console.log(new TextDecoder().decode(await store.get(hash))); // hello
 
 const description = await store.describe();
-console.log(description.identity, description.auth, description.operations.put);
-// <your OS user> local { state: "allowed", learnedBy: "probe" }
+console.log(description.identity); // <your OS user>
+console.log(description.auth); // local
+console.log(description.operations.put.state); // allowed
+console.log(description.operations.put.learnedBy); // probe
 ```
 
 ## URIs and built-in adapters
@@ -33,7 +35,7 @@ console.log(description.identity, description.auth, description.operations.put);
 
 **`file://`** is a folder: `<root>/sha256/<hex>` holds each blob's raw bytes. It supports `put`, `get`, `has`, `list` and `remove`; `share` is unsupported. `put` writes a temporary file and renames it, and putting bytes already stored changes nothing. It streams natively: `putStream` writes `.<hash>.<uuid>.tmp` in `<root>/sha256` and renames it onto the key only after the stream ended cleanly (it returns without writing when the blob is already there, and removes the temporary file on any failure), and `getStream` opens the blob first, so an absent blob rejects `not_found` before a stream is handed out. The identity is the OS user name, `auth` is `local`, and `describe()` probes `<root>/sha256`, or the nearest existing folder above it when it does not exist yet (read access for `get`, `has` and `list`, write access for `put` and `remove`), so a read only folder reports `put` as `denied`, and so does a root that is not a folder. A `file` URI that names no local path, such as one with a host other than `localhost`, is refused with `invalid_input`.
 
-**`https://`** reads `<base>/sha256/<hex>`: `get` is a GET and `has` is a HEAD. It never sends a credential, so it reads only what the server gives anyone: the identity is `anonymous`, `auth` is `none`, `get` and `has` are `allowed` and every other operation is `unsupported`. A URI with a username, password, query or fragment is refused with `invalid_input`. A 404 or 410 is `not_found` (`has` answers `false`), 401 is `unauthenticated`, 403 is `forbidden`, any other status or a network failure is `unavailable`.
+**`https://`** reads `<base>/sha256/<hex>`: `get` is a GET and `has` is a HEAD. It never sends a credential, so it reads only what the server gives anyone: the identity is `anonymous`, `auth` is `none`, `get` and `has` are `allowed` and every other operation is `unsupported`. It follows redirects, so a server that answers 301 or 302 sends the request on to the host it names. A URI with a username, password, query or fragment is refused with `invalid_input`. A 404 or 410 is `not_found` (`has` answers `false`), 401 is `unauthenticated`, 403 is `forbidden`, any other status or a network failure is `unavailable`.
 
 **`s3://`** is a bucket on S3 or an S3-compatible store such as Cloudflare R2, served through the AWS SDK. The adapter is built in, but its SDK is an optional peer dependency (`@aws-sdk/client-s3` and `@aws-sdk/lib-storage`, both pinned to `3.1194.0`) that is imported only when an `s3` store opens, so the default install carries no AWS SDK. Install it with `npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0`. When it is missing, opening an `s3` store is refused with `unsupported`; the message and `details.packages` (name and version of each package) and `details.install` name the packages, the version and that command.
 
@@ -75,7 +77,7 @@ Every `get` hashes the bytes the adapter returned and compares them with the has
 
 ### Streaming
 
-`putStream`, `getStream`, `putFile` and `getFile` work with every adapter and keep memory flat for large blobs; `put` and `get` stay for bytes in memory. A stream passed to `putStream` is read once. The registry holds back the last chunk of every stream it verifies until the hash (and, for a write, the size) checks out, so the stream a backend or a caller reads ends cleanly only when the bytes are right; on a difference the stream errors `hash_mismatch` (`details.hash`, `details.actual`, and for a write `details.size`, `details.actualSize`) instead of ending. A backend that has only `put` receives a write's bytes collected from the verified stream; a backend that has only `get` serves `getStream` from the bytes it returns.
+`putStream`, `getStream`, `putFile` and `getFile` work with every adapter; `put` and `get` stay for bytes in memory. `file` and `s3` stream natively and keep memory flat for large blobs; `https`, and any adapter without `putStream` or `getStream`, holds a whole blob in memory while the store streams it. A stream passed to `putStream` is read once. The registry holds back the last chunk of every stream it verifies until the hash (and, for a write, the size) checks out, so the stream a backend or a caller reads ends cleanly only when the bytes are right; on a difference the stream errors `hash_mismatch` (`details.hash`, `details.actual`, and for a write `details.size`, `details.actualSize`) instead of ending. A backend that has only `put` receives a write's bytes collected from the verified stream; a backend that has only `get` serves `getStream` from the bytes it returns.
 
 ## describe()
 
@@ -137,11 +139,23 @@ interface OpenBlobStoreOptions {
 To open several stores with the same adapters and sources, build a `StoreRegistry`:
 
 ```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { fileAdapter, StoreRegistry } from "@clockgrove/grovestore";
+import type { CredentialSource } from "@clockgrove/grovestore";
+
+const myAdapter = fileAdapter;
+const mySource: CredentialSource = { name: "none", resolve: async () => undefined };
+
 const registry = new StoreRegistry({ builtIns: true, fetch }); // both options are optional
 registry.registerAdapter(myAdapter); // replaces an adapter of the same scheme
 registry.registerCredentialSource(mySource); // asked after the ones registered before
-registry.schemes(); // ["file", "https", ...] sorted
-const store = await registry.open("file:///var/blobs");
+console.log(registry.schemes().join(" ")); // file https s3
+const root = await mkdtemp(join(tmpdir(), "blobs-"));
+const store = await registry.open(pathToFileURL(root).href);
+console.log((await store.describe()).scheme); // file
 ```
 
 `builtIns: false` starts with no adapters. Registering an adapter for `file` or `https` replaces the built-in one.
@@ -262,37 +276,33 @@ interface StoreSuiteReport {
 `withStoreFaults(adapter, inject)` calls `inject({ operation, hash? })` before each call (`operation` is `open`, `describe`, `put`, `get`, `has`, `list`, `remove` or `share`). When it returns an error kind, the call throws that `StoreError`; for `hash_mismatch` on `get` it returns altered bytes instead, so the store's own hash check raises it.
 
 ```ts
-import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { fileAdapter, openBlobStore, runStoreSuite, withStoreFaults } from "@clockgrove/grovestore";
 
-test("the adapter passes the store suite", async () => {
-  const root = await mkdtemp(join(tmpdir(), "blobs-"));
-  const report = await runStoreSuite({
-    adapter: fileAdapter,
-    uri: pathToFileURL(root).href,
-    place: async (hash, bytes) => {
-      await mkdir(join(root, "sha256"), { recursive: true });
-      await writeFile(join(root, "sha256", hash), bytes);
-    },
-  });
-  const failed = report.checks.filter((check) => check.status === "failed");
-  assert.deepEqual(failed, []);
-  assert.equal(report.passed, true);
+const root = await mkdtemp(join(tmpdir(), "blobs-"));
+const report = await runStoreSuite({
+  adapter: fileAdapter,
+  uri: pathToFileURL(root).href,
+  place: async (hash, bytes) => {
+    await mkdir(join(root, "sha256"), { recursive: true });
+    await writeFile(join(root, "sha256", hash), bytes);
+  },
 });
+console.log(report.passed); // true
+console.log(report.checks.filter((check) => check.status === "failed").length); // 0
 
-test("a caller sees an injected fault", async () => {
-  const root = await mkdtemp(join(tmpdir(), "blobs-"));
-  const adapter = withStoreFaults(fileAdapter, (call) =>
-    call.operation === "put" ? "unavailable" : undefined,
-  );
-  const store = await openBlobStore(pathToFileURL(root).href, { adapters: [adapter] });
-  await assert.rejects(store.put(new Uint8Array([1])), { kind: "unavailable" });
-});
+const adapter = withStoreFaults(fileAdapter, (call) =>
+  call.operation === "put" ? "unavailable" : undefined,
+);
+const store = await openBlobStore(pathToFileURL(root).href, { adapters: [adapter] });
+try {
+  await store.put(new Uint8Array([1]));
+} catch (error) {
+  console.log((error as { kind: string }).kind); // unavailable
+}
 ```
 
 ## Testing the s3 adapter
