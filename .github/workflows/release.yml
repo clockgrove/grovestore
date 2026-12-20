@@ -6,8 +6,7 @@ name: Release
 # fresh project and runs the README's file:// quick start on Linux, macOS and Windows
 # (scripts/verify-tarball.ts); release-suite runs the whole suite there. publish runs only after the
 # owner approves it in the npm-release environment, through npm trusted publishing with provenance (no
-# npm token), under the latest dist-tag. The package's first version is published by hand from the
-# verified artifact, since trusted publishing needs the package to exist: reject that run's approval.
+# npm token), under the latest dist-tag.
 on:
   workflow_dispatch:
     inputs:
