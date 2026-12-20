@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball, tarEntry, tarFiles } from "./helpers/pack.ts";
+
+const run = promisify(execFile);
 
 /** Packs the package and returns its tarball's regular files by name; a link or any other entry
  * type fails the read, so no packed path escapes the checks below. */
@@ -22,24 +29,27 @@ test("the tarball reader refuses a hard link or symlink entry rather than droppi
   }
 });
 
-test("the packed package has no runtime dependency, install script or native build", async () => {
+test("the packed package has only optional exact-pinned vendor peers, no runtime dependency, install script or native build", async () => {
   const dir = await tempDir("blob-pack");
   try {
     const entries = await packedEntries(dir);
     const manifest = JSON.parse(entries.get("package/package.json")?.toString("utf8") ?? "") as {
+      peerDependencies?: Record<string, string>;
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>;
       scripts?: Record<string, string>;
       gypfile?: unknown;
     };
 
-    const dependencyKeys = [
-      "dependencies",
-      "optionalDependencies",
-      "peerDependencies",
-      "bundledDependencies",
-    ];
+    const dependencyKeys = ["dependencies", "optionalDependencies", "bundledDependencies"];
     assert.deepEqual(
       dependencyKeys.filter((key) => key in manifest),
       [],
+    );
+    const peers = { "@aws-sdk/client-s3": "3.1194.0", "@aws-sdk/lib-storage": "3.1194.0" };
+    assert.deepEqual(manifest.peerDependencies, peers);
+    assert.deepEqual(
+      manifest.peerDependenciesMeta,
+      Object.fromEntries(Object.keys(peers).map((name) => [name, { optional: true }])),
     );
     assert.deepEqual(
       ["preinstall", "install", "postinstall"].filter((key) => key in (manifest.scripts ?? {})),
@@ -56,6 +66,54 @@ test("the packed package has no runtime dependency, install script or native bui
     assert.deepEqual(names.filter((name) => !name.startsWith("package/dist/")).sort(), fixed);
     assert.ok(names.includes("package/dist/index.js"));
     assert.ok(names.includes("package/dist/index.d.ts"));
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+/** Every package directory name under `root`, however deep node_modules nests. */
+async function installedNames(root: string): Promise<string[]> {
+  const names: string[] = [];
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    names.push(entry.name);
+    names.push(...(await installedNames(join(root, entry.name))));
+  }
+  return names;
+}
+
+test("a default install of the packed package contains no AWS SDK", async () => {
+  const dir = await tempDir("blob-install");
+  try {
+    const tarball = join(dir, "grovestore.tgz");
+    await writeFile(tarball, await packTarball(dir));
+    const project = join(dir, "project");
+    await mkdir(project);
+    await writeFile(
+      join(project, "package.json"),
+      JSON.stringify({
+        name: "default-install",
+        private: true,
+        dependencies: { "@clockgrove/grovestore": `file:${tarball}` },
+      }),
+    );
+    // npm never installs optional peers; a package with no dependencies needs no registry.
+    await run("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts=false"], {
+      cwd: project,
+      timeout: 120_000,
+      shell: process.platform === "win32",
+      env: { ...process.env, npm_config_cache: join(dir, "npm-cache") },
+    });
+
+    const modules = join(project, "node_modules");
+    assert.ok(existsSync(join(modules, "@clockgrove", "grovestore", "package.json")));
+    assert.equal(existsSync(join(modules, "@aws-sdk")), false);
+    assert.deepEqual(
+      (await installedNames(modules)).filter(
+        (name) => name === "@aws-sdk" || name.startsWith("client-s3"),
+      ),
+      [],
+    );
   } finally {
     await cleanup(dir);
   }
