@@ -116,7 +116,14 @@ function mapError(
   info: { store: string; operation: string; identity: string; mayBeAbsent?: boolean },
 ): StoreError {
   for (let e = error, depth = 0; e && depth < 5; depth++) {
-    if (e instanceof StoreError) return e;
+    if (e instanceof StoreError) {
+      // The credentials provider runs inside an SDK call: name the call it failed, not the provider.
+      if (e.details.operation !== "credentials") return e;
+      return new StoreError(e.kind, e.message.replace("credentials", info.operation), {
+        details: { ...e.details, operation: info.operation },
+        cause: e.cause,
+      });
+    }
     e = (e as SdkErrorShape).cause;
   }
   const sdk = (error ?? {}) as SdkErrorShape;
