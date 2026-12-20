@@ -1,6 +1,6 @@
 # Recipes
 
-Task-sized examples. Each one is a complete program in TypeScript: save it as `recipe.mts` and run `node recipe.mts` (Node 24 runs TypeScript directly). The `s3://` recipes need the AWS SDK peer dependency ([Install](../README.md#install)) and the `R2_*` environment variables from [Use a bucket](../README.md#use-a-bucket).
+Task-sized examples. Each one is a complete program in TypeScript: save it as `recipe.mts` and run `node recipe.mts` (Node runs TypeScript directly). The `s3://` recipes need the AWS SDK peer dependency ([Install](../README.md#install)) and the `R2_*` environment variables from [Use a bucket](../README.md#use-a-bucket).
 
 - [Copy every blob to another store](#copy-every-blob-to-another-store)
 - [Read through a local cache](#read-through-a-local-cache)

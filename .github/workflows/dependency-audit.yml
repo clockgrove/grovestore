@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 26.15.0 # the Node every clockgrove repository runs (Kirk, 2026-12-18: all repos on Node 26; published packages keep a Node 24 floor)
+          node-version: 26.15.0 # the Node every clockgrove repository runs; Grove packages require Node 26 or later
       - name: Audit every lockfile
         id: audit
         run: |
