@@ -1,6 +1,66 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type {
+  AdapterContext,
+  AuthKind,
+  BlobStore,
+  CredentialAnswer,
+  CredentialKind,
+  CredentialRequest,
+  CredentialSource,
+  FaultCall,
+  LearnedBy,
+  OpenBlobStoreOptions,
+  OperationReport,
+  OperationState,
+  ShareOptions,
+  StoreAdapter,
+  StoreBackend,
+  StoreDescription,
+  StoreErrorKind,
+  StoreOperation,
+  StoreRegistryOptions,
+  StoreSuiteCheck,
+  StoreSuiteOptions,
+  StoreSuiteReport,
+} from "../src/index.ts";
 
-test("the package entry loads", async () => {
-  assert.deepEqual(Object.keys(await import("../src/index.ts")), []);
+export type ExportedTypes = [
+  AdapterContext,
+  AuthKind,
+  BlobStore,
+  CredentialAnswer,
+  CredentialKind,
+  CredentialRequest,
+  CredentialSource,
+  FaultCall,
+  LearnedBy,
+  OpenBlobStoreOptions,
+  OperationReport,
+  OperationState,
+  ShareOptions,
+  StoreAdapter,
+  StoreBackend,
+  StoreDescription,
+  StoreErrorKind,
+  StoreOperation,
+  StoreRegistryOptions,
+  StoreSuiteCheck,
+  StoreSuiteOptions,
+  StoreSuiteReport,
+];
+
+test("the package entry exports the documented runtime values", async () => {
+  assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
+    "STORE_ERROR_KINDS",
+    "STORE_OPERATIONS",
+    "StoreError",
+    "StoreRegistry",
+    "fileAdapter",
+    "httpsAdapter",
+    "isStoreError",
+    "openBlobStore",
+    "runStoreSuite",
+    "withStoreFaults",
+  ]);
 });
