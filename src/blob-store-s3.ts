@@ -294,6 +294,16 @@ async function openBackend(
   const fail = (error: unknown, operation: string, mayBeAbsent = false) =>
     mapError(error, { store: shown, operation, identity: current.id, mayBeAbsent });
 
+  /** The stored object's size, or undefined when it is absent or the HEAD fails. */
+  async function storedSize(key: string): Promise<number | undefined> {
+    try {
+      return (await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key })))
+        .ContentLength;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function upload(hash: string, source: StreamSource, size: number): Promise<void> {
     const key = keyOf(hash);
     for (let attempt = 1; ; attempt++) {
@@ -310,6 +320,9 @@ async function openBackend(
         body.destroy();
         if (error instanceof StoreError) throw error;
         const status = statusOf(error);
+        // A server may answer 412 before it reads the body and close the socket, and the client may see the
+        // reset (ECONNRESET, EPIPE) and never the 412: a write that got no answer succeeded if the object is there.
+        if (status === undefined && (await storedSize(key)) === size) return;
         if (status === 412) {
           let head: { ContentLength?: number };
           try {

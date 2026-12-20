@@ -262,6 +262,23 @@ for (const profile of PROFILES) {
   });
 }
 
+test("a write reset before its 412 arrives is success once HeadObject confirms the size", async () => {
+  const { stub, store } = await open("aws");
+  const bytes = data(MIB, 9);
+  const hash = await store.put(bytes);
+  const handle = stub.handle.bind(stub);
+  // As versitygw does on macOS: the server answers 412 before reading the body, and the client sees the reset.
+  stub.handle = async (request, options) => {
+    if (request.method === "PUT" && request.headers["if-none-match"] === "*") {
+      throw Object.assign(new Error("write ECONNRESET"), { code: "ECONNRESET" });
+    }
+    return handle(request, options);
+  };
+  assert.equal(await store.put(bytes), hash);
+  assert.equal(stub.calls("HeadObject").length, 1);
+  assert.equal((await failure(store.put(data(10, 10)))).kind, "unavailable");
+});
+
 test("r2: no request carries a checksum header, and the stub refuses one", async () => {
   const { stub, store } = await open("r2");
   const small = data(1000, 14);
