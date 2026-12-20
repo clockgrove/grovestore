@@ -123,13 +123,13 @@ describe("blob store", () => {
     });
   });
 
-  it("ships file and https, and names them when refusing a scheme", async () => {
-    assert.deepEqual(new StoreRegistry().schemes(), ["file", "https"]);
-    await assert.rejects(openBlobStore("s3://bucket/prefix"), (e: unknown) => {
+  it("ships file, https and s3, and names them when refusing a scheme", async () => {
+    assert.deepEqual(new StoreRegistry().schemes(), ["file", "https", "s3"]);
+    await assert.rejects(openBlobStore("gs://bucket/prefix"), (e: unknown) => {
       assert.ok(e instanceof StoreError);
       assert.equal(e.kind, "unknown_scheme");
-      assert.equal(e.message, 'No store adapter serves "s3"; available schemes: file, https');
-      assert.deepEqual(e.details.schemes, ["file", "https"]);
+      assert.equal(e.message, 'No store adapter serves "gs"; available schemes: file, https, s3');
+      assert.deepEqual(e.details.schemes, ["file", "https", "s3"]);
       return true;
     });
   });

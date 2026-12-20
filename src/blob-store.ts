@@ -8,6 +8,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { fileAdapter } from "./blob-store-file.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 import { httpsAdapter } from "./blob-store-https.ts";
+import { s3Adapter } from "./blob-store-s3.ts";
 
 export const STORE_OPERATIONS = ["put", "get", "has", "list", "remove", "share"] as const;
 export type StoreOperation = (typeof STORE_OPERATIONS)[number];
@@ -301,7 +302,7 @@ const toNode = (stream: ReadableStream<Uint8Array>): Readable =>
   Readable.fromWeb(stream as NodeReadableStream<Uint8Array>);
 
 // A function, not a constant: the adapter modules import this one.
-const builtInAdapters = (): StoreAdapter[] => [fileAdapter, httpsAdapter];
+const builtInAdapters = (): StoreAdapter[] => [fileAdapter, httpsAdapter, s3Adapter];
 
 function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
   const scheme = uri.protocol.slice(0, -1);

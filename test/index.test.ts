@@ -58,15 +58,19 @@ export type ExportedTypes = [
 
 test("the package entry exports the documented runtime values", async () => {
   assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
+    "S3_SDK_PACKAGES",
+    "S3_SDK_VERSION",
     "STORE_ERROR_KINDS",
     "STORE_OPERATIONS",
     "StoreError",
     "StoreRegistry",
+    "createS3Adapter",
     "fileAdapter",
     "httpsAdapter",
     "isStoreError",
     "openBlobStore",
     "runStoreSuite",
+    "s3Adapter",
     "withStoreFaults",
   ]);
 });
