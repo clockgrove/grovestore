@@ -359,16 +359,10 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
       for (const op of STORE_OPERATIONS) {
         const seen = learned[op];
         const said = reported.operations?.[op];
-        // A refusal found by either probe means the caller can be refused.
-        const refused =
-          seen?.learnedBy === "probe" &&
-          said?.learnedBy === "probe" &&
-          (seen.state === "denied" || said.state === "denied");
+        // What a call or credential answer showed outweighs the adapter's own report.
         operations[op] = !implemented[op]
           ? { state: "unsupported", learnedBy: "adapter" }
-          : refused
-            ? { state: "denied", learnedBy: "probe" }
-            : (seen ?? said ?? { state: "unknown", learnedBy: "adapter" });
+          : (seen ?? said ?? { state: "unknown", learnedBy: "adapter" });
       }
       return {
         uri: shown,
