@@ -1,6 +1,6 @@
 # Blob store
 
-A blob store keeps bytes under their content hash: the key of a blob is the lowercase sha256 hex of its bytes (64 characters), so the same bytes are always the same blob and a reader can check what it got. A store is a folder or a web address. No server is needed.
+A blob store keeps bytes under their content hash: the key of a blob is the lowercase sha256 hex of its bytes (64 characters), so the same bytes are always the same blob and a reader can check what it got. A store is a folder, a web address or a bucket. No server is needed.
 
 ```ts
 import { openBlobStore } from "@clockgrove/grovestore";
@@ -29,11 +29,24 @@ console.log(description.identity, description.auth, description.operations.put);
 
 ## URIs and built-in adapters
 
-`openBlobStore(uri)` picks the adapter by the URI's scheme. Two adapters are built in.
+`openBlobStore(uri)` picks the adapter by the URI's scheme. Three adapters are built in.
 
 **`file://`** is a folder: `<root>/sha256/<hex>` holds each blob's raw bytes. It supports `put`, `get`, `has`, `list` and `remove`; `share` is unsupported. `put` writes a temporary file and renames it, and putting bytes already stored changes nothing. It streams natively: `putStream` writes `.<hash>.<uuid>.tmp` in `<root>/sha256` and renames it onto the key only after the stream ended cleanly (it returns without writing when the blob is already there, and removes the temporary file on any failure), and `getStream` opens the blob first, so an absent blob rejects `not_found` before a stream is handed out. The identity is the OS user name, `auth` is `local`, and `describe()` probes `<root>/sha256`, or the nearest existing folder above it when it does not exist yet (read access for `get`, `has` and `list`, write access for `put` and `remove`), so a read only folder reports `put` as `denied`, and so does a root that is not a folder. A `file` URI that names no local path, such as one with a host other than `localhost`, is refused with `invalid_input`.
 
 **`https://`** reads `<base>/sha256/<hex>`: `get` is a GET and `has` is a HEAD. It never sends a credential, so it reads only what the server gives anyone: the identity is `anonymous`, `auth` is `none`, `get` and `has` are `allowed` and every other operation is `unsupported`. A URI with a username, password, query or fragment is refused with `invalid_input`. A 404 or 410 is `not_found` (`has` answers `false`), 401 is `unauthenticated`, 403 is `forbidden`, any other status or a network failure is `unavailable`.
+
+**`s3://`** is a bucket on S3 or an S3-compatible store such as Cloudflare R2, served through the AWS SDK. The adapter is built in, but its SDK is an optional peer dependency (`@aws-sdk/client-s3` and `@aws-sdk/lib-storage`, both pinned to `3.1194.0`) that is imported only when an `s3` store opens, so the default install carries no AWS SDK. Install it with `npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0`. When it is missing, opening an `s3` store is refused with `unsupported`; the message and `details.packages` (name and version of each package) and `details.install` name the packages, the version and that command.
+
+- URI: `s3://<bucket>/<prefix>`, with the options `endpoint` (an http or https URL), `region` and `forcePathStyle` (`true` or `false`). Any other option, a username, password or fragment, a missing bucket or an invalid option value is `invalid_input`. `region` defaults to `auto` with an `endpoint` and to `us-east-1` without; R2 uses `auto`. For R2: `s3://my-bucket/blobs?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto`.
+- Keys: each blob is the object `<prefix>/sha256/<hex>` (`sha256/<hex>` when the prefix is empty). `list` reads the keys under that prefix that end in a 64 character hash.
+- Operations: `put`, `get`, `has`, `list` and `remove`; `share` is unsupported. `putStream` and `put` upload through lib-storage, which switches to a multipart upload above its part size; `getStream` streams the object.
+- No overwrite: every write sends `If-None-Match: *` on `PutObject` and on `CompleteMultipartUpload`. A 412 means the key exists, and the write counts as done once `HeadObject` confirms the object has the expected size (a different size is `unavailable`). A 409 (a conflicting delete) restarts the write once from the beginning of the stream; a second 409, or a 409 on a one-shot stream a caller gave to `putStream`, is `unavailable`.
+- Checksums: with an `endpoint`, the client sets `requestChecksumCalculation` and `responseChecksumValidation` to `WHEN_REQUIRED`; on AWS the SDK defaults apply. The upload sets no whole-object checksum.
+- Retries: the SDK's `standard` retry mode with its defaults; the adapter adds no retry loop of its own.
+- Credentials: it asks for a `key` credential (`id`, `secret`, optional `sessionToken` and `expiresAt`). No answer is `unauthenticated` naming the accepted kind `key`; an answer of another kind is `credential_failed`; an answer already past its `expiresAt` is `expired`. The adapter asks again when `expiresAt` has passed.
+- Errors: `details` carry `store`, `operation`, `identity`, `status` and `code`. A lapsed token (`ExpiredToken`) is `expired`; `InvalidAccessKeyId` and `SignatureDoesNotMatch` are `unauthenticated`; a 403 or `AccessDenied` is `forbidden`; a 404 is `not_found`; anything else is `unavailable`. A 403 on `HeadObject` (used by `has` and `remove`) is `forbidden` with `details.mayBeAbsent: true`, because a bucket that denies listing answers 403 for an absent key.
+- `describe()`: `auth` is `key`. The identity is the access key id; without an `endpoint` it is the caller ARN when STS `GetCallerIdentity` answers. `versioning` is `on` or `off` from the bucket's versioning status, and `unknown` when it cannot be read.
+- Transport: `createS3Adapter({ requestHandler })` builds an adapter whose client uses that request handler, for a custom transport; register it with `adapters`.
 
 A scheme with no adapter is refused with `unknown_scheme`; the message and `details.schemes` name the schemes available.
 
@@ -281,6 +294,10 @@ test("a caller sees an injected fault", async () => {
   await assert.rejects(store.put(new Uint8Array([1])), { kind: "unavailable" });
 });
 ```
+
+## Testing the s3 adapter
+
+The tests prove the adapter offline: a scripted `requestHandler` stub answers as AWS and as R2 do, and a pinned Versity Gateway 1.12.0 binary, which the tests download and check against its published checksums, serves a real S3 API on the machine.
 
 ## Versioning
 
