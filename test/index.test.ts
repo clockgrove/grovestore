@@ -13,6 +13,7 @@ import type {
   OpenBlobStoreOptions,
   OperationReport,
   OperationState,
+  PutStreamOptions,
   ShareOptions,
   StoreAdapter,
   StoreBackend,
@@ -20,9 +21,11 @@ import type {
   StoreErrorKind,
   StoreOperation,
   StoreRegistryOptions,
+  StreamSource,
   StoreSuiteCheck,
   StoreSuiteOptions,
   StoreSuiteReport,
+  Versioning,
 } from "../src/index.ts";
 
 export type ExportedTypes = [
@@ -38,6 +41,7 @@ export type ExportedTypes = [
   OpenBlobStoreOptions,
   OperationReport,
   OperationState,
+  PutStreamOptions,
   ShareOptions,
   StoreAdapter,
   StoreBackend,
@@ -45,9 +49,11 @@ export type ExportedTypes = [
   StoreErrorKind,
   StoreOperation,
   StoreRegistryOptions,
+  StreamSource,
   StoreSuiteCheck,
   StoreSuiteOptions,
   StoreSuiteReport,
+  Versioning,
 ];
 
 test("the package entry exports the documented runtime values", async () => {

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, createWriteStream } from "node:fs";
 import {
   access,
   mkdir,
+  open,
   readdir,
   readFile,
   rename,
@@ -11,8 +12,12 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { fileURLToPath } from "node:url";
 import {
   type OperationReport,
@@ -42,6 +47,18 @@ function mapError(error: unknown, details: Record<string, unknown>): StoreError 
     details: { ...details, code },
     cause: error,
   });
+}
+
+// A missing blob is no failure of a write: the folder itself cannot hold one.
+function writeFailure(error: unknown, hash: string, path: string): StoreError {
+  const code = codeOf(error);
+  if (code === "ENOENT" || code === "ENOTDIR") {
+    return new StoreError("unavailable", "The store folder could not be used", {
+      details: { hash, path, code },
+      cause: error,
+    });
+  }
+  return mapError(error, { hash, path });
 }
 
 function identity(): string {
@@ -124,16 +141,37 @@ function openRoot(root: string): StoreBackend {
         await rename(temp, target);
       } catch (error) {
         await rm(temp, { force: true }).catch(() => {});
-        const code = codeOf(error);
-        if (code === "ENOENT" || code === "ENOTDIR") {
-          // A missing blob is no failure of a write: the folder itself cannot hold one.
-          throw new StoreError("unavailable", "The store folder could not be used", {
-            details: { hash, path: dir, code },
-            cause: error,
-          });
-        }
-        throw mapError(error, { hash, path: dir });
+        throw writeFailure(error, hash, dir);
       }
+    },
+    async putStream(hash, source) {
+      const target = join(dir, hash);
+      const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
+      try {
+        await mkdir(dir, { recursive: true });
+        try {
+          if ((await stat(target)).isFile()) return;
+        } catch (error) {
+          if (codeOf(error) !== "ENOENT") throw error;
+        }
+        await pipeline(
+          Readable.fromWeb(source() as NodeReadableStream<Uint8Array>),
+          createWriteStream(temp, { flags: "wx" }),
+        );
+        await rename(temp, target);
+      } catch (error) {
+        await rm(temp, { force: true }).catch(() => {});
+        throw writeFailure(error, hash, dir);
+      }
+    },
+    async getStream(hash) {
+      let handle: FileHandle;
+      try {
+        handle = await open(join(dir, hash), "r");
+      } catch (error) {
+        throw mapError(error, { hash });
+      }
+      return Readable.toWeb(handle.createReadStream()) as ReadableStream<Uint8Array>;
     },
     async *list() {
       let names: string[];

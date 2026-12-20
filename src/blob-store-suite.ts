@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { sha256Hex as sha256 } from "./sha256.ts";
 import {
   type BlobStore,
@@ -56,7 +59,29 @@ export function withStoreFaults(
           return backend.has(hash);
         },
       };
-      const { put, list, remove, share } = backend;
+      const { put, putStream, getStream, list, remove, share } = backend;
+      if (putStream) {
+        wrapped.putStream = async (hash, source, options) => {
+          check({ operation: "put", hash });
+          return putStream.call(backend, hash, source, options);
+        };
+      }
+      if (getStream) {
+        wrapped.getStream = async (hash) => {
+          const error = fault({ operation: "get", hash });
+          if (error?.kind === "hash_mismatch") {
+            return new ReadableStream<Uint8Array>({
+              async start(controller) {
+                const altered = await corrupted(backend, hash);
+                if (altered.length > 0) controller.enqueue(altered);
+                controller.close();
+              },
+            });
+          }
+          if (error) throw error;
+          return getStream.call(backend, hash);
+        };
+      }
       if (put) {
         wrapped.put = async (hash, bytes) => {
           check({ operation: "put", hash });
@@ -129,6 +154,25 @@ function dataFor(name: string, length: number): Uint8Array {
     offset += block.length;
   }
   return out;
+}
+
+const streamOf = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
+  new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (bytes.length > 0) controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+
+async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  const reader = stream.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+  }
+  return new Uint8Array(Buffer.concat(parts));
 }
 
 const same = (a: Uint8Array, b: Uint8Array): boolean =>
@@ -291,6 +335,117 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         assert((await store.remove(hash)) === true, "remove of a present blob was not true");
         assert((await store.has(hash)) === false, "has is true after remove");
         assert((await store.remove(hash)) === false, "second remove was not false");
+      },
+    ],
+    [
+      "put stream",
+      async () => {
+        const store = await open();
+        if (!(await putSupported(store))) throw new Skip("the store accepts no put");
+        for (const size of [0, 1, 1024 * 1024]) {
+          const bytes = dataFor(`put stream ${size}`, size);
+          const hash = sha256(bytes);
+          assert(
+            (await store.putStream(hash, streamOf(bytes), { size })) === hash,
+            `putStream returned a hash other than the sha256 hex for ${size} bytes`,
+          );
+          assert((await store.has(hash)) === true, `has is false after putStream of ${size} bytes`);
+          assert(
+            same(await store.get(hash), bytes),
+            `get differs after putStream of ${size} bytes`,
+          );
+        }
+      },
+    ],
+    [
+      "stream mismatch",
+      async () => {
+        const store = await open();
+        if (!(await putSupported(store))) throw new Skip("the store accepts no put");
+        const wanted = dataFor("stream mismatch A", 64);
+        const hash = sha256(wanted);
+        const other = dataFor("stream mismatch B", 64);
+        await rejectsWith("hash_mismatch", "putStream of other bytes", () =>
+          store.putStream(hash, streamOf(other), { size: other.length }),
+        );
+        assert(
+          (await store.has(hash)) === false,
+          "the key is visible after a mismatched putStream",
+        );
+        await rejectsWith("hash_mismatch", "putStream with a wrong size", () =>
+          store.putStream(hash, streamOf(wanted), { size: wanted.length + 1 }),
+        );
+        assert((await store.has(hash)) === false, "the key is visible after a wrong size");
+      },
+    ],
+    [
+      "get stream",
+      async () => {
+        const store = await open();
+        for (const size of [0, 1, 1024 * 1024]) {
+          const bytes = dataFor(`get stream ${size}`, size);
+          const hash = await seed(store, bytes);
+          assert(
+            same(await readAll(await store.getStream(hash)), bytes),
+            `getStream returned different bytes for ${size} bytes`,
+          );
+        }
+        const absent = sha256(dataFor("get stream absent", 8));
+        let outcome = "resolved";
+        try {
+          await readAll(await store.getStream(absent));
+        } catch (error) {
+          outcome = error instanceof StoreError ? error.kind : "other";
+        }
+        assert(outcome === "not_found", `getStream of an absent hash gave ${outcome}`);
+        if (place) {
+          const hash = sha256(dataFor("get stream A", 32));
+          await place(hash, dataFor("get stream B", 32));
+          await rejectsWith("hash_mismatch", "reading planted wrong bytes to the end", async () =>
+            readAll(await store.getStream(hash)),
+          );
+        }
+      },
+    ],
+    [
+      "files",
+      async () => {
+        const store = await open();
+        const folder = await mkdtemp(join(tmpdir(), "grovestore-suite-"));
+        try {
+          if (await putSupported(store)) {
+            const bytes = dataFor("files", 3000);
+            const source = join(folder, "source");
+            await writeFile(source, bytes);
+            const hash = await store.putFile(source);
+            assert(hash === sha256(bytes), "putFile returned a hash other than the sha256 hex");
+            const copy = join(folder, "copy");
+            await store.getFile(hash, copy);
+            assert(same(new Uint8Array(await readFile(copy)), bytes), "getFile wrote other bytes");
+          } else if (!place) {
+            throw new Skip("the store takes no put and no place was given");
+          }
+          if (place) {
+            const hash = sha256(dataFor("files A", 32));
+            await place(hash, dataFor("files B", 32));
+            const target = join(folder, "wrong");
+            await rejectsWith("hash_mismatch", "getFile of planted wrong bytes", () =>
+              store.getFile(hash, target),
+            );
+            const exists = await stat(target).then(
+              () => true,
+              () => false,
+            );
+            assert(!exists, "getFile left a file at the path after a mismatch");
+            const names = await readdir(folder);
+            assert(
+              !names.some((name) => name.endsWith(".tmp")),
+              "getFile left a temporary file after a mismatch",
+            );
+          }
+        } finally {
+          await rm(folder, { recursive: true, force: true });
+        }
       },
     ],
     [

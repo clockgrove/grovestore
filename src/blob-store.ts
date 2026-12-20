@@ -1,3 +1,10 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { rename, rm, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { fileAdapter } from "./blob-store-file.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 import { httpsAdapter } from "./blob-store-https.ts";
@@ -15,6 +22,7 @@ export const STORE_ERROR_KINDS = [
   "unsupported",
   "unavailable",
   "credential_failed",
+  "expired",
 ] as const;
 export type StoreErrorKind = (typeof STORE_ERROR_KINDS)[number];
 
@@ -46,17 +54,28 @@ export interface OperationReport {
 export type CredentialKind = "bearer" | "basic" | "key";
 export type AuthKind = "none" | "local" | CredentialKind;
 
+export type Versioning = "on" | "off" | "unknown";
+
 export interface StoreDescription {
   uri: string;
   scheme: string;
   identity: string;
   auth: AuthKind;
   operations: Record<StoreOperation, OperationReport>;
+  versioning?: Versioning;
 }
 
 export interface ShareOptions {
   expiresInSeconds?: number;
 }
+
+export interface PutStreamOptions {
+  /** The exact number of bytes the stream carries. */
+  size: number;
+}
+
+/** Opens the body from its start; an adapter calls it again to restart a write. */
+export type StreamSource = () => ReadableStream<Uint8Array>;
 
 /** What callers use. */
 export interface BlobStore {
@@ -65,6 +84,18 @@ export interface BlobStore {
   put(bytes: Uint8Array): Promise<string>;
   get(hash: string): Promise<Uint8Array>;
   has(hash: string): Promise<boolean>;
+  /** Hashes while it sends; a stream that differs from `hash` or `size` fails hash_mismatch and leaves nothing under the key. */
+  putStream(
+    hash: string,
+    stream: ReadableStream<Uint8Array>,
+    options: PutStreamOptions,
+  ): Promise<string>;
+  /** The stream errors hash_mismatch at its end when the bytes differ from `hash`. */
+  getStream(hash: string): Promise<ReadableStream<Uint8Array>>;
+  /** Reads the file, stores it and returns its hash. */
+  putFile(path: string): Promise<string>;
+  /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
+  getFile(hash: string, path: string): Promise<void>;
   list?(): AsyncIterable<string>;
   remove?(hash: string): Promise<boolean>;
   share?(hash: string, options?: ShareOptions): Promise<string>;
@@ -76,10 +107,17 @@ export interface StoreBackend {
     identity: string;
     auth: AuthKind;
     operations?: Partial<Record<StoreOperation, OperationReport>>;
+    versioning?: Versioning;
   }>;
   get(hash: string): Promise<Uint8Array>;
   has(hash: string): Promise<boolean>;
   put?(hash: string, bytes: Uint8Array): Promise<void>;
+  /** The streams `source` returns are already verified by the registry: they error (hash_mismatch) at their end,
+   * holding back their last chunk until the hash and size check out, so a write that ends cleanly is the right bytes.
+   * The backend must make nothing visible under the key unless the stream ended cleanly. */
+  putStream?(hash: string, source: StreamSource, options: PutStreamOptions): Promise<void>;
+  /** The registry verifies the hash at the end of the stream. */
+  getStream?(hash: string): Promise<ReadableStream<Uint8Array>>;
   list?(): AsyncIterable<string>;
   remove?(hash: string): Promise<boolean>;
   share?(hash: string, options: ShareOptions): Promise<string>;
@@ -106,7 +144,15 @@ export type CredentialAnswer =
       identity?: string;
       operations?: StoreOperation[];
     }
-  | { kind: "key"; id: string; secret: string; identity?: string; operations?: StoreOperation[] };
+  | {
+      kind: "key";
+      id: string;
+      secret: string;
+      sessionToken?: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    };
 
 export interface CredentialSource {
   readonly name: string;
@@ -170,6 +216,90 @@ const publicUri = (uri: URL): string => {
   return copy.href;
 };
 
+const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
+  new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (bytes.length > 0) controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+
+async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  const reader = stream.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    length += value.length;
+  }
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+/** Passes the chunks through while hashing, holding back the last one until the end checks out. */
+function verified(
+  source: ReadableStream<Uint8Array>,
+  hash: string,
+  size?: number,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  const digest = createHash("sha256");
+  let count = 0;
+  let held: Uint8Array | undefined;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      for (;;) {
+        let result: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          result = await reader.read();
+        } catch (error) {
+          controller.error(wrapBackend(error));
+          return;
+        }
+        if (result.done) {
+          const actual = digest.digest("hex");
+          if (actual !== hash || (size !== undefined && count !== size)) {
+            controller.error(
+              new StoreError("hash_mismatch", "The bytes do not match the hash or size", {
+                details: { hash, actual, size, actualSize: count },
+              }),
+            );
+            return;
+          }
+          if (held) controller.enqueue(held);
+          controller.close();
+          return;
+        }
+        digest.update(result.value);
+        count += result.value.length;
+        const previous = held;
+        held = result.value;
+        if (previous) {
+          controller.enqueue(previous);
+          return;
+        }
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+}
+
+async function hashFile(path: string): Promise<string> {
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(path)) digest.update(chunk as Uint8Array);
+  return digest.digest("hex");
+}
+
+const toNode = (stream: ReadableStream<Uint8Array>): Readable =>
+  Readable.fromWeb(stream as NodeReadableStream<Uint8Array>);
+
 // A function, not a constant: the adapter modules import this one.
 const builtInAdapters = (): StoreAdapter[] => [fileAdapter, httpsAdapter];
 
@@ -177,12 +307,32 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
   const scheme = uri.protocol.slice(0, -1);
   const shown = publicUri(uri);
 
+  function requireWrite(): void {
+    if (backend.put === undefined && backend.putStream === undefined) {
+      throw new StoreError("unsupported", `The ${scheme} store does not accept writes`, {
+        details: { operation: "put" },
+      });
+    }
+  }
+
+  async function send(hash: string, source: StreamSource, size: number): Promise<void> {
+    const options = { size };
+    if (backend.putStream) {
+      const putStream = backend.putStream;
+      await guarded(() => putStream.call(backend, hash, source, options));
+      return;
+    }
+    const put = backend.put;
+    if (!put) return;
+    await guarded(async () => put.call(backend, hash, await collect(source())));
+  }
+
   const store: BlobStore = {
     uri: shown,
     async describe() {
       const reported = await guarded(() => backend.describe());
       const implemented: Record<StoreOperation, boolean> = {
-        put: backend.put !== undefined,
+        put: backend.put !== undefined || backend.putStream !== undefined,
         get: true,
         has: true,
         list: backend.list !== undefined,
@@ -201,23 +351,103 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
         identity: reported.identity,
         auth: reported.auth,
         operations,
+        ...(reported.versioning === undefined ? {} : { versioning: reported.versioning }),
       };
     },
     async put(bytes) {
-      const put = backend.put;
-      if (!put) {
-        throw new StoreError("unsupported", `The ${scheme} store does not accept writes`, {
-          details: { operation: "put" },
-        });
-      }
+      requireWrite();
       if (!(bytes instanceof Uint8Array)) {
         throw new StoreError("invalid_input", "put takes a Uint8Array", {
           details: { operation: "put" },
         });
       }
       const hash = sha256(bytes);
-      await guarded(() => put.call(backend, hash, bytes));
+      if (backend.put) {
+        const put = backend.put;
+        await guarded(() => put.call(backend, hash, bytes));
+      } else {
+        await send(hash, () => bytesStream(bytes), bytes.length);
+      }
       return hash;
+    },
+    async putStream(hash, stream, options) {
+      checkHash(hash);
+      const size = options?.size;
+      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+        throw new StoreError("invalid_input", "putStream takes a size, a non-negative integer", {
+          details: { operation: "putStream", size },
+        });
+      }
+      if (!(stream instanceof ReadableStream)) {
+        throw new StoreError("invalid_input", "putStream takes a ReadableStream", {
+          details: { operation: "putStream" },
+        });
+      }
+      requireWrite();
+      let used = false;
+      await send(
+        hash,
+        () => {
+          if (used) {
+            throw new StoreError("unavailable", "The stream cannot be read again", {
+              details: { operation: "putStream", hash },
+            });
+          }
+          used = true;
+          return verified(stream, hash, size);
+        },
+        size,
+      );
+      return hash;
+    },
+    async getStream(hash) {
+      checkHash(hash);
+      const raw = await guarded(async () =>
+        backend.getStream ? backend.getStream(hash) : bytesStream(await backend.get(hash)),
+      );
+      return verified(raw, hash);
+    },
+    async putFile(path) {
+      requireWrite();
+      let size: number;
+      let hash: string;
+      try {
+        size = (await stat(path)).size;
+        hash = await hashFile(path);
+      } catch (error) {
+        throw new StoreError("invalid_input", "The file cannot be read", {
+          details: { operation: "putFile", path },
+          cause: error,
+        });
+      }
+      await send(
+        hash,
+        () =>
+          verified(
+            Readable.toWeb(createReadStream(path)) as ReadableStream<Uint8Array>,
+            hash,
+            size,
+          ),
+        size,
+      );
+      return hash;
+    },
+    async getFile(hash, path) {
+      checkHash(hash);
+      if (typeof path !== "string" || path === "") {
+        throw new StoreError("invalid_input", "getFile takes a path", {
+          details: { operation: "getFile", path },
+        });
+      }
+      const stream = await store.getStream(hash);
+      const temp = join(dirname(path), `.${randomUUID()}.tmp`);
+      try {
+        await pipeline(toNode(stream), createWriteStream(temp, { flags: "wx" }));
+        await rename(temp, path);
+      } catch (error) {
+        await rm(temp, { force: true }).catch(() => {});
+        throw wrapBackend(error);
+      }
     },
     async get(hash) {
       checkHash(hash);
