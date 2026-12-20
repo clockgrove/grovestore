@@ -350,6 +350,22 @@ test("retries are the SDK standard mode: one SlowDown is retried, three are unav
   assert.equal(stub.calls("PutObject").length, 2 + 3);
 });
 
+test("a 503 with Retry-After is retried after the stated wait", async () => {
+  const { stub, store } = await open("aws");
+  stub.script("PutObject", {
+    status: 503,
+    code: "ServiceUnavailable",
+    headers: { "retry-after": "2" },
+  });
+  await store.put(data(10, 29));
+  const puts = stub.calls("PutObject");
+  assert.deepEqual(
+    puts.map((r) => r.status),
+    [503, 200],
+  );
+  assert.ok((puts[1]?.at ?? 0) - (puts[0]?.at ?? 0) >= 1900);
+});
+
 for (const profile of PROFILES) {
   test(`${profile}: key credentials sign requests, with and without a session token`, async () => {
     const plain = await open(profile);
@@ -492,6 +508,7 @@ for (const profile of PROFILES) {
   test(`${profile}: a HeadObject 403 is forbidden with mayBeAbsent`, async () => {
     const { stub, store } = await open(profile);
     stub.fail("HeadObject", "AccessDenied");
+    stub.fail("GetObject", "AccessDenied");
     const error = await failure(store.has(sha(data(10, 25))));
     assert.equal(error.kind, "forbidden");
     assert.equal(error.details.mayBeAbsent, true);
@@ -502,12 +519,11 @@ for (const profile of PROFILES) {
   });
 }
 
-test("describe reports the caller's ARN on AWS, the key id otherwise, and the versioning state", async () => {
+test("describe reports the caller's ARN on AWS and the key id otherwise", async () => {
   const aws = await open("aws");
   const described = await aws.store.describe();
   assert.equal(described.identity, aws.stub.callerArn);
   assert.equal(described.auth, "key");
-  assert.equal(described.versioning, "off");
   const [sts] = aws.stub.calls("GetCallerIdentity");
   assert.equal(sts?.method, "POST");
   assert.equal(sts?.hostname, "sts.us-east-1.amazonaws.com");
@@ -516,24 +532,93 @@ test("describe reports the caller's ARN on AWS, the key id otherwise, and the ve
     new RegExp(`Credential=${KEY_ID}/\\d{8}/us-east-1/sts/`),
   );
 
-  aws.stub.versioning = "Enabled";
-  assert.equal((await aws.store.describe()).versioning, "on");
-  aws.stub.versioning = "Suspended";
-  assert.equal((await aws.store.describe()).versioning, "off");
-  aws.stub.fail("GetBucketVersioning", "AccessDenied");
-  assert.equal((await aws.store.describe()).versioning, "unknown");
-
   aws.stub.fail("GetCallerIdentity", "AccessDenied");
-  const noSts = await aws.store.describe();
-  assert.equal(noSts.identity, KEY_ID);
+  assert.equal((await aws.store.describe()).identity, KEY_ID);
 
   const r2 = await open("r2");
-  r2.stub.versioning = "Enabled";
-  const onR2 = await r2.store.describe();
-  assert.equal(onR2.identity, KEY_ID);
-  assert.equal(onR2.versioning, "on");
+  assert.equal((await r2.store.describe()).identity, KEY_ID);
   assert.equal(r2.stub.calls("GetCallerIdentity").length, 0);
 });
+
+for (const profile of PROFILES) {
+  test(`${profile}: versioning is on for Enabled, off for Suspended, none or NotImplemented, unknown otherwise`, async () => {
+    const { stub, store } = await open(profile);
+    assert.equal((await store.describe()).versioning, "off");
+    stub.versioning = "Enabled";
+    assert.equal((await store.describe()).versioning, "on");
+    stub.versioning = "Suspended";
+    assert.equal((await store.describe()).versioning, "off");
+    stub.versioning = undefined;
+    stub.script("GetBucketVersioning", { status: 501, code: "NotImplemented" });
+    assert.equal((await store.describe()).versioning, "off");
+    assert.equal(stub.calls("GetBucketVersioning").length, 4);
+    stub.fail("GetBucketVersioning", "AccessDenied");
+    assert.equal((await store.describe()).versioning, "unknown");
+  });
+
+  test(`${profile}: a credential that lapsed is asked for again and the fresh key signs the next call`, async () => {
+    const first = "AKIAFIRSTKEY0000001";
+    const second = "AKIASECONDKEY000002";
+    let asked = 0;
+    const source: CredentialSource = {
+      name: "keys",
+      resolve: async () =>
+        ++asked === 1
+          ? { kind: "key", id: first, secret: SECRET, expiresAt: new Date(Date.now() + 300) }
+          : { kind: "key", id: second, secret: SECRET },
+    };
+    const { stub, store } = await open(profile, { source });
+    const bytes = data(10, 26);
+    const hash = await store.put(bytes);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.deepEqual(await store.get(hash), bytes);
+    assert.match(
+      stub.calls("PutObject")[0]?.headers.authorization ?? "",
+      new RegExp(`Credential=${first}/`),
+    );
+    assert.match(
+      stub.calls("GetObject")[0]?.headers.authorization ?? "",
+      new RegExp(`Credential=${second}/`),
+    );
+  });
+
+  for (const [code, kind] of [
+    ["ExpiredToken", "expired"],
+    ["InvalidAccessKeyId", "unauthenticated"],
+  ] as const) {
+    test(`${profile}: a bodyless ${code} on HeadObject is re-asked with a ranged GET and reported ${kind}`, async () => {
+      const { stub, store } = await open(profile);
+      stub.fail("HeadObject", code);
+      stub.fail("GetObject", code);
+      const hash = sha(data(10, 25));
+      for (const [operation, run] of [
+        ["has", () => store.has(hash)],
+        ["remove", () => store.remove?.(hash)],
+      ] as const) {
+        const error = await failure(Promise.resolve(run()));
+        assert.equal(error.kind, kind);
+        assert.equal(error.details.operation, operation);
+      }
+      assert.equal(stub.calls("HeadObject")[0]?.status, code === "ExpiredToken" ? 400 : 403);
+      assert.equal(stub.calls("GetObject")[0]?.headers.range, "bytes=0-0");
+      assert.equal(stub.calls("GetObject").length, 2);
+    });
+  }
+
+  test(`${profile}: a HEAD 403 whose ranged GET succeeds, is empty or finds nothing answers has`, async () => {
+    const { stub, store } = await open(profile);
+    const bytes = data(10, 27);
+    const hash = await store.put(bytes);
+    const empty = sha(new Uint8Array(0));
+    await store.put(new Uint8Array(0));
+    stub.fail("HeadObject", "AccessDenied");
+    assert.equal(await store.has(hash), true);
+    assert.equal(await store.has(empty), true);
+    assert.equal(stub.calls("GetObject").at(-1)?.status, 416);
+    assert.equal(await store.has(sha(data(10, 28))), false);
+    assert.equal(stub.calls("GetObject").at(-1)?.status, 404);
+  });
+}
 
 test("the secret appears in no description, error message or error details", async () => {
   const seen: string[] = [];

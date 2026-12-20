@@ -365,7 +365,21 @@ async function openBackend(
       await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
       return true;
     } catch (error) {
-      if (statusOf(error) === 404) return false;
+      const status = statusOf(error);
+      if (status === 404) return false;
+      if (status !== 400 && status !== 403) throw fail(error, operation, true);
+    }
+    // A HEAD reply has no body, so the SDK cannot name the error; a ranged GET gets one.
+    try {
+      const out = await client.send(
+        new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: keyOf(hash), Range: "bytes=0-0" }),
+      );
+      (out.Body as { destroy?: () => void } | undefined)?.destroy?.();
+      return true;
+    } catch (error) {
+      const status = statusOf(error);
+      if (status === 416) return true;
+      if (status === 404) return false;
       throw fail(error, operation, true);
     }
   }
@@ -407,8 +421,11 @@ async function openBackend(
     try {
       const out = await client.send(new sdk.s3.GetBucketVersioningCommand({ Bucket: bucket }));
       return out.Status === "Enabled" ? "on" : "off";
-    } catch {
-      return "unknown";
+    } catch (error) {
+      const sdkError = error as SdkErrorShape | null;
+      return sdkError?.name === "NotImplemented" || sdkError?.Code === "NotImplemented"
+        ? "off"
+        : "unknown";
     }
   }
 
