@@ -1,6 +1,6 @@
 # GroveStore
 
-Content-addressed storage for Node.js: one store API over a local folder (`file`), HTTPS reads (`https`) and S3-compatible buckets (`s3`), with typed errors, credential sources and a conformance suite. Published as `@clockgrove/grovestore`.
+Content-addressed storage for Node.js: one store API over a local folder (`file`), HTTPS reads (`https`) and AWS S3 and Cloudflare R2 buckets (`s3`), with typed errors, credential sources and a conformance suite. Published as `@clockgrove/grovestore`.
 
 ## Layout
 

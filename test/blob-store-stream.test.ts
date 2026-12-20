@@ -268,6 +268,36 @@ describe("https store streaming through the registry fallbacks", () => {
     assert.deepEqual(await readAll(await store.getStream(hash)), bytes);
   });
 
+  it("getStream hands out the response body's chunks before the body has ended", async () => {
+    const parts = [enc("first chunk "), enc("second chunk "), enc("last chunk")];
+    const whole = enc("first chunk second chunk last chunk");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(parts[0] as Uint8Array);
+        controller.enqueue(parts[1] as Uint8Array);
+        await held;
+        controller.enqueue(parts[2] as Uint8Array);
+        controller.close();
+      },
+    });
+    const store = await new StoreRegistry({
+      builtIns: false,
+      fetch: (async () => new Response(body, { status: 200 })) as typeof fetch,
+    })
+      .registerAdapter(httpsAdapter)
+      .open("https://media.example.test/base/");
+    const reader = (await store.getStream(sha(whole))).getReader();
+    assert.deepEqual((await reader.read()).value, parts[0]);
+    release();
+    const rest: Uint8Array[] = [];
+    for (let r = await reader.read(); !r.done; r = await reader.read()) rest.push(r.value);
+    assert.deepEqual(Buffer.concat(rest), Buffer.from(enc("second chunk last chunk")));
+  });
+
   it("getStream of a hash the server answers with other bytes errors hash_mismatch at its end", async () => {
     const store = await open();
     await assert.rejects(readAll(await store.getStream("f".repeat(64))), mismatch);

@@ -21,9 +21,9 @@ Open `s3://my-bucket/media` instead and the same calls go to a bucket.
 
 ## Why GroveStore
 
-- **One API, three backends.** `file://` (a folder), `https://` (read only) and `s3://` (AWS S3, Cloudflare R2 and other S3-compatible stores). Add your own scheme with an adapter.
+- **One API, three backends.** `file://` (a folder), `https://` (read only) and `s3://` (AWS S3 or Cloudflare R2). Add your own scheme with an adapter.
 - **Every read is verified.** `get` and `getFile` never return bytes that differ from the hash. A stream errors `hash_mismatch` at its end instead of ending cleanly.
-- **Large files stream.** `getFile` and `getStream` work on every store, and `putFile` and `putStream` on every store that takes writes. `file` and `s3` keep memory flat however large the blob.
+- **Large files stream.** `getFile` and `getStream` work on every store, and `putFile` and `putStream` on every store that takes writes. `file` and `s3` keep memory flat however large the blob, and so do `https` reads.
 - **Typed errors.** Every failure is a `StoreError` with one of ten `kind`s, so you branch on `not_found` or `forbidden`, not on message text.
 - **Secrets stay out of your code.** A credential source hands the store its key when it needs one, and is asked again when the key expires.
 - **No runtime dependencies.** The AWS SDK is an optional peer dependency, loaded only when an `s3` store opens.
@@ -101,11 +101,11 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 ## Adapters
 
-| Scheme     | Backend                                    | Operations                        | Auth                      | Extra install                                |
-| ---------- | ------------------------------------------ | --------------------------------- | ------------------------- | -------------------------------------------- |
-| `file://`  | a local folder                             | `put` `get` `has` `list` `remove` | `local` (the OS user)     | none                                         |
-| `https://` | any web host (read only)                   | `get` `has`                       | `none`, never sends one   | none                                         |
-| `s3://`    | AWS S3, Cloudflare R2, other S3-compatible | `put` `get` `has` `list` `remove` | `key` (credential source) | `@aws-sdk/client-s3`, `@aws-sdk/lib-storage` |
+| Scheme     | Backend                  | Operations                        | Auth                      | Extra install                                |
+| ---------- | ------------------------ | --------------------------------- | ------------------------- | -------------------------------------------- |
+| `file://`  | a local folder           | `put` `get` `has` `list` `remove` | `local` (the OS user)     | none                                         |
+| `https://` | any web host (read only) | `get` `has`                       | `none`, never sends one   | none                                         |
+| `s3://`    | AWS S3 or Cloudflare R2  | `put` `get` `has` `list` `remove` | `key` (credential source) | `@aws-sdk/client-s3`, `@aws-sdk/lib-storage` |
 
 All three use the same layout, `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL can be read through `https://`. URI forms and the exact behavior of each adapter: [docs/adapters.md](docs/adapters.md).
 

@@ -57,16 +57,16 @@ GroveStore hashes every read and compares the result with the hash you asked for
 
 ## Streaming and memory
 
-| Method      | Takes or gives                              | Memory                  |
-| ----------- | ------------------------------------------- | ----------------------- |
-| `put`       | a `Uint8Array`, returns its hash            | the whole blob          |
-| `get`       | a hash, returns a `Uint8Array`              | the whole blob          |
-| `putFile`   | a file path, returns its hash               | flat on `file` and `s3` |
-| `getFile`   | a hash and a target path                    | flat on `file` and `s3` |
-| `putStream` | a hash, a web `ReadableStream` and its size | flat on `file` and `s3` |
-| `getStream` | a hash, returns a web `ReadableStream`      | flat on `file` and `s3` |
+| Method      | Takes or gives                              | Memory                           |
+| ----------- | ------------------------------------------- | -------------------------------- |
+| `put`       | a `Uint8Array`, returns its hash            | the whole blob                   |
+| `get`       | a hash, returns a `Uint8Array`              | the whole blob                   |
+| `putFile`   | a file path, returns its hash               | flat on `file` and `s3`          |
+| `getFile`   | a hash and a target path                    | flat on `file`, `https` and `s3` |
+| `putStream` | a hash, a web `ReadableStream` and its size | flat on `file` and `s3`          |
+| `getStream` | a hash, returns a web `ReadableStream`      | flat on `file`, `https` and `s3` |
 
-`file` and `s3` stream natively. `https`, and any adapter without its own `putStream` or `getStream`, holds a whole blob in memory while the store streams it.
+`file` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
 
 `putStream` needs the hash before the bytes arrive. Use it when the hash is already known, such as a client that sends it with an upload. When it is not, use `putFile` (it hashes the file first) or `put`. A stream you pass to `putStream` is read once.
 
