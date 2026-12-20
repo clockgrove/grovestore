@@ -1,7 +1,6 @@
 {
   "name": "@clockgrove/grovestore",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Content-addressed media storage for any app: one store API over folders, HTTPS, buckets and Git, with typed errors, credential sources and a conformance suite.",
   "license": "MIT",
   "repository": {
@@ -10,7 +9,10 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -19,13 +21,7 @@
     "README.md"
   ],
   "publishConfig": {
-    "exports": {
-      ".": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
-      },
-      "./package.json": "./package.json"
-    }
+    "access": "public"
   },
   "packageManager": "pnpm@12.18.0",
   "engines": {

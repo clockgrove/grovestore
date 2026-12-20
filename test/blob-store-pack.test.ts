@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
+import { verifyTarball } from "../scripts/verify-tarball.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball, tarEntry, tarFiles } from "./helpers/pack.ts";
 
@@ -113,6 +114,21 @@ test("a default install of the packed package contains no AWS SDK", async () => 
         (name) => name === "@aws-sdk" || name.startsWith("client-s3"),
       ),
       [],
+    );
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("the packed tarball installs into a scratch project, resolves to built JavaScript and runs the README's file:// quick start", async () => {
+  const dir = await tempDir("blob-verify");
+  try {
+    const tarball = join(dir, "grovestore.tgz");
+    await writeFile(tarball, await packTarball(dir));
+    const report = await verifyTarball(tarball);
+    assert.match(
+      report.join("\n"),
+      /^installs offline\nresolves to dist\/index\.js\ntypes dist\/index\.d\.ts\npublic, version 0\.\d+\.\d+\nquick start: 3 lines as the README says$/,
     );
   } finally {
     await cleanup(dir);

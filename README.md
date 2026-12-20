@@ -10,10 +10,10 @@ Content-addressed storage for any app. Keep media under its SHA-256 hash and rea
 
 ## Quick start
 
-GroveStore is not on npm yet. In a checkout of this repository, `pnpm install` then `pnpm pack` writes `clockgrove-grovestore-0.0.0.tgz`, compiled JavaScript with type declarations. Copy it into your app's folder and install it:
+Install it from npm:
 
 ```sh
-npm install ./clockgrove-grovestore-0.0.0.tgz
+npm install @clockgrove/grovestore
 ```
 
 ```ts

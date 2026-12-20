@@ -7,10 +7,12 @@
 //   on the line that ends it. In `text`, `<...>` matches any non-empty text and the rest is literal.
 //   The program must print nothing else, and a block without such lines must print nothing.
 // - `sh`: `npm install` lines, each run with `--offline` in a fresh app folder. A line names this
-//   package's packed tarball (`./<name>-<version>.tgz`, as `pnpm pack` writes it; the test packs it
-//   there) or a peer dependency pinned to its exact version with `--save-exact`, which is rewritten to
-//   the checkout's installed copy of that version, as `ts` blocks rewrite the import. Each package
-//   installed must then import from the app.
+//   package, either bare (`@clockgrove/grovestore`, rewritten to the packed tarball, which stands in
+//   for the registry's copy offline) or as its packed tarball (`./<name>-<version>.tgz`, as
+//   `pnpm pack` writes it; the test packs it there), or a peer dependency pinned to its exact
+//   version with `--save-exact`, which is rewritten to the checkout's installed copy of that
+//   version, as `ts` blocks rewrite the import. Each package installed must then import from the
+//   app.
 // - Any other fence language, or none, fails.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -119,6 +121,9 @@ async function runInstall(code: string): Promise<void> {
           args.push(word);
         } else if (word === `./${tarballName}`) {
           args.push(word);
+          installed.push(pkg.name);
+        } else if (word === pkg.name) {
+          args.push(`./${tarballName}`);
           installed.push(pkg.name);
         } else {
           const at = word.lastIndexOf("@");
