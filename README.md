@@ -23,7 +23,7 @@ Open `s3://my-bucket/media` instead and the same calls go to a bucket.
 
 - **One API, three backends.** `file://` (a folder), `https://` (read only) and `s3://` (AWS S3, Cloudflare R2 and other S3-compatible stores). Add your own scheme with an adapter.
 - **Every read is verified.** `get` and `getFile` never return bytes that differ from the hash. A stream errors `hash_mismatch` at its end instead of ending cleanly.
-- **Large files stream.** `putFile`, `getFile`, `putStream` and `getStream` work on every store. `file` and `s3` keep memory flat however large the blob.
+- **Large files stream.** `getFile` and `getStream` work on every store, and `putFile` and `putStream` on every store that takes writes. `file` and `s3` keep memory flat however large the blob.
 - **Typed errors.** Every failure is a `StoreError` with one of ten `kind`s, so you branch on `not_found` or `forbidden`, not on message text.
 - **Secrets stay out of your code.** A credential source hands the store its key when it needs one, and is asked again when the key expires.
 - **No runtime dependencies.** The AWS SDK is an optional peer dependency, loaded only when an `s3` store opens.
@@ -129,7 +129,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 
 ## Status
 
-GroveStore is 0.x: a minor release may change the API, a patch release does not. It runs on Node 24 or later on Linux, macOS and Windows. The built-in adapters are `file`, `https` (read only) and `s3`.
+GroveStore 0.1.1 is 0.x: a minor release may change the API, a patch release does not. It runs on Node 24 or later on Linux, macOS and Windows. The built-in adapters are `file`, `https` (read only) and `s3`.
 
 ## License
 

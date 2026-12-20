@@ -73,6 +73,8 @@ What `openBlobStore` and `StoreRegistry.open` return. Every hash is 64 lowercase
 | `remove?(hash)`                      | `true` when a blob was removed, `false` when there was none                                                                         | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
 | `share?(hash, { expiresInSeconds })` | a URL another party can read the blob from                                                                                          | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
 
+A store that uses credentials (`s3`) can also fail any call with `unauthenticated`, `expired` or `credential_failed` when its key is rejected, lapses or cannot be renewed, and with any `StoreError` a credential source raises.
+
 `list`, `remove` and `share` exist only when the adapter offers them. Check for the method, or read `describe()`, before calling.
 
 ## StoreDescription
@@ -112,16 +114,17 @@ Its `name` is `"StoreError"`. `kind` is one of `invalid_input`, `unknown_scheme`
 
 `details` fields you can rely on:
 
-| Kind or source                    | `details`                                                                   |
-| --------------------------------- | --------------------------------------------------------------------------- |
-| `hash_mismatch` on a read         | `hash`, `actual`                                                            |
-| `hash_mismatch` on a write stream | `hash`, `actual`, `size`, `actualSize`                                      |
-| `unknown_scheme`                  | `scheme`, `schemes` (the schemes available)                                 |
-| `credential_failed`               | `source` (the source's name); for a wrong kind also `kind` and `accepts`    |
-| `https` adapter                   | `status`, `url`                                                             |
-| `s3` adapter                      | `store`, `operation`, `identity`, `status`, `code`; sometimes `mayBeAbsent` |
-| `s3` without its SDK              | `packages` (`{ name, version }[]`), `install` (the npm command)             |
-| `withStoreFaults`                 | `injected: true`, `operation`                                               |
+| Kind or source                     | `details`                                                                   |
+| ---------------------------------- | --------------------------------------------------------------------------- |
+| `hash_mismatch` on a read          | `hash`, `actual`                                                            |
+| `hash_mismatch` on a write stream  | `hash`, `actual`, `size`, `actualSize`                                      |
+| `unknown_scheme`                   | `scheme`, `schemes` (the schemes available)                                 |
+| `credential_failed`                | `source` (the source's name); for a wrong kind also `kind` and `accepts`    |
+| `https` adapter                    | `status`, `url`                                                             |
+| `s3` adapter, from an S3 answer    | `store`, `operation`, `identity`, `status`, `code`; sometimes `mayBeAbsent` |
+| `s3` adapter, about its credential | `store`, `operation`, `identity`; `accepts` when none was found             |
+| `s3` without its SDK               | `packages` (`{ name, version }[]`), `install` (the npm command)             |
+| `withStoreFaults`                  | `injected: true`, `operation`                                               |
 
 ## StoreRegistry
 

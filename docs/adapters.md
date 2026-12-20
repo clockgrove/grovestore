@@ -22,7 +22,7 @@ An adapter serves one URI scheme. GroveStore has three built in, `file`, `https`
 | Identity     | The OS user name. `auth` is `local`. It asks no credential source.                                                                                                                                                                                              |
 | `describe()` | Probes `<root>/sha256`, or the nearest existing folder above it: read access for `get`, `has` and `list`, write access for `put` and `remove`, all `learnedBy: "probe"`. A read-only folder reports `put` as `denied`, and so does a root that is not a folder. |
 | Errors       | A missing file is `not_found`; `EACCES` or `EPERM` is `forbidden`; anything else is `unavailable` with `details.code`. A write into a folder that cannot exist is `unavailable`.                                                                                |
-| URI          | A `file` URI that names no local path, such as one with a host other than `localhost`, fails `invalid_input`.                                                                                                                                                   |
+| URI          | A `file` URI that names no local path fails `invalid_input`. On Linux and macOS that includes a host other than `localhost`; on Windows a host names a UNC share (`file://server/share` is `\\server\share`).                                                   |
 
 The folder is created on the first write. Build URIs from paths with `pathToFileURL(path).href` from `node:url`, which handles Windows drive letters and characters that need escaping.
 
@@ -77,7 +77,7 @@ Any other option, a username or password, a fragment, a missing bucket or an inv
 
 ### Errors
 
-Every error's `details` carry `store`, `operation`, `identity`, `status` (the HTTP status) and `code` (the S3 error code).
+Errors mapped from an S3 answer carry `store`, `operation`, `identity`, `status` (the HTTP status) and `code` (the S3 error code) in `details`. Credential errors carry no `status` or `code`: a missing credential (`unauthenticated`) carries `store`, `operation`, `identity` and `accepts`; a lapsed one (`expired`) carries `store`, `operation` and `identity`; a source that fails or answers with the wrong kind (`credential_failed`) carries `source`, as in [the reference](reference.md#storeerror). A put that meets an object of a different size, or conflicts twice with a delete, fails `unavailable` with `status` and no `code`.
 
 | S3 answer                                                       | Kind              |
 | --------------------------------------------------------------- | ----------------- |
