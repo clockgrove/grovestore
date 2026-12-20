@@ -313,4 +313,4 @@ The tests prove the adapter offline: a scripted `requestHandler` stub answers as
 
 The store API is part of the package's public API and follows its semver `version`. While the version is 0.x, a minor release may break it and a patch release does not. Version 1.0 fixes it.
 
-The package is published as `pnpm pack` builds it: `prepack` runs the compile of `pnpm build` (`tsc -p tsconfig.build.json`), which turns `src/` to JavaScript and type declarations in `dist/`, and the published `exports` points there, because Node does not run TypeScript from `node_modules`. Inside the checkout, `exports` points to `src/` and needs no build.
+The package's `exports` points to the compiled `dist/`, JavaScript and type declarations, because Node does not run TypeScript from `node_modules`. `prepack` builds `dist/` whenever the package is packed: it runs the compile of `pnpm build` (`tsc -p tsconfig.build.json`), which turns `src/` to JavaScript and type declarations. Code inside the checkout imports `src/` by path and needs no build.
