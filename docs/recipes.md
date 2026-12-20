@@ -1,0 +1,223 @@
+# Recipes
+
+Task-sized examples. Each one is a complete program in TypeScript: save it as `recipe.mts` and run `node recipe.mts` (Node 24 runs TypeScript directly). The `s3://` recipes need the AWS SDK peer dependency ([Install](../README.md#install)) and the `R2_*` environment variables from [Use a bucket](../README.md#use-a-bucket).
+
+- [Copy every blob to another store](#copy-every-blob-to-another-store)
+- [Read through a local cache](#read-through-a-local-cache)
+- [Accept an upload that names its hash](#accept-an-upload-that-names-its-hash)
+- [Read from a CDN](#read-from-a-cdn)
+- [Show what a scoped key permits](#show-what-a-scoped-key-permits)
+- [Test your error handling](#test-your-error-handling)
+
+## Copy every blob to another store
+
+Mirror a local folder into a bucket. `getFile` and `putFile` go through a temporary file, so memory stays flat for large blobs, and `has` skips blobs the target already holds. Both ends verify the hash.
+
+```ts
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { openBlobStore } from "@clockgrove/grovestore";
+import type { BlobStore, CredentialSource } from "@clockgrove/grovestore";
+
+const fromEnvironment: CredentialSource = {
+  name: "environment",
+  resolve: async () => {
+    const id = process.env.R2_ACCESS_KEY_ID;
+    const secret = process.env.R2_SECRET_ACCESS_KEY;
+    return id && secret ? { kind: "key", id, secret } : undefined;
+  },
+};
+
+async function copyAll(source: BlobStore, target: BlobStore): Promise<number> {
+  if (!source.list) throw new Error(`${source.uri} cannot list its blobs`);
+  const scratch = await mkdtemp(join(tmpdir(), "copy-"));
+  let copied = 0;
+  try {
+    for await (const hash of source.list()) {
+      if (await target.has(hash)) continue;
+      const path = join(scratch, hash);
+      await source.getFile(hash, path);
+      await target.putFile(path);
+      await rm(path);
+      copied++;
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+  return copied;
+}
+
+const local = await openBlobStore(pathToFileURL("media").href);
+for (const text of ["one", "two", "three"]) await local.put(new TextEncoder().encode(text));
+
+const bucket = await openBlobStore(
+  `s3://${process.env.R2_BUCKET}/media?endpoint=https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  { credentialSources: [fromEnvironment] },
+);
+console.log(await copyAll(local, bucket)); // 3
+console.log(await copyAll(local, bucket)); // 0
+```
+
+For small blobs, `await target.put(await source.get(hash))` is the in-memory version.
+
+## Read through a local cache
+
+Serve reads from a local folder and fall back to a remote store on `not_found`, filling the cache as you go. The hash makes cache entries safe forever: a blob never changes.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+import type { BlobStore } from "@clockgrove/grovestore";
+
+async function getCached(cache: BlobStore, origin: BlobStore, hash: string): Promise<Uint8Array> {
+  try {
+    return await cache.get(hash);
+  } catch (error) {
+    if (!isStoreError(error) || error.kind !== "not_found") throw error;
+  }
+  const bytes = await origin.get(hash);
+  await cache.put(bytes);
+  return bytes;
+}
+
+const origin = await openBlobStore(pathToFileURL("origin").href);
+const cache = await openBlobStore(pathToFileURL("cache").href);
+const hash = await origin.put(new TextEncoder().encode("hello"));
+
+console.log(await cache.has(hash)); // false
+console.log(new TextDecoder().decode(await getCached(cache, origin, hash))); // hello
+console.log(await cache.has(hash)); // true
+```
+
+In production the origin is often an `https://` CDN or an `s3://` bucket; the code does not change.
+
+## Accept an upload that names its hash
+
+When a client sends the hash and size with an upload, stream the body straight into the store with `putStream`. The store hashes while it writes. If the bytes or their count differ, the call fails `hash_mismatch` and nothing appears under the key.
+
+```ts
+import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore(pathToFileURL("uploads").href);
+
+// What a client sends: the hash and size it claims, and the body as a web stream.
+const body = new TextEncoder().encode("frame 0001");
+const claimed = createHash("sha256").update(body).digest("hex");
+
+await store.putStream(claimed, new Blob([body]).stream(), { size: body.length });
+console.log(await store.has(claimed)); // true
+
+// A body that does not match its claimed hash is refused and leaves nothing behind.
+const forged = new TextEncoder().encode("frame 0002");
+const forgedHash = createHash("sha256")
+  .update(new TextEncoder().encode("frame 0003"))
+  .digest("hex");
+try {
+  await store.putStream(forgedHash, new Blob([forged]).stream(), { size: forged.length });
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+  console.log(error.kind); // hash_mismatch
+}
+console.log(await store.has(forgedHash)); // false
+```
+
+In a Node HTTP server, `Readable.toWeb(request)` from `node:stream` turns the request body into the web stream `putStream` takes. When the client does not send a hash, write the body to a temporary file and use `putFile`, which hashes the file first.
+
+## Read from a CDN
+
+Any static host that serves the `<base>/sha256/<hash>` layout is a read-only store. That includes a public bucket URL in front of a store you write through `s3://`. `describe()` tells your app that writes are not possible here before it tries.
+
+```ts
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const cdn = await openBlobStore("https://cdn.example.com/media");
+const { identity, operations } = await cdn.describe();
+console.log(identity); // anonymous
+console.log(operations.get.state); // allowed
+console.log(operations.put.state); // unsupported
+
+try {
+  await cdn.put(new TextEncoder().encode("hello"));
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+  console.log(error.kind); // unsupported
+}
+```
+
+`await cdn.get(hash)` then reads `https://cdn.example.com/media/sha256/<hash>` and verifies it. To serve these reads from a stub in tests, pass your own `fetch` in the options: `openBlobStore(uri, { fetch })`.
+
+## Show what a scoped key permits
+
+A credential answer can list the operations its key permits. `describe()` then reports each one as `allowed` or `denied` with `learnedBy: "credential"`, before any call is made. Use it to hide actions a read-only key cannot perform. Set `expiresAt` on a temporary key and the `s3` adapter asks the source again once it lapses.
+
+```ts
+import { openBlobStore } from "@clockgrove/grovestore";
+import type { CredentialSource } from "@clockgrove/grovestore";
+
+const readOnlyKey: CredentialSource = {
+  name: "read-only key",
+  resolve: async () => {
+    const id = process.env.R2_ACCESS_KEY_ID;
+    const secret = process.env.R2_SECRET_ACCESS_KEY;
+    if (!id || !secret) return undefined;
+    return {
+      kind: "key",
+      id,
+      secret,
+      operations: ["get", "has", "list"],
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    };
+  },
+};
+
+const store = await openBlobStore(
+  `s3://${process.env.R2_BUCKET}/media?endpoint=https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  { credentialSources: [readOnlyKey] },
+);
+const { operations } = await store.describe();
+console.log(operations.get.state, operations.get.learnedBy); // allowed credential
+console.log(operations.put.state, operations.put.learnedBy); // denied credential
+```
+
+The list describes the key; it does not enforce anything. The bucket's own permissions decide what a call can do, and a call's outcome updates `describe()`.
+
+## Test your error handling
+
+`withStoreFaults` wraps any adapter so chosen calls fail with a chosen error kind. Use it to prove that your app does the right thing on each failure without breaking a real store. For `hash_mismatch` on `get`, it returns altered bytes, so the store's own check raises the error.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { fileAdapter, isStoreError, openBlobStore, withStoreFaults } from "@clockgrove/grovestore";
+
+// Every read fails as if the disk were unreachable.
+const flaky = withStoreFaults(fileAdapter, (call) =>
+  call.operation === "get" ? "unavailable" : undefined,
+);
+const store = await openBlobStore(pathToFileURL("media").href, { adapters: [flaky] });
+
+const hash = await store.put(new TextEncoder().encode("hello"));
+try {
+  await store.get(hash);
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+  console.log(error.kind, error.details.injected); // unavailable true
+}
+
+// Corrupted bytes on read are caught by the store's hash check.
+const corrupt = withStoreFaults(fileAdapter, (call) =>
+  call.operation === "get" ? "hash_mismatch" : undefined,
+);
+const checked = await openBlobStore(pathToFileURL("media").href, { adapters: [corrupt] });
+try {
+  await checked.get(hash);
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+  console.log(error.kind); // hash_mismatch
+}
+```
+
+`inject` receives `{ operation, hash? }`, where `operation` is `open`, `describe`, `put`, `get`, `has`, `list`, `remove` or `share`, and returns an error kind or `undefined`. `put` covers `putStream` and `putFile`; `get` covers `getStream` and `getFile`.
