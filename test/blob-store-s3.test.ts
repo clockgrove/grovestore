@@ -71,7 +71,7 @@ const headerOf = (request: { headers: Record<string, string> }, name: string) =>
   request.headers[name];
 
 for (const profile of PROFILES) {
-  test(`${profile}: the s3 adapter passes the store suite through the stubbed transport`, async () => {
+  test(`${profile}: the s3 adapter passes the store suite through the stubbed transport`, async (t) => {
     const stub = createS3Stub(profile);
     const report = await runStoreSuite({
       adapter: createS3Adapter({ requestHandler: stub }),
@@ -81,6 +81,8 @@ for (const profile of PROFILES) {
     });
     const detail = report.checks.map((c) => `${c.name}: ${c.status} ${c.error ?? ""}`).join("\n");
     assert.equal(report.passed, true, detail);
+    assert.deepEqual(report.skipped, ["put unsupported"]);
+    t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
     assert.deepEqual(
       report.checks.filter((c) => c.status === "failed"),
       [],

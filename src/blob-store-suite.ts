@@ -142,6 +142,7 @@ export interface StoreSuiteCheck {
 export interface StoreSuiteReport {
   passed: boolean;
   checks: StoreSuiteCheck[];
+  skipped: string[];
 }
 
 class Skip extends Error {}
@@ -502,5 +503,9 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       }
     }
   }
-  return { passed: results.every((check) => check.status !== "failed"), checks: results };
+  return {
+    passed: results.every((check) => check.status !== "failed"),
+    checks: results,
+    skipped: results.filter((check) => check.status === "skipped").map((check) => check.name),
+  };
 }

@@ -44,7 +44,7 @@ const openStore = (uri: string) =>
     .registerCredentialSource(keySource())
     .open(uri);
 
-test("the store suite passes the s3 adapter over the wire against versitygw", async () => {
+test("the store suite passes the s3 adapter over the wire against versitygw", async (t) => {
   await gateway.bucket("suite");
   const report = await runStoreSuite({
     adapter: s3Adapter,
@@ -60,6 +60,8 @@ test("the store suite passes the s3 adapter over the wire against versitygw", as
     .map((c) => `${c.name}: ${c.status}${c.error ? ` (${c.error})` : ""}`)
     .join("\n");
   assert.equal(report.passed, true, detail);
+  assert.deepEqual(report.skipped, ["put unsupported"]);
+  t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
   assert.equal(
     report.checks.some((c) => c.status === "failed"),
     false,
