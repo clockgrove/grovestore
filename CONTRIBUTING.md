@@ -12,7 +12,7 @@ Search the existing issues first. Each issue has a native type (`Feature`, `Task
 
 ## Build and test
 
-Node 24 or later and Corepack, which fetches the pnpm version `package.json` pins:
+Node 26 or later and Corepack, which fetches the pnpm version `package.json` pins:
 
 ```sh
 corepack pnpm install --frozen-lockfile

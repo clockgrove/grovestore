@@ -4,7 +4,7 @@ A command-line program that stores a file in a folder store, reads it back, prin
 
 ## Run it
 
-From this folder, with Node 24 or later:
+From this folder, with Node 26 or later:
 
 ```sh
 npm install
