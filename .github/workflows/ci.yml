@@ -1,0 +1,36 @@
+name: CI
+
+# The one required check (`ci`): every Git LFS object is present and intact and every file carries licence
+# metadata under REUSE 3.3. The repository's own build, lint and tests join this job.
+# Runs on every pull request and merge-queue entry, once a day on main, and by hand; not on a push to main,
+# which only moves through the merge queue.
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: "17 12 * * *" # daily
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out with Git LFS objects
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          lfs: true
+
+      - name: Check every LFS object is present and intact
+        run: git lfs fsck --pointers --objects
+
+      - name: Lint REUSE compliance
+        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
