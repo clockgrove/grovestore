@@ -57,6 +57,15 @@ export const httpsAdapter: StoreAdapter = {
       return res;
     }
 
+    async function open(hash: string): Promise<Response> {
+      const res = await request("GET", hash);
+      if (res.status !== 200) {
+        await res.body?.cancel();
+        throw failure(res.status, `${base}/sha256/${hash}`);
+      }
+      return res;
+    }
+
     return {
       async describe() {
         return {
@@ -66,12 +75,12 @@ export const httpsAdapter: StoreAdapter = {
         };
       },
       async get(hash) {
-        const res = await request("GET", hash);
-        if (res.status !== 200) {
-          await res.body?.cancel();
-          throw failure(res.status, `${base}/sha256/${hash}`);
-        }
+        const res = await open(hash);
         return new Uint8Array(await res.arrayBuffer());
+      },
+      async getStream(hash) {
+        const res = await open(hash);
+        return res.body ?? new Blob([]).stream();
       },
       async has(hash) {
         const res = await request("HEAD", hash);

@@ -202,7 +202,7 @@ async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> 
   return new Uint8Array(Buffer.concat(chunks));
 }
 
-/** Serves `s3://<bucket>/<prefix>` on AWS's SDK; an `endpoint` option reaches S3-compatible stores such as R2. */
+/** Serves `s3://<bucket>/<prefix>` on AWS's SDK; an `endpoint` option reaches Cloudflare R2. */
 export function createS3Adapter(options: { requestHandler?: unknown } = {}): StoreAdapter {
   return {
     scheme: "s3",

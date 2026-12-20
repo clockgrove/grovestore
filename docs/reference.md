@@ -209,11 +209,11 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 
 ## Built-in adapters
 
-| Export                                  | Scheme  | Details                                                                  |
-| --------------------------------------- | ------- | ------------------------------------------------------------------------ |
-| `fileAdapter`                           | `file`  | [file](adapters.md#file-a-local-folder)                                  |
-| `httpsAdapter`                          | `https` | [https](adapters.md#https-a-web-host-read-only)                          |
-| `s3Adapter`, `createS3Adapter(options)` | `s3`    | [s3](adapters.md#s3-aws-s3-cloudflare-r2-and-other-s3-compatible-stores) |
+| Export                                  | Scheme  | Details                                         |
+| --------------------------------------- | ------- | ----------------------------------------------- |
+| `fileAdapter`                           | `file`  | [file](adapters.md#file-a-local-folder)         |
+| `httpsAdapter`                          | `https` | [https](adapters.md#https-a-web-host-read-only) |
+| `s3Adapter`, `createS3Adapter(options)` | `s3`    | [s3](adapters.md#s3-aws-s3-and-cloudflare-r2)   |
 
 `createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All three are registered by default; you need these exports only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
 

@@ -4,7 +4,7 @@ An adapter serves one URI scheme. GroveStore has three built in, `file`, `https`
 
 - [file://](#file-a-local-folder)
 - [https://](#https-a-web-host-read-only)
-- [s3://](#s3-aws-s3-cloudflare-r2-and-other-s3-compatible-stores)
+- [s3://](#s3-aws-s3-and-cloudflare-r2)
 - [Write your own adapter](#write-your-own-adapter)
 - [Prove an adapter](#prove-an-adapter)
 
@@ -36,13 +36,13 @@ The folder is created on the first write. Build URIs from paths with `pathToFile
 | Credentials  | Never asks for one and never sends one. Identity is `anonymous`, `auth` is `none`.                                                                                                                                  |
 | Redirects    | Followed, so a server that answers 301 or 302 sends the read on to the host it names.                                                                                                                               |
 | Status codes | 200 is the blob. 404 or 410 is `not_found` (`has` answers `false`). 401 is `unauthenticated`. 403 is `forbidden`. Any other status, or a network failure, is `unavailable` with `details.status` and `details.url`. |
-| Streams      | Not native: the whole blob is read into memory, then streamed and verified.                                                                                                                                         |
+| Streams      | `getStream` streams the response body as it arrives and verifies it; an error status fails before a stream is returned. `get` collects the body.                                                                    |
 | URI          | A username, password, query or fragment fails `invalid_input`. A trailing `/` is ignored.                                                                                                                           |
 | Transport    | The `fetch` option of `openBlobStore` or `StoreRegistry` replaces the global `fetch`, for tests or a proxy.                                                                                                         |
 
 Any static host or CDN that serves the `<base>/sha256/<hash>` layout works, including a public bucket URL in front of a store written through `s3://`.
 
-## s3: AWS S3, Cloudflare R2 and other S3-compatible stores
+## s3: AWS S3 and Cloudflare R2
 
 `s3://my-bucket/media?region=us-east-1` keeps each blob as the object `media/sha256/<hash>` in `my-bucket`. With no prefix (`s3://my-bucket`), the key is `sha256/<hash>`.
 
@@ -50,13 +50,15 @@ The adapter is built in. Its SDK is an optional peer dependency, imported only w
 
 ### URI options
 
-| Option           | Values                   | Default                                            |
-| ---------------- | ------------------------ | -------------------------------------------------- |
-| `endpoint`       | an `http` or `https` URL | AWS. Set it for R2 and other S3-compatible stores. |
-| `region`         | a region name            | `auto` with an `endpoint`, `us-east-1` without     |
-| `forcePathStyle` | `true` or `false`        | the SDK's default                                  |
+| Option           | Values                   | Default                                        |
+| ---------------- | ------------------------ | ---------------------------------------------- |
+| `endpoint`       | an `https` or `http` URL | AWS. Set it to the R2 account endpoint for R2. |
+| `region`         | a region name            | `auto` with an `endpoint`, `us-east-1` without |
+| `forcePathStyle` | `true` or `false`        | the SDK's default                              |
 
 For R2: `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto`.
+
+AWS S3 and Cloudflare R2 are the supported stores. An `http` endpoint and `forcePathStyle=true` exist for a local S3 gateway in tests, such as the Versity Gateway this package's own tests run against.
 
 Any other option, a username or password, a fragment, a missing bucket or an invalid option value fails `invalid_input`. The prefix is the URI path with its leading and trailing `/` removed and its percent-encoding decoded.
 
