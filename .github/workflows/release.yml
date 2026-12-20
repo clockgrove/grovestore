@@ -30,6 +30,7 @@ jobs:
   release-suite:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/release-suite.yml
+    secrets: inherit # the R2_* secrets for the live R2 test
 
   pack:
     if: github.ref == 'refs/heads/main'

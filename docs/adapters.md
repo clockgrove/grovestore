@@ -93,7 +93,7 @@ Errors mapped from an S3 answer carry `store`, `operation`, `identity`, `status`
 
 `createS3Adapter({ requestHandler })` returns an `s3` adapter whose client sends requests through that SDK request handler, such as a proxy agent or an in-memory stub in tests. Register it with the `adapters` option; it replaces the built-in `s3` adapter for that store. `s3Adapter` is the built-in instance, `createS3Adapter()` with no handler.
 
-The repository's tests run this adapter offline against a scripted stub that answers as AWS and as R2 do, and against a pinned Versity Gateway binary that serves a real S3 API.
+The repository's tests run this adapter offline against a scripted stub that answers as AWS and as R2 do, and against a pinned Versity Gateway binary that serves a real S3 API. The release suite also runs it against a live Cloudflare R2 bucket.
 
 ## Write your own adapter
 
