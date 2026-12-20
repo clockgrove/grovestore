@@ -107,6 +107,8 @@ describe("file blob store", () => {
     } finally {
       await chmod(file, 0o600);
     }
+    // The refused get recorded get as denied; a get that succeeds records it allowed again.
+    assert.deepEqual(await store.get(hash), enc("secret"));
     await chmod(dir, 0o500);
     await chmod(join(dir, "sha256"), 0o500);
     try {
