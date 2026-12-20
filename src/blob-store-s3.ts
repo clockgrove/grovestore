@@ -1,0 +1,478 @@
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeWebStream } from "node:stream/web";
+import type {
+  AdapterContext,
+  CredentialAnswer,
+  StoreAdapter,
+  StoreBackend,
+  StoreErrorKind,
+  StoreOperation,
+  StreamSource,
+  Versioning,
+} from "./blob-store.ts";
+import { StoreError } from "./blob-store.ts";
+
+export const S3_SDK_VERSION = "3.1194.0";
+export const S3_SDK_PACKAGES = ["@aws-sdk/client-s3", "@aws-sdk/lib-storage"] as const;
+
+const INSTALL = `npm install --save-exact ${S3_SDK_PACKAGES.map((name) => `${name}@${S3_SDK_VERSION}`).join(" ")}`;
+const HASH = /^[0-9a-f]{64}$/;
+const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle"]);
+const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove"];
+
+type ClientModule = typeof import("@aws-sdk/client-s3");
+type StorageModule = typeof import("@aws-sdk/lib-storage");
+type Client = import("@aws-sdk/client-s3").S3Client;
+type KeyAnswer = Extract<CredentialAnswer, { kind: "key" }>;
+
+interface Sdk {
+  s3: ClientModule;
+  storage: StorageModule;
+}
+
+async function loadSdk(): Promise<Sdk> {
+  try {
+    const s3 = await import("@aws-sdk/client-s3");
+    const storage = await import("@aws-sdk/lib-storage");
+    return { s3, storage };
+  } catch (cause) {
+    const code = (cause as { code?: string } | null)?.code;
+    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
+    throw new StoreError(
+      "unsupported",
+      `An s3 store needs ${S3_SDK_PACKAGES.join(" and ")} ${S3_SDK_VERSION}; install them with: ${INSTALL}`,
+      {
+        details: {
+          packages: S3_SDK_PACKAGES.map((name) => ({ name, version: S3_SDK_VERSION })),
+          install: INSTALL,
+        },
+        cause,
+      },
+    );
+  }
+}
+
+interface Config {
+  bucket: string;
+  prefix: string;
+  endpoint: string | undefined;
+  region: string;
+  forcePathStyle: boolean | undefined;
+  shown: string;
+}
+
+const expiredMessage = (store: string, operation: string, identity: string) =>
+  `The credential for ${store} has expired (${operation} as ${identity})`;
+
+function parseUri(uri: URL): Config {
+  const shown = `s3://${uri.host}${uri.pathname}`;
+  const bad = (message: string) =>
+    new StoreError("invalid_input", message, { details: { uri: shown } });
+  if (uri.username !== "" || uri.password !== "") {
+    throw bad("An s3 store URI takes no username or password");
+  }
+  if (uri.hash !== "" || uri.href.includes("#")) throw bad("An s3 store URI takes no fragment");
+  if (uri.host === "") throw bad("An s3 store URI names a bucket: s3://<bucket>/<prefix>");
+  for (const key of uri.searchParams.keys()) {
+    if (!ALLOWED_PARAMS.has(key)) {
+      throw bad(
+        `An s3 store URI takes the options endpoint, region and forcePathStyle, not ${key}`,
+      );
+    }
+  }
+  const endpoint = uri.searchParams.get("endpoint") ?? undefined;
+  if (endpoint !== undefined) {
+    let parsed: URL | undefined;
+    try {
+      parsed = new URL(endpoint);
+    } catch {
+      parsed = undefined;
+    }
+    if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
+      throw bad("The endpoint option is an http or https URL");
+    }
+  }
+  const style = uri.searchParams.get("forcePathStyle");
+  if (style !== null && style !== "true" && style !== "false") {
+    throw bad("The forcePathStyle option is true or false");
+  }
+  const region = uri.searchParams.get("region") || (endpoint ? "auto" : "us-east-1");
+  // The URL keeps its path percent-encoded; object keys take the decoded segments.
+  const segments = uri.pathname.split("/");
+  let first = 0;
+  let last = segments.length;
+  while (first < last && segments[first] === "") first++;
+  while (last > first && segments[last - 1] === "") last--;
+  let prefix: string;
+  try {
+    prefix = segments.slice(first, last).map(decodeURIComponent).join("/");
+  } catch {
+    throw bad("An s3 store URI's prefix is not valid percent-encoding");
+  }
+  return {
+    bucket: uri.host,
+    prefix,
+    endpoint,
+    region,
+    forcePathStyle: style === null ? undefined : style === "true",
+    shown,
+  };
+}
+
+interface SdkErrorShape {
+  name?: string;
+  Code?: string;
+  $metadata?: { httpStatusCode?: number };
+  cause?: unknown;
+}
+
+function mapError(
+  error: unknown,
+  info: { store: string; operation: string; identity: string; mayBeAbsent?: boolean },
+): StoreError {
+  for (let e = error, depth = 0; e && depth < 5; depth++) {
+    if (e instanceof StoreError) {
+      // The credentials provider runs inside an SDK call: name the call it failed, not the provider.
+      if (e.details.operation !== "credentials") return e;
+      const who = typeof e.details.identity === "string" ? e.details.identity : info.identity;
+      const message =
+        e.kind === "expired" ? expiredMessage(info.store, info.operation, who) : e.message;
+      return new StoreError(e.kind, message, {
+        details: { ...e.details, operation: info.operation },
+        cause: e.cause,
+      });
+    }
+    e = (e as SdkErrorShape).cause;
+  }
+  const sdk = (error ?? {}) as SdkErrorShape;
+  const status = sdk.$metadata?.httpStatusCode;
+  const code = sdk.Code ?? sdk.name;
+  const names = new Set([sdk.name, sdk.Code]);
+  const has = (...candidates: string[]) => candidates.some((c) => names.has(c));
+  let kind: StoreErrorKind = "unavailable";
+  let what = "The store failed";
+  if (has("ExpiredToken", "ExpiredTokenException", "TokenRefreshRequired")) {
+    kind = "expired";
+    what = "The credential has expired";
+  } else if (has("InvalidAccessKeyId", "SignatureDoesNotMatch")) {
+    kind = "unauthenticated";
+    what = "The store did not accept the credential";
+  } else if (status === 403 || has("AccessDenied")) {
+    kind = "forbidden";
+    what = "The store refused the call";
+  } else if (status === 404 || has("NoSuchKey", "NotFound", "NoSuchBucket")) {
+    kind = "not_found";
+    what = "The store has no such object";
+  }
+  const details: Record<string, unknown> = {
+    store: info.store,
+    operation: info.operation,
+    identity: info.identity,
+    status,
+    code,
+  };
+  if (kind === "forbidden" && info.mayBeAbsent) details.mayBeAbsent = true;
+  const message = error instanceof Error ? error.message : String(error);
+  return new StoreError(
+    kind,
+    `${what} (${info.operation} on ${info.store} as ${info.identity}): ${message}`,
+    {
+      details,
+      cause: error,
+    },
+  );
+}
+
+const statusOf = (error: unknown): number | undefined =>
+  (error as SdkErrorShape | null)?.$metadata?.httpStatusCode;
+
+async function readText(body: unknown): Promise<string> {
+  if (typeof body === "string") return body;
+  if (body instanceof Uint8Array) return new TextDecoder().decode(body);
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of body as AsyncIterable<Uint8Array | string>) {
+    chunks.push(typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of stream as unknown as AsyncIterable<Uint8Array>) chunks.push(chunk);
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+/** Serves `s3://<bucket>/<prefix>` on AWS's SDK; an `endpoint` option reaches S3-compatible stores such as R2. */
+export function createS3Adapter(options: { requestHandler?: unknown } = {}): StoreAdapter {
+  return {
+    scheme: "s3",
+    async open(uri: URL, context: AdapterContext): Promise<StoreBackend> {
+      const config = parseUri(uri);
+      const sdk = await loadSdk();
+      return openBackend(config, sdk, context, options.requestHandler);
+    },
+  };
+}
+
+async function openBackend(
+  config: Config,
+  sdk: Sdk,
+  context: AdapterContext,
+  requestHandler: unknown,
+): Promise<StoreBackend> {
+  const { bucket, prefix, shown } = config;
+  const request = { accepts: ["key" as const], operations: OPERATIONS };
+
+  const ask = async (operation: string): Promise<KeyAnswer> => {
+    const answer = await context.credential(request);
+    if (answer === undefined) {
+      throw new StoreError(
+        "unauthenticated",
+        `The s3 store ${shown} needs a credential; accepted kinds: key`,
+        { details: { store: shown, operation, identity: "anonymous", accepts: ["key"] } },
+      );
+    }
+    if (answer.kind !== "key") {
+      throw new StoreError("credential_failed", "An s3 store accepts credentials of kind key", {
+        details: { store: shown, operation, accepts: ["key"], kind: answer.kind },
+      });
+    }
+    if (answer.expiresAt !== undefined && answer.expiresAt.getTime() <= Date.now()) {
+      throw new StoreError("expired", expiredMessage(shown, operation, answer.id), {
+        details: { store: shown, operation, identity: answer.id },
+      });
+    }
+    return answer;
+  };
+
+  let current = await ask("open");
+  const credentials = async () => {
+    if (current.expiresAt !== undefined && current.expiresAt.getTime() <= Date.now()) {
+      current = await ask("credentials");
+    }
+    return {
+      accessKeyId: current.id,
+      secretAccessKey: current.secret,
+      ...(current.sessionToken === undefined ? {} : { sessionToken: current.sessionToken }),
+      ...(current.expiresAt === undefined ? {} : { expiration: current.expiresAt }),
+    };
+  };
+
+  const hasEndpoint = config.endpoint !== undefined;
+  const client: Client = new sdk.s3.S3Client({
+    region: config.region,
+    credentials,
+    retryMode: "standard",
+    ...(hasEndpoint ? { endpoint: config.endpoint } : {}),
+    ...(config.forcePathStyle === undefined ? {} : { forcePathStyle: config.forcePathStyle }),
+    ...(requestHandler === undefined ? {} : { requestHandler: requestHandler as never }),
+    ...(hasEndpoint
+      ? {
+          requestChecksumCalculation: "WHEN_REQUIRED" as const,
+          responseChecksumValidation: "WHEN_REQUIRED" as const,
+        }
+      : {}),
+  });
+
+  client.middlewareStack.add(
+    (next, middlewareContext) => async (args) => {
+      const name = middlewareContext.commandName;
+      const req = args.request as { headers?: Record<string, string> };
+      if (
+        (name === "PutObjectCommand" || name === "CompleteMultipartUploadCommand") &&
+        req.headers
+      ) {
+        req.headers["if-none-match"] = "*";
+      }
+      return next(args);
+    },
+    { step: "build", name: "grovestoreIfNoneMatch", override: true },
+  );
+
+  const keyOf = (hash: string) => (prefix === "" ? `sha256/${hash}` : `${prefix}/sha256/${hash}`);
+  const listPrefix = prefix === "" ? "sha256/" : `${prefix}/sha256/`;
+  const fail = (error: unknown, operation: string, mayBeAbsent = false) =>
+    mapError(error, { store: shown, operation, identity: current.id, mayBeAbsent });
+
+  async function upload(hash: string, source: StreamSource, size: number): Promise<void> {
+    const key = keyOf(hash);
+    for (let attempt = 1; ; attempt++) {
+      const body = Readable.fromWeb(source() as unknown as NodeWebStream);
+      const up = new sdk.storage.Upload({
+        client,
+        params: { Bucket: bucket, Key: key, Body: body, ContentLength: size },
+        leavePartsOnError: false,
+      });
+      try {
+        await up.done();
+        return;
+      } catch (error) {
+        body.destroy();
+        if (error instanceof StoreError) throw error;
+        const status = statusOf(error);
+        if (status === 412) {
+          let head: { ContentLength?: number };
+          try {
+            head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }));
+          } catch (headError) {
+            throw fail(headError, "put");
+          }
+          if (head.ContentLength === size) return;
+          throw new StoreError(
+            "unavailable",
+            `The object ${key} in ${shown} exists with a different size`,
+            {
+              details: {
+                store: shown,
+                operation: "put",
+                identity: current.id,
+                status,
+                size,
+                actualSize: head.ContentLength,
+              },
+            },
+          );
+        }
+        if (status === 409) {
+          if (attempt === 1) continue;
+          throw new StoreError(
+            "unavailable",
+            `The write of ${key} in ${shown} conflicted twice with a delete`,
+            {
+              details: { store: shown, operation: "put", identity: current.id, status },
+              cause: error,
+            },
+          );
+        }
+        throw fail(error, "put");
+      }
+    }
+  }
+
+  async function getStream(hash: string): Promise<ReadableStream<Uint8Array>> {
+    let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;
+    try {
+      out = await client.send(new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
+    } catch (error) {
+      throw fail(error, "get");
+    }
+    if (!out.Body) throw fail(new Error("The store answered with no body"), "get");
+    return out.Body.transformToWebStream() as unknown as ReadableStream<Uint8Array>;
+  }
+
+  async function exists(hash: string, operation: string): Promise<boolean> {
+    try {
+      await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
+      return true;
+    } catch (error) {
+      if (statusOf(error) === 404) return false;
+      throw fail(error, operation, true);
+    }
+  }
+
+  async function callerArn(): Promise<string | undefined> {
+    const stsRegion = config.region === "auto" ? "us-east-1" : config.region;
+    const hostname = `sts.${stsRegion}.amazonaws.com`;
+    const body = "Action=GetCallerIdentity&Version=2011-06-15";
+    const signer = await (
+      client.config.signer as () => Promise<{
+        sign(request: unknown, options: unknown): Promise<unknown>;
+      }>
+    )();
+    const signed = await signer.sign(
+      {
+        method: "POST",
+        protocol: "https:",
+        hostname,
+        path: "/",
+        query: {},
+        headers: {
+          host: hostname,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body,
+      },
+      { signingService: "sts", signingRegion: stsRegion },
+    );
+    const handler = client.config.requestHandler as unknown as {
+      handle(request: unknown): Promise<{ response: { statusCode: number; body: unknown } }>;
+    };
+    const { response } = await handler.handle(signed);
+    const text = await readText(response.body);
+    if (response.statusCode !== 200) return undefined;
+    return /<Arn>([^<]+)<\/Arn>/.exec(text)?.[1];
+  }
+
+  async function versioning(): Promise<Versioning> {
+    try {
+      const out = await client.send(new sdk.s3.GetBucketVersioningCommand({ Bucket: bucket }));
+      return out.Status === "Enabled" ? "on" : "off";
+    } catch {
+      return "unknown";
+    }
+  }
+
+  return {
+    async describe() {
+      let identity = current.id;
+      if (!hasEndpoint) {
+        try {
+          identity = (await callerArn()) ?? identity;
+        } catch {
+          identity = current.id;
+        }
+      }
+      return {
+        identity,
+        auth: "key",
+        versioning: await versioning(),
+      };
+    },
+    async get(hash) {
+      return collect(await getStream(hash));
+    },
+    getStream,
+    has: (hash) => exists(hash, "has"),
+    async put(hash, bytes) {
+      await upload(
+        hash,
+        () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream(),
+        bytes.byteLength,
+      );
+    },
+    putStream: (hash, source, { size }) => upload(hash, source, size),
+    async *list() {
+      let token: string | undefined;
+      do {
+        let page: { Contents?: { Key?: string }[]; NextContinuationToken?: string };
+        try {
+          page = await client.send(
+            new sdk.s3.ListObjectsV2Command({
+              Bucket: bucket,
+              Prefix: listPrefix,
+              ContinuationToken: token,
+            }),
+          );
+        } catch (error) {
+          throw fail(error, "list");
+        }
+        for (const item of page.Contents ?? []) {
+          const name = item.Key?.slice(listPrefix.length);
+          if (name !== undefined && HASH.test(name)) yield name;
+        }
+        token = page.NextContinuationToken;
+      } while (token !== undefined);
+    },
+    async remove(hash) {
+      if (!(await exists(hash, "remove"))) return false;
+      try {
+        await client.send(new sdk.s3.DeleteObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
+      } catch (error) {
+        throw fail(error, "remove");
+      }
+      return true;
+    },
+  };
+}
+
+export const s3Adapter: StoreAdapter = createS3Adapter();

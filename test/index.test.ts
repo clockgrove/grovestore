@@ -13,6 +13,7 @@ import type {
   OpenBlobStoreOptions,
   OperationReport,
   OperationState,
+  PutStreamOptions,
   ShareOptions,
   StoreAdapter,
   StoreBackend,
@@ -20,9 +21,11 @@ import type {
   StoreErrorKind,
   StoreOperation,
   StoreRegistryOptions,
+  StreamSource,
   StoreSuiteCheck,
   StoreSuiteOptions,
   StoreSuiteReport,
+  Versioning,
 } from "../src/index.ts";
 
 export type ExportedTypes = [
@@ -38,6 +41,7 @@ export type ExportedTypes = [
   OpenBlobStoreOptions,
   OperationReport,
   OperationState,
+  PutStreamOptions,
   ShareOptions,
   StoreAdapter,
   StoreBackend,
@@ -45,22 +49,28 @@ export type ExportedTypes = [
   StoreErrorKind,
   StoreOperation,
   StoreRegistryOptions,
+  StreamSource,
   StoreSuiteCheck,
   StoreSuiteOptions,
   StoreSuiteReport,
+  Versioning,
 ];
 
 test("the package entry exports the documented runtime values", async () => {
   assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
+    "S3_SDK_PACKAGES",
+    "S3_SDK_VERSION",
     "STORE_ERROR_KINDS",
     "STORE_OPERATIONS",
     "StoreError",
     "StoreRegistry",
+    "createS3Adapter",
     "fileAdapter",
     "httpsAdapter",
     "isStoreError",
     "openBlobStore",
     "runStoreSuite",
+    "s3Adapter",
     "withStoreFaults",
   ]);
 });

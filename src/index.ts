@@ -19,6 +19,7 @@ export type {
   OpenBlobStoreOptions,
   OperationReport,
   OperationState,
+  PutStreamOptions,
   ShareOptions,
   StoreAdapter,
   StoreBackend,
@@ -26,9 +27,17 @@ export type {
   StoreErrorKind,
   StoreOperation,
   StoreRegistryOptions,
+  StreamSource,
+  Versioning,
 } from "./blob-store.ts";
 export { fileAdapter } from "./blob-store-file.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
+export {
+  createS3Adapter,
+  S3_SDK_PACKAGES,
+  S3_SDK_VERSION,
+  s3Adapter,
+} from "./blob-store-s3.ts";
 export { runStoreSuite, withStoreFaults } from "./blob-store-suite.ts";
 export type {
   FaultCall,

@@ -1,0 +1,473 @@
+import { createHash } from "node:crypto";
+import { Readable } from "node:stream";
+import { crc32 } from "node:zlib";
+
+/**
+ * An in-memory S3 behind the SDK's `requestHandler` seam: the SDK's own signing, checksums, retries and
+ * error parsing run against it. The `aws` profile accepts flexible checksum headers and aws-chunked trailers.
+ * The `r2` profile answers 501 NotImplemented to any request that carries `x-amz-checksum-*`,
+ * `x-amz-sdk-checksum-algorithm`, `x-amz-trailer` or an aws-chunked content encoding, and aborts a
+ * multipart upload itself whenever its CompleteMultipartUpload fails.
+ */
+export type S3Profile = "aws" | "r2";
+
+export interface RecordedRequest {
+  operation: string;
+  method: string;
+  hostname: string;
+  path: string;
+  /** The object key, decoded; empty for bucket and STS calls. */
+  key: string;
+  query: Record<string, string>;
+  headers: Record<string, string>;
+  /** Body length after aws-chunked decoding. */
+  bodyLength: number;
+  bodySha256: string;
+  /** Checksums received, by algorithm, from headers or the trailer. */
+  checksums: Record<string, string>;
+  status: number;
+}
+
+export interface Scripted {
+  status: number;
+  code?: string;
+  message?: string;
+  headers?: Record<string, string>;
+}
+
+interface Upload {
+  key: string;
+  parts: Map<number, Buffer>;
+}
+
+interface StoredObject {
+  bytes: Buffer;
+  etag: string;
+}
+
+interface Reply {
+  status: number;
+  headers?: Record<string, string>;
+  body?: string | Buffer;
+  code?: string;
+  message?: string;
+}
+
+interface Incoming {
+  method: string;
+  hostname: string;
+  path: string;
+  query?: Record<string, string | string[] | null | undefined>;
+  headers: Record<string, string>;
+  body?: unknown;
+}
+
+const BUCKET = "bucket";
+const md5 = (bytes: Uint8Array) => createHash("md5").update(bytes).digest("hex");
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const escapeXml = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+async function readBody(body: unknown): Promise<Buffer> {
+  if (body === undefined || body === null) return Buffer.alloc(0);
+  if (typeof body === "string") return Buffer.from(body);
+  if (body instanceof Uint8Array) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  const chunks: Buffer[] = [];
+  for await (const chunk of body as AsyncIterable<Uint8Array | string>) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+function decodeChunked(raw: Buffer): { data: Buffer; trailers: Record<string, string> } {
+  const parts: Buffer[] = [];
+  let pos = 0;
+  for (;;) {
+    const eol = raw.indexOf("\r\n", pos);
+    if (eol < 0) throw new Error("aws-chunked body ends inside a chunk header");
+    const size = Number.parseInt(raw.toString("latin1", pos, eol).split(";")[0] ?? "", 16);
+    pos = eol + 2;
+    if (Number.isNaN(size)) throw new Error("aws-chunked chunk size is not hex");
+    if (size === 0) break;
+    parts.push(raw.subarray(pos, pos + size));
+    pos += size;
+    if (raw.toString("latin1", pos, pos + 2) !== "\r\n")
+      throw new Error("aws-chunked chunk lacks CRLF");
+    pos += 2;
+  }
+  const trailers: Record<string, string> = {};
+  for (const line of raw.toString("utf8", pos).split("\r\n")) {
+    const colon = line.indexOf(":");
+    if (colon > 0)
+      trailers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+  }
+  return { data: Buffer.concat(parts), trailers };
+}
+
+const CHECKSUMS: Record<string, ((data: Buffer) => string) | undefined> = {
+  crc32: (data) => {
+    const out = Buffer.alloc(4);
+    out.writeUInt32BE(crc32(data));
+    return out.toString("base64");
+  },
+  sha1: (data) => createHash("sha1").update(data).digest("base64"),
+  sha256: (data) => createHash("sha256").update(data).digest("base64"),
+  crc32c: undefined,
+  crc64nvme: undefined,
+};
+
+export class S3Stub {
+  readonly profile: S3Profile;
+  readonly requests: RecordedRequest[] = [];
+  readonly objects = new Map<string, StoredObject>();
+  readonly uploads = new Map<string, Upload>();
+  /** What GetBucketVersioning reports: Enabled, Suspended, or undefined for a bucket that never had it. */
+  versioning: "Enabled" | "Suspended" | undefined;
+  callerArn = "arn:aws:iam::123456789012:user/stub-caller";
+  pageSize = 1000;
+  readonly metadata = { handlerProtocol: "http/1.1" };
+  #scripts = new Map<string, Scripted[]>();
+  #failing = new Map<string, Scripted>();
+  #nextUpload = 0;
+
+  constructor(profile: S3Profile) {
+    this.profile = profile;
+  }
+
+  /** The next call of this operation answers with this error, once. */
+  script(operation: string, answer: Scripted): this {
+    const queue = this.#scripts.get(operation) ?? [];
+    queue.push(answer);
+    this.#scripts.set(operation, queue);
+    return this;
+  }
+
+  /** Every call of this operation answers 403 (400 for ExpiredToken). */
+  fail(operation: string, code: "AccessDenied" | "ExpiredToken" | "InvalidAccessKeyId"): this {
+    this.#failing.set(operation, {
+      status: code === "ExpiredToken" ? 400 : 403,
+      code,
+      message: `${code} from the stub`,
+    });
+    return this;
+  }
+
+  /** Puts raw bytes under a key, bypassing every check. */
+  plant(key: string, bytes: Uint8Array): void {
+    const buffer = Buffer.from(bytes);
+    this.objects.set(key, { bytes: buffer, etag: `"${md5(buffer)}"` });
+  }
+
+  calls(operation: string): RecordedRequest[] {
+    return this.requests.filter((r) => r.operation === operation);
+  }
+
+  updateHttpClientConfig(): void {}
+  httpHandlerConfigs(): Record<string, never> {
+    return {};
+  }
+  destroy(): void {}
+
+  async handle(
+    request: Incoming,
+    _options?: { abortSignal?: AbortSignal },
+  ): Promise<{
+    response: { statusCode: number; headers: Record<string, string>; body: Readable };
+  }> {
+    const headers: Record<string, string> = {};
+    for (const [name, value] of Object.entries(request.headers))
+      headers[name.toLowerCase()] = String(value);
+    const query: Record<string, string> = {};
+    for (const [name, value] of Object.entries(request.query ?? {})) {
+      query[name] = Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+    }
+    const { operation, key } = this.#route(request, query);
+    const record: RecordedRequest = {
+      operation,
+      method: request.method,
+      hostname: request.hostname,
+      path: request.path,
+      key,
+      query,
+      headers,
+      bodyLength: 0,
+      bodySha256: "",
+      checksums: {},
+      status: 0,
+    };
+    this.requests.push(record);
+
+    const raw = await readBody(request.body);
+    let data = raw;
+    let trailers: Record<string, string> = {};
+    let reply: Reply | undefined;
+    try {
+      if ((headers["content-encoding"] ?? "").includes("aws-chunked")) {
+        ({ data, trailers } = decodeChunked(raw));
+        const declared = headers["x-amz-decoded-content-length"];
+        if (declared !== undefined && Number(declared) !== data.length) {
+          throw new Error("x-amz-decoded-content-length differs from the decoded body");
+        }
+      }
+    } catch (error) {
+      reply = this.#error(400, "IncompleteBody", (error as Error).message);
+      return this.#finish(record, reply);
+    }
+    record.bodyLength = data.length;
+    record.bodySha256 = sha256(data);
+    const sent = { ...headers, ...trailers };
+    for (const [name, value] of Object.entries(sent)) {
+      if (!name.startsWith("x-amz-checksum-")) continue;
+      const algorithm = name.slice("x-amz-checksum-".length);
+      if (algorithm in CHECKSUMS) record.checksums[algorithm] = value;
+    }
+
+    reply = this.#authenticate(headers) ?? this.#unsupported(headers);
+    if (!reply) {
+      for (const [algorithm, value] of Object.entries(record.checksums)) {
+        const actual = CHECKSUMS[algorithm]?.(data);
+        if (actual !== undefined && actual !== value) {
+          reply = this.#error(
+            400,
+            "BadDigest",
+            `The ${algorithm} checksum does not match the body`,
+          );
+        }
+      }
+    }
+    reply ??=
+      this.#scripted(operation) ?? this.#serve(operation, key, query, headers, data, request);
+    if (operation === "CompleteMultipartUpload" && this.profile === "r2" && reply.status >= 300) {
+      this.uploads.delete(query.uploadId ?? "");
+    }
+    return this.#finish(record, reply);
+  }
+
+  #route(request: Incoming, query: Record<string, string>): { operation: string; key: string } {
+    const { method } = request;
+    if (request.hostname.startsWith("sts.")) return { operation: "GetCallerIdentity", key: "" };
+    let path = request.path;
+    if (request.hostname.startsWith(`${BUCKET}.`)) path = path.replace(/^\//, "");
+    else path = path.replace(new RegExp(`^/${BUCKET}(/|$)`), "");
+    const key = path.replace(/^\//, "").split("/").map(decodeURIComponent).join("/");
+    if (key === "") {
+      if (method === "GET" && "versioning" in query)
+        return { operation: "GetBucketVersioning", key };
+      if (method === "GET") return { operation: "ListObjectsV2", key };
+      return { operation: `${method}Bucket`, key };
+    }
+    if (method === "PUT") {
+      return { operation: "partNumber" in query ? "UploadPart" : "PutObject", key };
+    }
+    if (method === "POST") {
+      if ("uploads" in query) return { operation: "CreateMultipartUpload", key };
+      if ("uploadId" in query) return { operation: "CompleteMultipartUpload", key };
+    }
+    if (method === "DELETE") {
+      return { operation: "uploadId" in query ? "AbortMultipartUpload" : "DeleteObject", key };
+    }
+    if (method === "HEAD") return { operation: "HeadObject", key };
+    if (method === "GET") return { operation: "GetObject", key };
+    return { operation: `${method}Unknown`, key };
+  }
+
+  #authenticate(headers: Record<string, string>): Reply | undefined {
+    const auth = headers.authorization ?? "";
+    if (
+      !/^AWS4-HMAC-SHA256 Credential=[^/\s,]+\/[^,\s]+, SignedHeaders=[^,]+, Signature=[0-9a-f]{64}$/.test(
+        auth,
+      )
+    ) {
+      return this.#error(403, "AccessDenied", "The request carries no SigV4 Authorization header");
+    }
+    return undefined;
+  }
+
+  #unsupported(headers: Record<string, string>): Reply | undefined {
+    if (this.profile !== "r2") return undefined;
+    const names = Object.keys(headers);
+    if (
+      names.some((n) => n.startsWith("x-amz-checksum-")) ||
+      names.includes("x-amz-sdk-checksum-algorithm") ||
+      names.includes("x-amz-trailer") ||
+      (headers["content-encoding"] ?? "").includes("aws-chunked")
+    ) {
+      return this.#error(
+        501,
+        "NotImplemented",
+        "A header you provided implies functionality that is not implemented",
+      );
+    }
+    return undefined;
+  }
+
+  #scripted(operation: string): Reply | undefined {
+    const next = this.#scripts.get(operation)?.shift();
+    const answer = next ?? this.#failing.get(operation);
+    if (!answer) return undefined;
+    return {
+      ...this.#error(
+        answer.status,
+        answer.code ?? "InternalError",
+        answer.message ?? answer.code ?? "scripted",
+      ),
+      headers: answer.headers ?? {},
+    };
+  }
+
+  #serve(
+    operation: string,
+    key: string,
+    query: Record<string, string>,
+    headers: Record<string, string>,
+    data: Buffer,
+    request: Incoming,
+  ): Reply {
+    const xml = (body: string) => ({
+      status: 200,
+      headers: { "content-type": "application/xml" },
+      body: `<?xml version="1.0" encoding="UTF-8"?>${body}`,
+    });
+    switch (operation) {
+      case "GetCallerIdentity":
+        if (request.method !== "POST") return this.#error(400, "InvalidAction", "Use POST");
+        return xml(
+          `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>${escapeXml(this.callerArn)}</Arn><UserId>AIDASTUB</UserId><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`,
+        );
+      case "GetBucketVersioning":
+        return xml(
+          `<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${this.versioning ? `<Status>${this.versioning}</Status>` : ""}</VersioningConfiguration>`,
+        );
+      case "ListObjectsV2": {
+        const prefix = query.prefix ?? "";
+        const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+        const start = query["continuation-token"] ? Number(query["continuation-token"]) : 0;
+        const page = keys.slice(start, start + this.pageSize);
+        const more = start + this.pageSize < keys.length;
+        return xml(
+          `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${BUCKET}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${page.length}</KeyCount><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${start + this.pageSize}</NextContinuationToken>` : ""}${page
+            .map(
+              (k) =>
+                `<Contents><Key>${escapeXml(k)}</Key><Size>${this.objects.get(k)?.bytes.length}</Size></Contents>`,
+            )
+            .join("")}</ListBucketResult>`,
+        );
+      }
+      case "PutObject": {
+        if (headers["if-none-match"] === "*" && this.objects.has(key)) {
+          return this.#error(
+            412,
+            "PreconditionFailed",
+            "At least one of the pre-conditions you specified did not hold",
+          );
+        }
+        this.plant(key, data);
+        return { status: 200, headers: { etag: this.objects.get(key)?.etag ?? "" } };
+      }
+      case "HeadObject":
+      case "GetObject": {
+        const object = this.objects.get(key);
+        if (!object) return this.#error(404, "NoSuchKey", "The specified key does not exist.");
+        return {
+          status: 200,
+          headers: {
+            etag: object.etag,
+            "content-length": String(object.bytes.length),
+            "content-type": "application/octet-stream",
+            "last-modified": new Date(0).toUTCString(),
+          },
+          body: operation === "GetObject" ? object.bytes : undefined,
+        };
+      }
+      case "DeleteObject":
+        this.objects.delete(key);
+        return { status: 204 };
+      case "CreateMultipartUpload": {
+        const id = `upload-${++this.#nextUpload}`;
+        this.uploads.set(id, { key, parts: new Map() });
+        return xml(
+          `<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${BUCKET}</Bucket><Key>${escapeXml(key)}</Key><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
+        );
+      }
+      case "UploadPart": {
+        const upload = this.uploads.get(query.uploadId ?? "");
+        if (!upload)
+          return this.#error(404, "NoSuchUpload", "The specified upload does not exist.");
+        upload.parts.set(Number(query.partNumber), data);
+        return { status: 200, headers: { etag: `"${md5(data)}"` } };
+      }
+      case "AbortMultipartUpload":
+        if (!this.uploads.delete(query.uploadId ?? "")) {
+          return this.#error(404, "NoSuchUpload", "The specified upload does not exist.");
+        }
+        return { status: 204 };
+      case "CompleteMultipartUpload": {
+        const upload = this.uploads.get(query.uploadId ?? "");
+        if (!upload)
+          return this.#error(404, "NoSuchUpload", "The specified upload does not exist.");
+        if (headers["if-none-match"] === "*" && this.objects.has(key)) {
+          return this.#error(
+            412,
+            "PreconditionFailed",
+            "At least one of the pre-conditions you specified did not hold",
+          );
+        }
+        const listed = [...data.toString("utf8").matchAll(/<Part>([\s\S]*?)<\/Part>/g)].map(
+          (m) => ({
+            number: Number(/<PartNumber>(\d+)<\/PartNumber>/.exec(m[1] ?? "")?.[1]),
+            etag: /<ETag>([^<]+)<\/ETag>/.exec(m[1] ?? "")?.[1]?.replaceAll("&quot;", '"'),
+          }),
+        );
+        const chunks: Buffer[] = [];
+        for (const part of listed) {
+          const stored = upload.parts.get(part.number);
+          if (!stored || `"${md5(stored)}"` !== part.etag) {
+            return this.#error(
+              400,
+              "InvalidPart",
+              `Part ${part.number} is missing or its ETag differs`,
+            );
+          }
+          chunks.push(stored);
+        }
+        const bytes = Buffer.concat(chunks);
+        this.objects.set(upload.key, { bytes, etag: `"${md5(bytes)}-${listed.length}"` });
+        this.uploads.delete(query.uploadId ?? "");
+        return xml(
+          `<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${BUCKET}</Bucket><Key>${escapeXml(upload.key)}</Key><ETag>${escapeXml(this.objects.get(upload.key)?.etag ?? "")}</ETag></CompleteMultipartUploadResult>`,
+        );
+      }
+      default:
+        return this.#error(501, "NotImplemented", `The stub does not implement ${operation}`);
+    }
+  }
+
+  #error(status: number, code: string, message: string): Reply {
+    return { status, code, message };
+  }
+
+  #finish(
+    record: RecordedRequest,
+    reply: Reply,
+  ): { response: { statusCode: number; headers: Record<string, string>; body: Readable } } {
+    record.status = reply.status;
+    const headers: Record<string, string> = { "x-amz-request-id": "STUBREQUEST", ...reply.headers };
+    let body: Buffer | undefined;
+    if (reply.code !== undefined) {
+      if (record.method !== "HEAD") {
+        body = Buffer.from(
+          `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${escapeXml(reply.code)}</Code><Message>${escapeXml(reply.message ?? "")}</Message><RequestId>STUBREQUEST</RequestId></Error>`,
+        );
+        headers["content-type"] = "application/xml";
+      }
+    } else if (typeof reply.body === "string") body = Buffer.from(reply.body);
+    else body = reply.body;
+    if (body !== undefined) headers["content-length"] = String(body.length);
+    const chunks: Buffer[] = [];
+    for (let at = 0; body && at < body.length; at += 65536)
+      chunks.push(body.subarray(at, at + 65536));
+    return { response: { statusCode: reply.status, headers, body: Readable.from(chunks) } };
+  }
+}
+
+export const createS3Stub = (profile: S3Profile): S3Stub => new S3Stub(profile);

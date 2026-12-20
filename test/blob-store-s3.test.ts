@@ -1,0 +1,585 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { crc32 } from "node:zlib";
+import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  type BlobStore,
+  type CredentialAnswer,
+  type CredentialSource,
+  StoreError,
+  StoreRegistry,
+} from "../src/blob-store.ts";
+import { createS3Adapter } from "../src/blob-store-s3.ts";
+import { runStoreSuite } from "../src/blob-store-suite.ts";
+import { cleanup, tempDir } from "./helpers/fixture.ts";
+import { createS3Stub, type S3Profile, type S3Stub } from "./helpers/s3-stub.ts";
+
+const KEY_ID = "AKIASTUBKEYID0123456";
+const SECRET = "stub/Secret+Key/ThatMustNeverAppear0123456789";
+const TOKEN = "stub-session-token-0123456789";
+const STORE = "s3://bucket/pre/fix";
+const PROFILES: S3Profile[] = ["aws", "r2"];
+const MIB = 1024 * 1024;
+
+const uriFor = (profile: S3Profile) =>
+  profile === "aws" ? STORE : `${STORE}?endpoint=https://acct.r2.cloudflarestorage.com&region=auto`;
+
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const objectKey = (hash: string) => `pre/fix/sha256/${hash}`;
+
+function data(length: number, seed: number): Uint8Array {
+  const out = new Uint8Array(length);
+  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
+  return out;
+}
+
+const keySource = (
+  answer: Partial<Extract<CredentialAnswer, { kind: "key" }>> = {},
+): CredentialSource => ({
+  name: "keys",
+  resolve: async () => ({ kind: "key", id: KEY_ID, secret: SECRET, ...answer }),
+});
+
+const stream = (bytes: Uint8Array) => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
+
+async function open(
+  profile: S3Profile,
+  options: { source?: CredentialSource | null; stub?: S3Stub } = {},
+): Promise<{ stub: S3Stub; store: BlobStore }> {
+  const stub = options.stub ?? createS3Stub(profile);
+  const registry = new StoreRegistry({ builtIns: false }).registerAdapter(
+    createS3Adapter({ requestHandler: stub }),
+  );
+  if (options.source !== null) registry.registerCredentialSource(options.source ?? keySource());
+  return { stub, store: await registry.open(uriFor(profile)) };
+}
+
+async function failure(run: Promise<unknown>): Promise<StoreError> {
+  try {
+    await run;
+  } catch (error) {
+    assert.ok(error instanceof StoreError, `expected a StoreError, got ${String(error)}`);
+    return error;
+  }
+  throw new assert.AssertionError({ message: "expected a rejection" });
+}
+
+const headerOf = (request: { headers: Record<string, string> }, name: string) =>
+  request.headers[name];
+
+for (const profile of PROFILES) {
+  test(`${profile}: the s3 adapter passes the store suite through the stubbed transport`, async () => {
+    const stub = createS3Stub(profile);
+    const report = await runStoreSuite({
+      adapter: createS3Adapter({ requestHandler: stub }),
+      uri: uriFor(profile),
+      credentialSources: [keySource()],
+      place: async (hash, bytes) => stub.plant(objectKey(hash), bytes),
+    });
+    const detail = report.checks.map((c) => `${c.name}: ${c.status} ${c.error ?? ""}`).join("\n");
+    assert.equal(report.passed, true, detail);
+    assert.deepEqual(
+      report.checks.filter((c) => c.status === "failed"),
+      [],
+    );
+    const keyed = stub.requests.filter((r) => r.key !== "");
+    assert.ok(keyed.length > 0);
+    for (const request of keyed) assert.match(request.key, /^pre\/fix\/sha256\/[0-9a-f]{64}$/);
+    for (const list of stub.calls("ListObjectsV2"))
+      assert.equal(list.query.prefix, "pre/fix/sha256/");
+    assert.ok(stub.calls("PutObject").some((r) => r.status === 200));
+  });
+
+  test(`${profile}: writes send If-None-Match on PutObject and CompleteMultipartUpload only`, async () => {
+    const { stub, store } = await open(profile);
+    const small = data(1000, 1);
+    await store.put(small);
+    const [put] = stub.calls("PutObject");
+    assert.equal(headerOf(put as never, "if-none-match"), "*");
+
+    const big = data(6 * MIB, 2);
+    const hash = sha(big);
+    await store.putStream(hash, stream(big), { size: big.length });
+    assert.equal(stub.calls("UploadPart").length, 2);
+    assert.equal(stub.calls("CreateMultipartUpload").length, 1);
+    const [complete] = stub.calls("CompleteMultipartUpload");
+    assert.equal(headerOf(complete as never, "if-none-match"), "*");
+    for (const request of [...stub.calls("UploadPart"), ...stub.calls("CreateMultipartUpload")]) {
+      assert.equal(headerOf(request, "if-none-match"), undefined);
+    }
+    assert.deepEqual(stub.objects.get(objectKey(hash))?.bytes, Buffer.from(big));
+  });
+
+  test(`${profile}: a write to a key the store holds leaves the object untouched`, async () => {
+    const { stub, store } = await open(profile);
+    const bytes = data(2000, 3);
+    const hash = await store.put(bytes);
+    const before = stub.objects.get(objectKey(hash));
+    assert.equal(await store.put(bytes), hash);
+    const puts = stub.calls("PutObject");
+    assert.deepEqual(
+      puts.map((r) => r.status),
+      [200, 412],
+    );
+    assert.equal(stub.calls("HeadObject").length, 1);
+    assert.equal(stub.objects.get(objectKey(hash))?.etag, before?.etag);
+    assert.deepEqual(stub.objects.get(objectKey(hash))?.bytes, before?.bytes);
+
+    const planted = data(2000, 4);
+    stub.plant(objectKey(hash), planted);
+    const etag = stub.objects.get(objectKey(hash))?.etag;
+    assert.equal(await store.put(bytes), hash);
+    assert.deepEqual(stub.objects.get(objectKey(hash))?.bytes, Buffer.from(planted));
+    assert.equal(stub.objects.get(objectKey(hash))?.etag, etag);
+  });
+
+  test(`${profile}: a 412 on CompleteMultipartUpload is success once HeadObject confirms the size`, async () => {
+    const { stub, store } = await open(profile);
+    const big = data(6 * MIB, 5);
+    const hash = sha(big);
+    stub.plant(objectKey(hash), data(6 * MIB, 6));
+    const etag = stub.objects.get(objectKey(hash))?.etag;
+    await store.putStream(hash, stream(big), { size: big.length });
+    assert.deepEqual(
+      stub.calls("CompleteMultipartUpload").map((r) => r.status),
+      [412],
+    );
+    assert.equal(stub.calls("HeadObject").length, 1);
+    assert.equal(stub.objects.get(objectKey(hash))?.etag, etag);
+    assert.equal(stub.uploads.size, 0);
+    if (profile === "r2") {
+      assert.deepEqual(
+        stub.calls("AbortMultipartUpload").map((r) => r.status),
+        [404],
+      );
+    }
+  });
+
+  test(`${profile}: a 412 with a different size is unavailable`, async () => {
+    const { stub, store } = await open(profile);
+    const bytes = data(500, 7);
+    stub.plant(objectKey(sha(bytes)), data(499, 7));
+    const error = await failure(store.put(bytes));
+    assert.equal(error.kind, "unavailable");
+    assert.equal(error.details.size, 500);
+    assert.equal(error.details.actualSize, 499);
+  });
+
+  test(`${profile}: a 409 on PutObject restarts the write from the beginning`, async () => {
+    const { stub, store } = await open(profile);
+    const bytes = data(3000, 8);
+    stub.script("PutObject", { status: 409, code: "ConditionalRequestConflict" });
+    const hash = await store.put(bytes);
+    const puts = stub.calls("PutObject");
+    assert.equal(puts.length, 2);
+    assert.deepEqual(
+      puts.map((r) => [r.status, r.bodyLength, r.bodySha256]),
+      [
+        [409, 3000, sha(bytes)],
+        [200, 3000, sha(bytes)],
+      ],
+    );
+    assert.deepEqual(stub.objects.get(objectKey(hash))?.bytes, Buffer.from(bytes));
+
+    const dir = await tempDir("s3-putfile");
+    try {
+      const file = join(dir, "blob");
+      const more = data(4000, 9);
+      await writeFile(file, more);
+      stub.script("PutObject", { status: 409, code: "ConditionalRequestConflict" });
+      const fileHash = await store.putFile(file);
+      assert.equal(fileHash, sha(more));
+      assert.deepEqual(
+        stub
+          .calls("PutObject")
+          .slice(2)
+          .map((r) => [r.status, r.bodyLength, r.bodySha256]),
+        [
+          [409, 4000, sha(more)],
+          [200, 4000, sha(more)],
+        ],
+      );
+    } finally {
+      await cleanup(dir);
+    }
+  });
+
+  test(`${profile}: a 409 on CompleteMultipartUpload restarts the write, also after R2 aborted the upload`, async () => {
+    const { stub, store } = await open(profile);
+    const big = data(6 * MIB, 10);
+    stub.script("CompleteMultipartUpload", { status: 409, code: "ConditionalRequestConflict" });
+    const hash = await store.put(big);
+    assert.equal(stub.calls("CreateMultipartUpload").length, 2);
+    assert.deepEqual(
+      stub.calls("CompleteMultipartUpload").map((r) => r.status),
+      [409, 200],
+    );
+    const parts = stub.calls("UploadPart");
+    assert.equal(parts.length, 4);
+    assert.deepEqual(
+      parts.slice(0, 2).map((r) => r.bodySha256),
+      parts.slice(2).map((r) => r.bodySha256),
+    );
+    assert.deepEqual(stub.objects.get(objectKey(hash))?.bytes, Buffer.from(big));
+    assert.equal(stub.uploads.size, 0);
+    const aborts = stub.calls("AbortMultipartUpload").map((r) => r.status);
+    assert.deepEqual(aborts, profile === "r2" ? [404] : [204]);
+
+    const dir = await tempDir("s3-putfile-big");
+    try {
+      const file = join(dir, "big");
+      const other = data(6 * MIB, 11);
+      await writeFile(file, other);
+      stub.script("CompleteMultipartUpload", { status: 409, code: "ConditionalRequestConflict" });
+      assert.equal(await store.putFile(file), sha(other));
+      assert.deepEqual(stub.objects.get(objectKey(sha(other)))?.bytes, Buffer.from(other));
+    } finally {
+      await cleanup(dir);
+    }
+  });
+
+  test(`${profile}: a repeated 409 is unavailable, and a one-shot putStream is not restarted`, async () => {
+    const { stub, store } = await open(profile);
+    const bytes = data(3000, 12);
+    stub.script("PutObject", { status: 409, code: "ConditionalRequestConflict" });
+    stub.script("PutObject", { status: 409, code: "ConditionalRequestConflict" });
+    const twice = await failure(store.put(bytes));
+    assert.equal(twice.kind, "unavailable");
+    assert.equal(stub.calls("PutObject").length, 2);
+    assert.equal(stub.objects.size, 0);
+
+    const big = data(6 * MIB, 13);
+    stub.script("CompleteMultipartUpload", { status: 409, code: "ConditionalRequestConflict" });
+    const once = await failure(store.putStream(sha(big), stream(big), { size: big.length }));
+    assert.equal(once.kind, "unavailable");
+    assert.equal(stub.calls("CompleteMultipartUpload").length, 1);
+    assert.equal(stub.objects.size, 0);
+  });
+}
+
+test("r2: no request carries a checksum header, and the stub refuses one", async () => {
+  const { stub, store } = await open("r2");
+  const small = data(1000, 14);
+  const big = data(6 * MIB, 15);
+  const smallHash = await store.put(small);
+  const bigHash = await store.put(big);
+  assert.deepEqual(await store.get(smallHash), small);
+  assert.deepEqual(await store.get(bigHash), big);
+  await store.has(smallHash);
+  assert.ok(stub.requests.length > 5);
+  for (const request of stub.requests) {
+    assert.deepEqual(
+      Object.keys(request.headers).filter(
+        (n) =>
+          n.startsWith("x-amz-checksum-") ||
+          n === "x-amz-sdk-checksum-algorithm" ||
+          n === "x-amz-trailer" ||
+          n === "content-encoding",
+      ),
+      [],
+      request.operation,
+    );
+    assert.notEqual(request.status, 501);
+  }
+
+  const raw = createS3Stub("r2");
+  const direct = new S3Client({
+    region: "auto",
+    endpoint: "https://acct.r2.cloudflarestorage.com",
+    credentials: { accessKeyId: KEY_ID, secretAccessKey: SECRET },
+    requestHandler: raw as never,
+  });
+  const error = (await direct
+    .send(new PutObjectCommand({ Bucket: "bucket", Key: "k", Body: Buffer.from("hello") }))
+    .catch((e: unknown) => e)) as { name?: string; $metadata?: { httpStatusCode?: number } };
+  assert.equal(error.$metadata?.httpStatusCode, 501);
+  assert.equal(error.name, "NotImplemented");
+  assert.equal(raw.objects.size, 0);
+});
+
+test("aws: the SDK default checksums stay and no whole-object checksum is sent", async () => {
+  const { stub, store } = await open("aws");
+  await store.put(data(1000, 16));
+  const big = data(6 * MIB, 17);
+  await store.put(big);
+  const [single] = stub.calls("PutObject");
+  assert.ok(single);
+  assert.deepEqual(Object.keys(single.checksums), ["crc32"]);
+  assert.match(single.checksums.crc32 ?? "", /^[A-Za-z0-9+/]{6}==$/);
+  const parts = stub.calls("UploadPart");
+  assert.equal(parts.length, 2);
+  for (const part of parts) assert.deepEqual(Object.keys(part.checksums), ["crc32"]);
+  assert.notEqual(parts[0]?.checksums.crc32, parts[1]?.checksums.crc32);
+  const whole = Buffer.alloc(4);
+  whole.writeUInt32BE(crc32(big));
+  for (const part of parts) assert.notEqual(part.checksums.crc32, whole.toString("base64"));
+  const [create] = stub.calls("CreateMultipartUpload");
+  assert.deepEqual(
+    Object.keys(create?.headers ?? {}).filter((n) => n.startsWith("x-amz-checksum-")),
+    ["x-amz-checksum-algorithm"],
+  );
+  assert.deepEqual(create?.checksums, {});
+  assert.deepEqual(stub.calls("CompleteMultipartUpload")[0]?.checksums, {});
+});
+
+test("retries are the SDK standard mode: one SlowDown is retried, three are unavailable", async () => {
+  const { stub, store } = await open("aws");
+  const bytes = data(1500, 18);
+  stub.script("PutObject", { status: 503, code: "SlowDown", headers: { "retry-after": "1" } });
+  const hash = await store.put(bytes);
+  assert.deepEqual(
+    stub.calls("PutObject").map((r) => [r.status, r.bodySha256]),
+    [
+      [503, sha(bytes)],
+      [200, sha(bytes)],
+    ],
+  );
+  assert.deepEqual(stub.objects.get(objectKey(hash))?.bytes, Buffer.from(bytes));
+
+  const other = data(1600, 19);
+  for (let i = 0; i < 3; i++) {
+    stub.script("PutObject", { status: 503, code: "SlowDown", headers: { "retry-after": "1" } });
+  }
+  const error = await failure(store.put(other));
+  assert.equal(error.kind, "unavailable");
+  assert.equal(error.details.status, 503);
+  assert.equal(error.details.code, "SlowDown");
+  assert.equal(stub.calls("PutObject").length, 2 + 3);
+});
+
+for (const profile of PROFILES) {
+  test(`${profile}: key credentials sign requests, with and without a session token`, async () => {
+    const plain = await open(profile);
+    const hash = await plain.store.put(data(100, 20));
+    await plain.store.get(hash);
+    assert.ok(plain.stub.requests.length >= 2);
+    for (const request of plain.stub.requests) {
+      assert.match(
+        request.headers.authorization ?? "",
+        new RegExp(`^AWS4-HMAC-SHA256 Credential=${KEY_ID}/\\d{8}/`),
+      );
+      assert.equal(request.headers["x-amz-security-token"], undefined);
+    }
+
+    const withToken = await open(profile, { source: keySource({ sessionToken: TOKEN }) });
+    await withToken.store.put(data(100, 21));
+    await withToken.store.describe();
+    assert.ok(withToken.stub.requests.length >= 2);
+    for (const request of withToken.stub.requests) {
+      assert.match(request.headers.authorization ?? "", new RegExp(`Credential=${KEY_ID}/`));
+      assert.equal(request.headers["x-amz-security-token"], TOKEN, request.operation);
+    }
+  });
+}
+
+test("a definition with no credential or a credential of another kind is refused naming key", async () => {
+  const stub = createS3Stub("aws");
+  const adapter = createS3Adapter({ requestHandler: stub });
+  const none = await failure(
+    new StoreRegistry({ builtIns: false }).registerAdapter(adapter).open(STORE),
+  );
+  assert.equal(none.kind, "unauthenticated");
+  assert.match(none.message, /accepted kinds: key/);
+  assert.deepEqual(none.details.accepts, ["key"]);
+
+  const bearer: CredentialSource = {
+    name: "bearer",
+    resolve: async () => ({ kind: "bearer", token: "t" }),
+  };
+  const wrong = await failure(
+    new StoreRegistry({ builtIns: false })
+      .registerAdapter(adapter)
+      .registerCredentialSource(bearer)
+      .open(STORE),
+  );
+  assert.equal(wrong.kind, "credential_failed");
+  assert.match(wrong.message, /accepted: key/);
+  assert.deepEqual(wrong.details.accepts, ["key"]);
+  assert.equal(stub.requests.length, 0);
+});
+
+for (const profile of PROFILES) {
+  test(`${profile}: each failure has its own kind naming store, operation and identity`, async () => {
+    const { stub, store } = await open(profile);
+    const hash = sha(data(10, 22));
+    const named = (error: StoreError, operation: string) => {
+      assert.equal(error.details.store, STORE);
+      assert.equal(error.details.operation, operation);
+      assert.equal(error.details.identity, KEY_ID);
+    };
+
+    const missing = await failure(store.get(hash));
+    assert.equal(missing.kind, "not_found");
+    named(missing, "get");
+
+    stub.fail("GetObject", "AccessDenied");
+    const forbidden = await failure(store.get(hash));
+    assert.equal(forbidden.kind, "forbidden");
+    named(forbidden, "get");
+    assert.equal(forbidden.details.mayBeAbsent, undefined);
+
+    stub.fail("GetObject", "ExpiredToken");
+    const expired = await failure(store.get(hash));
+    assert.equal(expired.kind, "expired");
+    named(expired, "get");
+
+    stub.fail("ListObjectsV2", "InvalidAccessKeyId");
+    const unauthenticated = await failure(
+      (async () => {
+        for await (const _ of store.list?.() ?? []) void _;
+      })(),
+    );
+    assert.equal(unauthenticated.kind, "unauthenticated");
+    named(unauthenticated, "list");
+
+    stub.fail("PutObject", "AccessDenied");
+    const put = await failure(store.put(data(10, 23)));
+    assert.equal(put.kind, "forbidden");
+    named(put, "put");
+  });
+
+  test(`${profile}: an answer whose expiresAt has passed is expired, and an open without one is unauthenticated`, async () => {
+    const past = await failure(
+      open(profile, { source: keySource({ expiresAt: new Date(Date.now() - 1000) }) }),
+    );
+    assert.equal(past.kind, "expired");
+    assert.equal(past.details.store, STORE);
+    assert.equal(past.details.operation, "open");
+    assert.equal(past.details.identity, KEY_ID);
+
+    const soon = new Date(Date.now() + 300);
+    const { store } = await open(profile, { source: keySource({ expiresAt: soon }) });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const lapsed = await failure(store.get(sha(data(10, 24))));
+    assert.equal(lapsed.kind, "expired");
+    assert.equal(lapsed.details.store, STORE);
+    assert.equal(lapsed.details.operation, "get");
+    assert.equal(lapsed.details.identity, KEY_ID);
+
+    const none = await failure(open(profile, { source: null }));
+    assert.equal(none.kind, "unauthenticated");
+    assert.equal(none.details.store, STORE);
+    assert.equal(none.details.operation, "open");
+    assert.equal(none.details.identity, "anonymous");
+  });
+
+  test(`${profile}: the prefix is the decoded path, and an expired message names the store's own words`, async () => {
+    const stub = createS3Stub(profile);
+    const soon = new Date(Date.now() + 300);
+    const registry = new StoreRegistry({ builtIns: false })
+      .registerAdapter(createS3Adapter({ requestHandler: stub }))
+      .registerCredentialSource(keySource({ expiresAt: soon }));
+    const query =
+      profile === "aws" ? "" : "?endpoint=https://acct.r2.cloudflarestorage.com&region=auto";
+    const store = await registry.open(`s3://credentials-archive/photo archive/été${query}`);
+    const bytes = data(10, 25);
+    const hash = await store.put(bytes);
+    assert.ok(
+      [...stub.objects.keys()].includes(`photo archive/été/sha256/${hash}`),
+      `stored under ${[...stub.objects.keys()].join(", ")}`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const lapsed = await failure(store.get(hash));
+    assert.equal(lapsed.kind, "expired");
+    assert.equal(lapsed.details.operation, "get");
+    assert.ok(lapsed.message.includes("s3://credentials-archive/"), lapsed.message);
+    assert.ok(lapsed.message.includes(`(get as ${KEY_ID})`), lapsed.message);
+  });
+
+  test(`${profile}: a HeadObject 403 is forbidden with mayBeAbsent`, async () => {
+    const { stub, store } = await open(profile);
+    stub.fail("HeadObject", "AccessDenied");
+    const error = await failure(store.has(sha(data(10, 25))));
+    assert.equal(error.kind, "forbidden");
+    assert.equal(error.details.mayBeAbsent, true);
+    assert.equal(error.details.operation, "has");
+    assert.equal(error.details.store, STORE);
+    assert.equal(error.details.identity, KEY_ID);
+    assert.equal(stub.calls("HeadObject")[0]?.status, 403);
+  });
+}
+
+test("describe reports the caller's ARN on AWS, the key id otherwise, and the versioning state", async () => {
+  const aws = await open("aws");
+  const described = await aws.store.describe();
+  assert.equal(described.identity, aws.stub.callerArn);
+  assert.equal(described.auth, "key");
+  assert.equal(described.versioning, "off");
+  const [sts] = aws.stub.calls("GetCallerIdentity");
+  assert.equal(sts?.method, "POST");
+  assert.equal(sts?.hostname, "sts.us-east-1.amazonaws.com");
+  assert.match(
+    sts?.headers.authorization ?? "",
+    new RegExp(`Credential=${KEY_ID}/\\d{8}/us-east-1/sts/`),
+  );
+
+  aws.stub.versioning = "Enabled";
+  assert.equal((await aws.store.describe()).versioning, "on");
+  aws.stub.versioning = "Suspended";
+  assert.equal((await aws.store.describe()).versioning, "off");
+  aws.stub.fail("GetBucketVersioning", "AccessDenied");
+  assert.equal((await aws.store.describe()).versioning, "unknown");
+
+  aws.stub.fail("GetCallerIdentity", "AccessDenied");
+  const noSts = await aws.store.describe();
+  assert.equal(noSts.identity, KEY_ID);
+
+  const r2 = await open("r2");
+  r2.stub.versioning = "Enabled";
+  const onR2 = await r2.store.describe();
+  assert.equal(onR2.identity, KEY_ID);
+  assert.equal(onR2.versioning, "on");
+  assert.equal(r2.stub.calls("GetCallerIdentity").length, 0);
+});
+
+test("the secret appears in no description, error message or error details", async () => {
+  const seen: string[] = [];
+  for (const profile of PROFILES) {
+    const { stub, store } = await open(profile, { source: keySource({ sessionToken: TOKEN }) });
+    seen.push(JSON.stringify(await store.describe()));
+    stub.fail("GetObject", "AccessDenied");
+    const hash = sha(data(10, 26));
+    for (const error of [
+      await failure(store.get(hash)),
+      await failure(
+        store
+          .has(sha(data(10, 27)))
+          .then(() => store.put(data(10, 27)))
+          .then(() => store.get(hash)),
+      ),
+    ]) {
+      seen.push(error.message, JSON.stringify(error.details));
+    }
+    for (const request of stub.requests) seen.push(JSON.stringify(request));
+  }
+  assert.ok(seen.length > 6);
+  for (const text of seen) assert.equal(text.includes(SECRET), false);
+});
+
+test("a getStream of more than 1 MiB arrives in several chunks and putFile and getFile round-trip", async () => {
+  const { stub, store } = await open("aws");
+  const big = data(3 * MIB + 17, 28);
+  const hash = await store.put(big);
+  assert.equal(stub.calls("UploadPart").length, 0);
+  const reader = (await store.getStream(hash)).getReader();
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+  }
+  assert.ok(chunks.length > 1);
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from(big));
+
+  const dir = await tempDir("s3-getfile");
+  try {
+    const path = join(dir, "out");
+    await store.getFile(hash, path);
+    assert.deepEqual(new Uint8Array(await readFile(path)), big);
+  } finally {
+    await cleanup(dir);
+  }
+});
