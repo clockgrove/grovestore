@@ -142,7 +142,7 @@ export class S3Stub {
     return this;
   }
 
-  /** Every call of this operation answers 403 (400 for ExpiredToken) until `clear`. */
+  /** Every call of this operation answers 403 (400 for ExpiredToken). */
   fail(operation: string, code: "AccessDenied" | "ExpiredToken" | "InvalidAccessKeyId"): this {
     this.#failing.set(operation, {
       status: code === "ExpiredToken" ? 400 : 403,
@@ -152,20 +152,10 @@ export class S3Stub {
     return this;
   }
 
-  clear(operation: string): this {
-    this.#failing.delete(operation);
-    return this;
-  }
-
   /** Puts raw bytes under a key, bypassing every check. */
   plant(key: string, bytes: Uint8Array): void {
     const buffer = Buffer.from(bytes);
     this.objects.set(key, { bytes: buffer, etag: `"${md5(buffer)}"` });
-  }
-
-  /** Deletes a key: a delete that races a write. */
-  drop(key: string): boolean {
-    return this.objects.delete(key);
   }
 
   calls(operation: string): RecordedRequest[] {

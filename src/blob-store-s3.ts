@@ -61,6 +61,9 @@ interface Config {
   shown: string;
 }
 
+const expiredMessage = (store: string, operation: string, identity: string) =>
+  `The credential for ${store} has expired (${operation} as ${identity})`;
+
 function parseUri(uri: URL): Config {
   const shown = `s3://${uri.host}${uri.pathname}`;
   const bad = (message: string) =>
@@ -94,9 +97,21 @@ function parseUri(uri: URL): Config {
     throw bad("The forcePathStyle option is true or false");
   }
   const region = uri.searchParams.get("region") || (endpoint ? "auto" : "us-east-1");
+  // The URL keeps its path percent-encoded; object keys take the decoded segments.
+  const segments = uri.pathname.split("/");
+  let first = 0;
+  let last = segments.length;
+  while (first < last && segments[first] === "") first++;
+  while (last > first && segments[last - 1] === "") last--;
+  let prefix: string;
+  try {
+    prefix = segments.slice(first, last).map(decodeURIComponent).join("/");
+  } catch {
+    throw bad("An s3 store URI's prefix is not valid percent-encoding");
+  }
   return {
     bucket: uri.host,
-    prefix: uri.pathname.replace(/^\/+|\/+$/g, ""),
+    prefix,
     endpoint,
     region,
     forcePathStyle: style === null ? undefined : style === "true",
@@ -119,7 +134,10 @@ function mapError(
     if (e instanceof StoreError) {
       // The credentials provider runs inside an SDK call: name the call it failed, not the provider.
       if (e.details.operation !== "credentials") return e;
-      return new StoreError(e.kind, e.message.replace("credentials", info.operation), {
+      const who = typeof e.details.identity === "string" ? e.details.identity : info.identity;
+      const message =
+        e.kind === "expired" ? expiredMessage(info.store, info.operation, who) : e.message;
+      return new StoreError(e.kind, message, {
         details: { ...e.details, operation: info.operation },
         cause: e.cause,
       });
@@ -220,11 +238,9 @@ async function openBackend(
       });
     }
     if (answer.expiresAt !== undefined && answer.expiresAt.getTime() <= Date.now()) {
-      throw new StoreError(
-        "expired",
-        `The credential for ${shown} has expired (${operation} as ${answer.id})`,
-        { details: { store: shown, operation, identity: answer.id } },
-      );
+      throw new StoreError("expired", expiredMessage(shown, operation, answer.id), {
+        details: { store: shown, operation, identity: answer.id },
+      });
     }
     return answer;
   };

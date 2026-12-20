@@ -376,6 +376,15 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           store.putStream(hash, streamOf(wanted), { size: wanted.length + 1 }),
         );
         assert((await store.has(hash)) === false, "the key is visible after a wrong size");
+        await store.putStream(hash, streamOf(wanted), { size: wanted.length });
+        const longer = dataFor("stream mismatch C", 96);
+        await rejectsWith("hash_mismatch", "putStream of other bytes to a held key", () =>
+          store.putStream(hash, streamOf(longer), { size: longer.length }),
+        );
+        assert(
+          same(await store.get(hash), wanted),
+          "a mismatched putStream to a held key changed the object",
+        );
       },
     ],
     [

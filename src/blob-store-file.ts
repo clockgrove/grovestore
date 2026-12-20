@@ -149,10 +149,18 @@ function openRoot(root: string): StoreBackend {
       const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
       try {
         await mkdir(dir, { recursive: true });
+        let exists = false;
         try {
-          if ((await stat(target)).isFile()) return;
+          exists = (await stat(target)).isFile();
         } catch (error) {
           if (codeOf(error) !== "ENOENT") throw error;
+        }
+        if (exists) {
+          // The key is held: read the verified stream to its end so a difference still fails
+          // hash_mismatch, and leave the object untouched.
+          const reader = source().getReader();
+          while (!(await reader.read()).done) {}
+          return;
         }
         await pipeline(
           Readable.fromWeb(source() as NodeReadableStream<Uint8Array>),

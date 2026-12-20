@@ -466,6 +466,29 @@ for (const profile of PROFILES) {
     assert.equal(none.details.identity, "anonymous");
   });
 
+  test(`${profile}: the prefix is the decoded path, and an expired message names the store's own words`, async () => {
+    const stub = createS3Stub(profile);
+    const soon = new Date(Date.now() + 300);
+    const registry = new StoreRegistry({ builtIns: false })
+      .registerAdapter(createS3Adapter({ requestHandler: stub }))
+      .registerCredentialSource(keySource({ expiresAt: soon }));
+    const query =
+      profile === "aws" ? "" : "?endpoint=https://acct.r2.cloudflarestorage.com&region=auto";
+    const store = await registry.open(`s3://credentials-archive/photo archive/été${query}`);
+    const bytes = data(10, 25);
+    const hash = await store.put(bytes);
+    assert.ok(
+      [...stub.objects.keys()].includes(`photo archive/été/sha256/${hash}`),
+      `stored under ${[...stub.objects.keys()].join(", ")}`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const lapsed = await failure(store.get(hash));
+    assert.equal(lapsed.kind, "expired");
+    assert.equal(lapsed.details.operation, "get");
+    assert.ok(lapsed.message.includes("s3://credentials-archive/"), lapsed.message);
+    assert.ok(lapsed.message.includes(`(get as ${KEY_ID})`), lapsed.message);
+  });
+
   test(`${profile}: a HeadObject 403 is forbidden with mayBeAbsent`, async () => {
     const { stub, store } = await open(profile);
     stub.fail("HeadObject", "AccessDenied");
