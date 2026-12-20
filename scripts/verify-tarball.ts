@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { expectedLines, extractBlocks, stdoutMismatch } from "./readme-snippets.ts";
 
 const run = promisify(execFile);
 const NAME = "@clockgrove/grovestore";
@@ -58,22 +59,16 @@ export async function verifyTarball(tarball: string): Promise<string[]> {
     report.push(`public, version ${manifest.version}`);
 
     const readme = await readFile(join(installed, "README.md"), "utf8");
-    const code = [...readme.matchAll(/^```ts\n(.*?)^```/gms)]
-      .map((m) => m[1] ?? "")
+    const code = extractBlocks("README.md", readme)
+      .filter((block) => block.lang === "ts")
+      .map((block) => block.code)
       .find((block) => block.includes("openBlobStore(pathToFileURL("));
     if (!code) throw new Error("README has no file:// quick start");
     await writeFile(join(project, "quickstart.ts"), code);
-    const want = code.split("\n").flatMap((line) => {
-      const m = /console\.log\(.*\/\/ (.*)$/.exec(line);
-      return m?.[1] === undefined ? [] : [m[1].trimEnd()];
-    });
     const out = await run(process.execPath, ["quickstart.ts"], { cwd: project, timeout: 60_000 });
-    const got = out.stdout.split(/\r?\n/).slice(0, -1);
-    if (JSON.stringify(got) !== JSON.stringify(want)) {
-      throw new Error(
-        `quick start printed ${JSON.stringify(got)}, README says ${JSON.stringify(want)}`,
-      );
-    }
+    const mismatch = stdoutMismatch(code, out.stdout);
+    if (mismatch) throw new Error(`quick start does not print what the README says: ${mismatch}`);
+    const want = expectedLines(code);
     report.push(`quick start: ${want.length} lines as the README says`);
     return report;
   } finally {
@@ -81,7 +76,7 @@ export async function verifyTarball(tarball: string): Promise<string[]> {
   }
 }
 
-if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const tarball = process.argv[2];
   if (!tarball) {
     console.error("usage: node scripts/verify-tarball.ts <tarball.tgz>");

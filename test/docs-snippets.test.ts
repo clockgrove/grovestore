@@ -23,53 +23,17 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball } from "./helpers/pack.ts";
+import {
+  type Block,
+  expectedLines,
+  extractBlocks,
+  matchesExpected,
+  stdoutMismatch,
+} from "../scripts/readme-snippets.ts";
 
 const run = promisify(execFile);
 const root = resolve(import.meta.dirname, "..");
 const specifier = "@clockgrove/grovestore";
-
-interface Block {
-  file: string;
-  line: number;
-  lang: string;
-  code: string;
-}
-
-export function extractBlocks(file: string, markdown: string): Block[] {
-  const blocks: Block[] = [];
-  const lines = markdown.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const open = /^(`{3,})\s*(\S*)\s*$/.exec(lines[i] ?? "");
-    if (!open) continue;
-    const body: string[] = [];
-    let j = i + 1;
-    while (j < lines.length && !(lines[j] ?? "").startsWith(open[1] as string)) {
-      body.push(lines[j] ?? "");
-      j++;
-    }
-    blocks.push({ file, line: i + 1, lang: open[2] as string, code: body.join("\n") });
-    i = j;
-  }
-  return blocks;
-}
-
-export function expectedLines(code: string): string[] {
-  return code
-    .split("\n")
-    .filter((line) => line.includes("console.log("))
-    .flatMap((line) => {
-      const comment = /\/\/ (.+)$/.exec(line);
-      return comment ? [(comment[1] as string).trim()] : [];
-    });
-}
-
-export function matchesExpected(pattern: string, actual: string): boolean {
-  const source = pattern
-    .split(/(<[^>]*>)/)
-    .map((part) => (/^<[^>]*>$/.test(part) ? ".+" : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
-    .join("");
-  return new RegExp(`^${source}$`).test(actual);
-}
 
 async function markdownFiles(dir: string): Promise<string[]> {
   const found: string[] = [];
@@ -203,15 +167,7 @@ export const openBlobStore: typeof open = (uri, options = {}) =>
 
 async function runProgram(block: Block): Promise<void> {
   const { stdout } = await execSnippet(block.code, { ...process.env, ...r2Env });
-  const actual = stdout.trim() === "" ? [] : stdout.trim().split("\n");
-  const expected = expectedLines(block.code);
-  assert.equal(actual.length, expected.length, `stdout was:\n${stdout}`);
-  expected.forEach((pattern, index) => {
-    assert.ok(
-      matchesExpected(pattern, actual[index] as string),
-      `line ${index + 1}: expected ${pattern}, got ${actual[index]}`,
-    );
-  });
+  assert.equal(stdoutMismatch(block.code, stdout), undefined);
 }
 
 test("the matcher treats <...> as any text and the rest as literal", () => {
@@ -221,6 +177,9 @@ test("the matcher treats <...> as any text and the rest as literal", () => {
   assert.ok(!matchesExpected("true", "true!"));
   assert.ok(!matchesExpected("a.c", "abc"));
   assert.deepEqual(expectedLines("console.log(1); // one\nconsole.log(2);\nx(); // no"), ["one"]);
+  const code = "console.log(root); // <...>\nconsole.log(1); // 1";
+  assert.equal(stdoutMismatch(code, "file:///x\r\n1\r\n"), undefined);
+  assert.match(stdoutMismatch(code, "file:///x\n2\n") ?? "", /line 2: expected 1, got 2/);
 });
 
 test("the README's R2 credential source passes when its variables are unset", async () => {

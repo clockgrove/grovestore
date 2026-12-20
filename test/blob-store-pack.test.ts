@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
@@ -129,6 +129,24 @@ test("the packed tarball installs into a scratch project, resolves to built Java
     assert.match(
       report.join("\n"),
       /^installs offline\nresolves to dist\/index\.js\ntypes dist\/index\.d\.ts\npublic, version 0\.\d+\.\d+\nquick start: 3 lines as the README says$/,
+    );
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("verify-tarball runs as the entry point when reached through a symlinked folder", async () => {
+  const dir = await tempDir("blob-verify-link");
+  try {
+    const link = join(dir, "scripts");
+    await symlink(resolve(import.meta.dirname, "..", "scripts"), link, "junction");
+    await assert.rejects(
+      run(process.execPath, [join(link, "verify-tarball.ts")]),
+      (error: { code?: number; stderr?: string }) => {
+        assert.equal(error.code, 2);
+        assert.match(error.stderr ?? "", /^usage: node scripts\/verify-tarball\.ts/);
+        return true;
+      },
     );
   } finally {
     await cleanup(dir);
