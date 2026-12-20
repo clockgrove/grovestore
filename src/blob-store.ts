@@ -304,9 +304,24 @@ const toNode = (stream: ReadableStream<Uint8Array>): Readable =>
 // A function, not a constant: the adapter modules import this one.
 const builtInAdapters = (): StoreAdapter[] => [fileAdapter, httpsAdapter, s3Adapter];
 
-function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
+type Learned = Partial<Record<StoreOperation, OperationReport>>;
+
+function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = {}): BlobStore {
   const scheme = uri.protocol.slice(0, -1);
   const shown = publicUri(uri);
+
+  async function learn<T>(operation: StoreOperation, run: () => Promise<T>): Promise<T> {
+    try {
+      const result = await run();
+      learned[operation] = { state: "allowed", learnedBy: "probe" };
+      return result;
+    } catch (error) {
+      if (error instanceof StoreError && error.kind === "forbidden") {
+        learned[operation] = { state: "denied", learnedBy: "probe" };
+      }
+      throw error;
+    }
+  }
 
   function requireWrite(): void {
     if (backend.put === undefined && backend.putStream === undefined) {
@@ -320,12 +335,12 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
     const options = { size };
     if (backend.putStream) {
       const putStream = backend.putStream;
-      await guarded(() => putStream.call(backend, hash, source, options));
+      await learn("put", () => guarded(() => putStream.call(backend, hash, source, options)));
       return;
     }
     const put = backend.put;
     if (!put) return;
-    await guarded(async () => put.call(backend, hash, await collect(source())));
+    await learn("put", () => guarded(async () => put.call(backend, hash, await collect(source()))));
   }
 
   const store: BlobStore = {
@@ -342,9 +357,12 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
       };
       const operations = {} as Record<StoreOperation, OperationReport>;
       for (const op of STORE_OPERATIONS) {
+        const seen = learned[op];
+        const said = reported.operations?.[op];
+        // What a call or credential answer showed outweighs the adapter's own report.
         operations[op] = !implemented[op]
           ? { state: "unsupported", learnedBy: "adapter" }
-          : (reported.operations?.[op] ?? { state: "unknown", learnedBy: "adapter" });
+          : (seen ?? said ?? { state: "unknown", learnedBy: "adapter" });
       }
       return {
         uri: shown,
@@ -365,7 +383,7 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
       const hash = sha256(bytes);
       if (backend.put) {
         const put = backend.put;
-        await guarded(() => put.call(backend, hash, bytes));
+        await learn("put", () => guarded(() => put.call(backend, hash, bytes)));
       } else {
         await send(hash, () => bytesStream(bytes), bytes.length);
       }
@@ -403,8 +421,10 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
     },
     async getStream(hash) {
       checkHash(hash);
-      const raw = await guarded(async () =>
-        backend.getStream ? backend.getStream(hash) : bytesStream(await backend.get(hash)),
+      const raw = await learn("get", () =>
+        guarded(async () =>
+          backend.getStream ? backend.getStream(hash) : bytesStream(await backend.get(hash)),
+        ),
       );
       return verified(raw, hash);
     },
@@ -452,7 +472,7 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
     },
     async get(hash) {
       checkHash(hash);
-      const bytes = await guarded(() => backend.get(hash));
+      const bytes = await learn("get", () => guarded(() => backend.get(hash)));
       const actual = sha256(bytes);
       if (actual !== hash) {
         throw new StoreError("hash_mismatch", "The bytes read do not match the requested hash", {
@@ -463,30 +483,40 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend): BlobStore {
     },
     async has(hash) {
       checkHash(hash);
-      return guarded(() => backend.has(hash));
+      return learn("has", () => guarded(() => backend.has(hash)));
     },
   };
 
   const { list, remove, share } = backend;
   if (list) {
     store.list = async function* () {
+      let first = true;
       try {
-        yield* list.call(backend);
+        for await (const hash of list.call(backend)) {
+          if (first) learned.list = { state: "allowed", learnedBy: "probe" };
+          first = false;
+          yield hash;
+        }
+        learned.list = { state: "allowed", learnedBy: "probe" };
       } catch (error) {
-        throw wrapBackend(error);
+        const wrapped = wrapBackend(error);
+        if (wrapped instanceof StoreError && wrapped.kind === "forbidden") {
+          learned.list = { state: "denied", learnedBy: "probe" };
+        }
+        throw wrapped;
       }
     };
   }
   if (remove) {
     store.remove = async (hash) => {
       checkHash(hash);
-      return guarded(() => remove.call(backend, hash));
+      return learn("remove", () => guarded(() => remove.call(backend, hash)));
     };
   }
   if (share) {
     store.share = async (hash, options = {}) => {
       checkHash(hash);
-      return guarded(() => share.call(backend, hash, options));
+      return learn("share", () => guarded(() => share.call(backend, hash, options)));
     };
   }
   return store;
@@ -540,8 +570,18 @@ export class StoreRegistry {
       );
     }
     const shown = publicUri(url);
+    const learned: Learned = {};
     const context: AdapterContext = {
-      credential: (request) => this.#credential({ ...request, scheme, uri: shown }),
+      credential: async (request) => {
+        const answer = await this.#credential({ ...request, scheme, uri: shown });
+        if (answer?.operations) {
+          const listed = new Set(answer.operations);
+          for (const op of request.operations) {
+            learned[op] = { state: listed.has(op) ? "allowed" : "denied", learnedBy: "credential" };
+          }
+        }
+        return answer;
+      },
       fetch: this.#fetch,
     };
     let backend: StoreBackend;
@@ -550,7 +590,7 @@ export class StoreRegistry {
     } catch (error) {
       throw wrapBackend(error);
     }
-    return wrapBackendAsStore(url, backend);
+    return wrapBackendAsStore(url, backend, learned);
   }
 
   async #credential(request: CredentialRequest): Promise<CredentialAnswer | undefined> {

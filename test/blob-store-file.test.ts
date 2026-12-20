@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
+import { assertFlatMemory, measureRoundTrip, SIZES } from "./helpers/memory.ts";
 
 const dirs: string[] = [];
 after(() => cleanup(...dirs));
@@ -106,15 +107,38 @@ describe("file blob store", () => {
     } finally {
       await chmod(file, 0o600);
     }
+    // The refused get recorded get as denied; a get that succeeds records it allowed again.
+    assert.deepEqual(await store.get(hash), enc("secret"));
     await chmod(dir, 0o500);
     await chmod(join(dir, "sha256"), 0o500);
     try {
-      const d = await store.describe();
-      assert.equal(d.operations.put.state, "denied");
-      assert.equal(d.operations.get.state, "allowed");
+      // The folder check now says put is refused, but the put that succeeded is what was learned.
+      const before = await store.describe();
+      assert.deepEqual(before.operations.put, { state: "allowed", learnedBy: "probe" });
+      assert.deepEqual(before.operations.get, { state: "allowed", learnedBy: "probe" });
       await assert.rejects(store.put(enc("more")), kindOf("forbidden"));
+      const after = await store.describe();
+      assert.deepEqual(after.operations.put, { state: "denied", learnedBy: "probe" });
     } finally {
       await chmod(dir, 0o700);
+      await chmod(join(dir, "sha256"), 0o700);
+    }
+  });
+
+  it("a call that succeeds outweighs a folder check that denies it", {
+    skip: !canTestPermissions,
+  }, async () => {
+    const dir = await fresh();
+    const store = await open(dir);
+    const hash = await store.put(enc("readable"));
+    await chmod(join(dir, "sha256"), 0o311);
+    try {
+      assert.deepEqual(await store.get(hash), enc("readable"));
+      assert.equal(await store.has(hash), true);
+      const d = await store.describe();
+      assert.deepEqual(d.operations.get, { state: "allowed", learnedBy: "probe" });
+      assert.deepEqual(d.operations.has, { state: "allowed", learnedBy: "probe" });
+    } finally {
       await chmod(join(dir, "sha256"), 0o700);
     }
   });
@@ -150,5 +174,17 @@ describe("file blob store", () => {
   }, async () => {
     const registry = new StoreRegistry({ builtIns: false }).registerAdapter(fileAdapter);
     await assert.rejects(registry.open("file://server/share/x"), kindOf("invalid_input"));
+  });
+
+  it("memory stays flat as the object doubles", async () => {
+    const dir = await fresh();
+    const store = await open(join(dir, "store"));
+    const peaks: number[] = [];
+    for (const size of SIZES) {
+      const { hash, peak } = await measureRoundTrip(store, size, dir);
+      peaks.push(peak);
+      assert.equal(await store.remove?.(hash), true);
+    }
+    assertFlatMemory(SIZES, peaks);
   });
 });

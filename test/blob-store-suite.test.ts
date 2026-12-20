@@ -21,7 +21,7 @@ const describeReport = (report: StoreSuiteReport) =>
 const statusOf = (report: StoreSuiteReport, name: string) =>
   report.checks.find((c) => c.name === name)?.status;
 
-test("the store suite passes the file adapter", async () => {
+test("the store suite passes the file adapter", async (t) => {
   const dir = await tempDir("suite-file");
   try {
     const report = await runStoreSuite({
@@ -36,12 +36,14 @@ test("the store suite passes the file adapter", async () => {
     assert.equal(statusOf(report, "wrong bytes"), "passed");
     assert.equal(statusOf(report, "list"), "passed");
     assert.equal(statusOf(report, "remove"), "passed");
+    assert.deepEqual(report.skipped, ["put unsupported"]);
+    t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
   } finally {
     await cleanup(dir);
   }
 });
 
-test("the store suite passes the https adapter against a stubbed server", async () => {
+test("the store suite passes the https adapter against a stubbed server", async (t) => {
   const blobs = new Map<string, Uint8Array>();
   const stub: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -63,9 +65,11 @@ test("the store suite passes the https adapter against a stubbed server", async 
   assert.equal(statusOf(report, "put unsupported"), "passed");
   assert.equal(statusOf(report, "wrong bytes"), "passed");
   assert.equal(statusOf(report, "list"), "skipped");
+  assert.deepEqual(report.skipped, ["list", "remove", "put stream", "stream mismatch"]);
+  t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
 });
 
-test("the https suite skips the checks that need seeding when nothing can place bytes", async () => {
+test("the https suite skips the checks that need seeding when nothing can place bytes", async (t) => {
   const stub: typeof fetch = async () => new Response("missing", { status: 404 });
   const report = await runStoreSuite({
     adapter: httpsAdapter,
@@ -75,6 +79,17 @@ test("the https suite skips the checks that need seeding when nothing can place 
   assert.equal(statusOf(report, "wrong bytes"), "skipped");
   assert.equal(statusOf(report, "round trip"), "skipped");
   assert.equal(statusOf(report, "absent"), "passed");
+  assert.deepEqual(report.skipped, [
+    "round trip",
+    "wrong bytes",
+    "list",
+    "remove",
+    "put stream",
+    "stream mismatch",
+    "get stream",
+    "files",
+  ]);
+  t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
 });
 
 /** A file-backed adapter with one deliberate defect applied to its backend. */

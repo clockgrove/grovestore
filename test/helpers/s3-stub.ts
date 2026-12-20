@@ -8,6 +8,8 @@ import { crc32 } from "node:zlib";
  * The `r2` profile answers 501 NotImplemented to any request that carries `x-amz-checksum-*`,
  * `x-amz-sdk-checksum-algorithm`, `x-amz-trailer` or an aws-chunked content encoding, and aborts a
  * multipart upload itself whenever its CompleteMultipartUpload fails.
+ * GetObject honours `Range: bytes=a-b` (206 with the slice; 416 InvalidRange for an empty object).
+ * Each recorded request carries `at`, the time it arrived.
  */
 export type S3Profile = "aws" | "r2";
 
@@ -26,6 +28,8 @@ export interface RecordedRequest {
   /** Checksums received, by algorithm, from headers or the trailer. */
   checksums: Record<string, string>;
   status: number;
+  /** Date.now() when the request arrived. */
+  at: number;
 }
 
 export interface Scripted {
@@ -194,6 +198,7 @@ export class S3Stub {
       bodySha256: "",
       checksums: {},
       status: 0,
+      at: Date.now(),
     };
     this.requests.push(record);
 
@@ -368,6 +373,30 @@ export class S3Stub {
       case "GetObject": {
         const object = this.objects.get(key);
         if (!object) return this.#error(404, "NoSuchKey", "The specified key does not exist.");
+        const range =
+          operation === "GetObject" ? /^bytes=(\d+)-(\d*)$/.exec(headers.range ?? "") : null;
+        if (range) {
+          const total = object.bytes.length;
+          if (total === 0) {
+            return this.#error(416, "InvalidRange", "The requested range is not satisfiable");
+          }
+          const first = Number(range[1]);
+          const last = Math.min(range[2] === "" ? total - 1 : Number(range[2]), total - 1);
+          if (first >= total) {
+            return this.#error(416, "InvalidRange", "The requested range is not satisfiable");
+          }
+          const slice = object.bytes.subarray(first, last + 1);
+          return {
+            status: 206,
+            headers: {
+              etag: object.etag,
+              "content-range": `bytes ${first}-${last}/${total}`,
+              "content-type": "application/octet-stream",
+              "last-modified": new Date(0).toUTCString(),
+            },
+            body: slice,
+          };
+        }
         return {
           status: 200,
           headers: {
