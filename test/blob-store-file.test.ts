@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
+import { assertFlatMemory, measureRoundTrip, SIZES } from "./helpers/memory.ts";
 
 const dirs: string[] = [];
 after(() => cleanup(...dirs));
@@ -150,5 +151,17 @@ describe("file blob store", () => {
   }, async () => {
     const registry = new StoreRegistry({ builtIns: false }).registerAdapter(fileAdapter);
     await assert.rejects(registry.open("file://server/share/x"), kindOf("invalid_input"));
+  });
+
+  it("memory stays flat as the object doubles", async () => {
+    const dir = await fresh();
+    const store = await open(join(dir, "store"));
+    const peaks: number[] = [];
+    for (const size of SIZES) {
+      const { hash, peak } = await measureRoundTrip(store, size, dir);
+      peaks.push(peak);
+      assert.equal(await store.remove?.(hash), true);
+    }
+    assertFlatMemory(SIZES, peaks);
   });
 });
