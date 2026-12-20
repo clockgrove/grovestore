@@ -2,6 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
 [![CI](https://github.com/clockgrove/grovestore/actions/workflows/ci.yml/badge.svg)](https://github.com/clockgrove/grovestore/actions/workflows/ci.yml)
+[![Node](https://img.shields.io/node/v/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 Content-addressed file storage for Node.js. GroveStore keeps bytes under their SHA-256 hash in a local folder or an S3 or Cloudflare R2 bucket, reads them from any HTTPS host, and checks every read against its hash.
