@@ -19,4 +19,4 @@ Never post secrets, credentials, tokens or personal data, yours or anyone else's
 
 ## Supported versions
 
-grovestore is in active development and has no supported release line yet. Report against the commit you tested.
+GroveStore is in active development and has no supported release line yet. Report against the commit you tested.

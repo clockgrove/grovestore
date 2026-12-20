@@ -1,9 +1,9 @@
 name: CI
 
-# The one required check (`ci`): every Git LFS object is present and intact and every file carries licence
-# metadata under REUSE 3.3. The repository's own build, lint and tests join this job.
-# Runs on every pull request and merge-queue entry, once a day on main, and by hand; not on a push to main,
-# which only moves through the merge queue.
+# The one required check (`ci`): every Git LFS object is present and intact, every file carries
+# licence metadata under REUSE 3.3, and the package passes its lint, type check and tests.
+# Runs on every pull request and merge-queue entry, once a day on main, and by hand. Not on a push
+# to main: main only moves through the merge queue, whose run tests the commit that lands.
 on:
   pull_request:
   merge_group:
@@ -17,6 +17,9 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" # Corepack fetches package.json's pnpm without asking
 
 jobs:
   ci:
@@ -34,3 +37,18 @@ jobs:
 
       - name: Lint REUSE compliance
         uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          package-manager-cache: false
+
+      - name: Install the locked dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Lint and type-check
+        run: corepack pnpm check
+
+      - name: Test
+        run: corepack pnpm test

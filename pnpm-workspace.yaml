@@ -1,0 +1,3 @@
+# Makes this folder its own pnpm root: the root install never reaches it.
+autoInstallPeers: false
+packages: []

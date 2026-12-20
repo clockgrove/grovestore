@@ -1,0 +1,30 @@
+{
+  "name": "@clockgrove/grovestore",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Content-addressed media storage for any app: one store API over folders, HTTPS, buckets and Git, with typed errors, credential sources and a conformance suite.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/clockgrove/grovestore.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./package.json": "./package.json"
+  },
+  "packageManager": "pnpm@12.18.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "biome check . && tsc --noEmit",
+    "format": "biome format --write .",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "24.19.5",
+    "typescript": "7.0.2"
+  }
+}
