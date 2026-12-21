@@ -77,11 +77,11 @@ What `openBlobStore` and `StoreRegistry.open` return. Every hash is 64 lowercase
 
 A store that uses credentials (`s3`) can also fail any call with `unauthenticated`, `expired` or `credential_failed` when its key is rejected, lapses or cannot be renewed, and with any `StoreError` a credential source raises.
 
-`list`, `remove` and `share` exist only when the adapter offers them. Check for the method, or read `describe()`, before calling.
+`list`, `remove` and `share` exist only when the adapter offers them. Check for the specific method before calling. The operations in `describe()` report permissions for groups of methods.
 
 ### Guarded removal
 
-Check for both `store.listEntries` and `store.removeIf` before use. They share the `list` and `remove` operations in `describe()` and `withStoreFaults`. The file and S3 adapters offer both. HTTPS offers neither.
+Check for both `store.listEntries` and `store.removeIf` before use. They share the `list` and `remove` operations in `describe()` and `withStoreFaults`. Either method in a group makes that operation supported. A guarded deletion that succeeds teaches `remove` as `allowed`, a forbidden deletion teaches `denied`, and a kept result leaves the learned permission unchanged. The file and S3 adapters offer both. HTTPS offers neither.
 
 Each `StoreEntry` is `{ hash, identity }`. Its `WriteIdentity` has a finite `modifiedAt` number in Unix milliseconds and may include opaque `etag` and `generation` strings. Keep the complete identity with its hash. Listing observes individual writes and does not take a snapshot of the store.
 
@@ -94,7 +94,9 @@ The other `RemoveResult` values are `{ status: "removed" }` for success and `{ s
 
 **File** checks the modification time and, for identity comparisons, a generation derived from device, inode and nanosecond modification and change times. Checking and unlinking are separate. A concurrent write in that gap can be deleted.
 
-**S3** lists the last modification time and ETag. For either condition the adapter checks current metadata with `HeadObject`, then sends `DeleteObject` with `If-Match` on the observed ETag. AWS S3 atomically rejects a different ETag at deletion, returning a kept result with reason `changed`. General-purpose buckets cannot atomically compare modification times. A rewrite with the same ETag can escape detection within one timestamp tick (typically one second) or between the check and deletion. On R2 and other compatible endpoints the atomic guarantee depends on support for conditional deletion. The adapter never retries unconditionally. On a versioned bucket deletion adds a delete marker and leaves the earlier version restorable.
+**S3** uses `ListObjectsV2` for listing and for both guards to preserve fractional modification times. Guarded removal requires list permission as well as delete permission. The adapter requests the key as a prefix and matches the exact key. Directory buckets (`--x-s3`) require a slash-ended prefix, so a guard may scan the entire store.
+
+The adapter sends `DeleteObject` with `If-Match` on the observed ETag. AWS S3 atomically checks the ETag and, for directory buckets, the observed modification time via `IfMatchLastModifiedTime`. A failed precondition (412) returns `kept` with reason `changed`. An unresolved conflict (409) raises `unavailable`. A same-ETag rewrite can escape detection within one timestamp tick (typically one second). On general-purpose buckets a same-ETag rewrite between the check and deletion can also escape detection. On R2 and other compatible endpoints the atomic guarantee depends on support for conditional deletion. The adapter never retries unconditionally. On a versioned bucket deletion adds a delete marker and leaves the earlier version restorable.
 
 ## StoreDescription
 

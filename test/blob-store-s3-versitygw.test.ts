@@ -141,7 +141,7 @@ test("guarded removal creates a delete marker and the earlier version can be res
   assert.deepEqual(await store.get(hash), bytes);
 });
 
-test("versitygw enforces the ETag when a write lands between HEAD and DELETE", async () => {
+test("versitygw enforces the ETag when a write lands between LIST and DELETE", async () => {
   const Bucket = "concurrent";
   await gateway.bucket(Bucket);
   const bytes = new TextEncoder().encode("new bytes");

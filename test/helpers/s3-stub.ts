@@ -306,6 +306,7 @@ export class S3Stub {
     else path = path.replace(new RegExp(`^/${BUCKET}(/|$)`), "");
     const key = path.replace(/^\//, "").split("/").map(decodeURIComponent).join("/");
     if (key === "") {
+      if (method === "GET" && "session" in query) return { operation: "CreateSession", key };
       if (method === "GET" && "versioning" in query)
         return { operation: "GetBucketVersioning", key };
       if (method === "GET") return { operation: "ListObjectsV2", key };
@@ -389,6 +390,10 @@ export class S3Stub {
         return xml(
           `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>${escapeXml(this.callerArn)}</Arn><UserId>AIDASTUB</UserId><Account>123456789012</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`,
         );
+      case "CreateSession":
+        return xml(
+          `<CreateSessionResult><Credentials><AccessKeyId>stub</AccessKeyId><SecretAccessKey>stub</SecretAccessKey><SessionToken>stub</SessionToken><Expiration>${new Date(Date.now() + 3600000).toISOString()}</Expiration></Credentials></CreateSessionResult>`,
+        );
       case "GetBucketVersioning":
         return xml(
           `<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${this.versioning ? `<Status>${this.versioning}</Status>` : ""}</VersioningConfiguration>`,
@@ -461,6 +466,13 @@ export class S3Stub {
       case "DeleteObject":
         if (headers["if-match"] && this.objects.get(key)?.etag !== headers["if-match"]) {
           return this.#error(412, "PreconditionFailed", "ETag changed");
+        }
+        if (
+          headers["x-amz-if-match-last-modified-time"] &&
+          this.objects.get(key)?.modified.toUTCString() !==
+            headers["x-amz-if-match-last-modified-time"]
+        ) {
+          return this.#error(412, "PreconditionFailed", "Modification time changed");
         }
         this.objects.delete(key);
         return { status: 204 };

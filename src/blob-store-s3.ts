@@ -422,7 +422,9 @@ async function openBackend(
     return { modifiedAt, etag: item.ETag };
   }
 
-  async function* objects() {
+  const directoryBucket = bucket.endsWith("--x-s3");
+
+  async function* objects(prefix = listPrefix) {
     let token: string | undefined;
     do {
       let page: import("@aws-sdk/client-s3").ListObjectsV2CommandOutput;
@@ -430,7 +432,7 @@ async function openBackend(
         page = await client.send(
           new sdk.s3.ListObjectsV2Command({
             Bucket: bucket,
-            Prefix: listPrefix,
+            Prefix: prefix,
             ContinuationToken: token,
           }),
         );
@@ -443,6 +445,14 @@ async function openBackend(
       }
       token = page.NextContinuationToken;
     } while (token !== undefined);
+  }
+
+  async function currentIdentity(hash: string) {
+    // HEAD loses fractional seconds. Directory buckets accept only slash-ended list prefixes.
+    for await (const entry of objects(directoryBucket ? listPrefix : keyOf(hash))) {
+      if (entry.hash === hash) return writeIdentity(entry.item, "remove");
+    }
+    return undefined;
   }
 
   async function callerArn(): Promise<string | undefined> {
@@ -528,9 +538,8 @@ async function openBackend(
         yield { hash, identity: writeIdentity(item, "list") };
     },
     async removeIf(hash, condition) {
-      const head = await inspect(hash, "remove");
-      if (!head) return { status: "kept", reason: "missing" };
-      const identity = writeIdentity(head, "remove");
+      const identity = await currentIdentity(hash);
+      if (!identity) return { status: "kept", reason: "missing" };
       const reason = checkRemoveCondition(identity, condition);
       if (reason) return { status: "kept", reason };
       try {
@@ -539,12 +548,13 @@ async function openBackend(
             Bucket: bucket,
             Key: keyOf(hash),
             IfMatch: identity.etag,
+            ...(directoryBucket ? { IfMatchLastModifiedTime: new Date(identity.modifiedAt) } : {}),
           }),
         );
       } catch (error) {
         const status = statusOf(error);
         if (status === 404) return { status: "kept", reason: "missing" };
-        if (status === 412 || status === 409) return { status: "kept", reason: "changed" };
+        if (status === 412) return { status: "kept", reason: "changed" };
         throw fail(error, "remove");
       }
       return { status: "removed" };
