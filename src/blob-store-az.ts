@@ -2,7 +2,7 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
 import type { StoreAdapter, StoreErrorKind } from "./blob-store.ts";
-import { StoreError } from "./blob-store.ts";
+import { collect, StoreError } from "./blob-store.ts";
 
 async function loadSdk() {
   try {
@@ -20,7 +20,10 @@ async function loadSdk() {
 
 function parseUri(uri: URL) {
   const account = uri.hostname;
-  const [container, ...prefix] = uri.pathname.slice(1).replace(/\/+$/, "").split("/");
+  const path = uri.pathname;
+  let end = path.length;
+  while (end > 1 && path[end - 1] === "/") end--;
+  const [container, ...prefix] = path.slice(1, end).split("/");
   if (
     !/^[a-z0-9]{3,24}$/.test(account) ||
     !container ||
@@ -140,7 +143,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
         has: (hash) => run("has", () => blob(hash).exists()),
         getStream,
         async get(hash) {
-          return new Uint8Array(await new Response(await getStream(hash)).arrayBuffer());
+          return collect(await getStream(hash));
         },
         putStream: (hash, source) =>
           run("put", async () => {

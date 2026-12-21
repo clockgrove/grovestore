@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeStream } from "node:stream/web";
 import {
+  collect,
   type StoreAdapter,
   type StoreErrorKind,
   StoreError,
@@ -193,7 +194,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           }
         },
         async get(hash) {
-          return new Uint8Array(await new Response(await getStream(hash)).arrayBuffer());
+          return collect(await getStream(hash));
         },
         getStream,
         async putStream(hash, source) {
