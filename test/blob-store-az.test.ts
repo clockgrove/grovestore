@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import type { CredentialAnswer } from "../src/blob-store.ts";
 import { openBlobStore, StoreError } from "../src/blob-store.ts";
 import { createAzAdapter } from "../src/blob-store-az.ts";
@@ -167,13 +167,14 @@ test("az loads the identity peer only on demand and names its pinned install whe
   }
 });
 
-test("az DefaultAzureCredential renews a rejected block commit once and describes the renewed identity", async (t) => {
+async function azureCli(t: TestContext) {
   const stub = await azStub(t);
   const dir = await tempDir("az-cli");
   const previous = process.env;
   process.env = {
     ...previous,
     PATH: dir,
+    AZURE_CLIENT_ID: "unrelated-workload",
     AZURE_TOKEN_CREDENTIALS: "AzureCliCredential",
   };
   t.after(async () => {
@@ -195,6 +196,30 @@ fi
 `,
     { mode: 0o755 },
   );
+  return { stub, expires, dir };
+}
+
+test("az describes the CLI provider without attributing an unrelated client ID", async (t) => {
+  const { stub } = await azureCli(t);
+  const store = await open(stub, { kind: "identity" });
+  assert.equal((await store.describe()).identity, "DefaultAzureCredential");
+});
+
+test("az renews a block commit when only AuthenticationErrorDetail signals expiry", async (t) => {
+  const { stub } = await azureCli(t);
+  const store = await open(stub, { kind: "identity" });
+  const attempts: string[] = [];
+  stub.state.authenticationErrorDetail = "Lifetime validation failed. The token is expired.";
+  stub.state.onCommit = (auth) => attempts.push(auth) === 1;
+  const bytes = Uint8Array.of(1, 2, 3);
+  const hash = await store.put(bytes);
+  assert.deepEqual(attempts, ["Bearer first", "Bearer second"]);
+  assert.equal(stub.state.commits, 1);
+  assert.deepEqual([...(await store.get(hash))], [...bytes]);
+});
+
+test("az DefaultAzureCredential renews a rejected block commit once and describes the renewed identity", async (t) => {
+  const { stub, expires, dir } = await azureCli(t);
   const store = await open(stub, { kind: "identity", identity: "workload" });
   assert.deepEqual((await store.describe()).expiresAt, new Date(expires * 1000));
   const attempts: string[] = [];

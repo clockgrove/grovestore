@@ -17,6 +17,7 @@ export async function azStub(t: TestContext) {
     sent: 0,
     commits: 0,
     forbidden: false,
+    authenticationErrorDetail: "",
     onCommit: undefined as ((authorization: string) => boolean) | undefined,
     auth: "",
     sig: "",
@@ -43,14 +44,14 @@ export async function azStub(t: TestContext) {
       const headers = request.headers.clone();
       state.auth = headers.get("authorization") ?? "";
       state.sig = url.searchParams.get("sig") ?? "";
-      const fail = (status: number, code: string) => {
+      const fail = (status: number, code: string, detail = "") => {
         headers.set("x-ms-error-code", code);
         headers.set("content-type", "application/xml");
         return {
           request,
           status,
           headers,
-          bodyAsText: `<Error><Code>${code}</Code><Message>${code}</Message></Error>`,
+          bodyAsText: `<Error><Code>${code}</Code><Message>${code}</Message>${detail}</Error>`,
         };
       };
       if (state.forbidden) return fail(403, "AuthorizationPermissionMismatch");
@@ -64,7 +65,15 @@ export async function azStub(t: TestContext) {
           staged.set(url.searchParams.get("blockid") ?? "", await save(data));
           state.received += data.length;
         } else {
-          if (state.onCommit?.(state.auth)) return fail(401, "ExpiredAuthenticationToken");
+          if (state.onCommit?.(state.auth)) {
+            if (state.authenticationErrorDetail)
+              return fail(
+                401,
+                "InvalidAuthenticationInfo",
+                `<AuthenticationErrorDetail>${state.authenticationErrorDetail}</AuthenticationErrorDetail>`,
+              );
+            return fail(401, "ExpiredAuthenticationToken");
+          }
           state.condition = headers.get("if-none-match") ?? "";
           if (blocks && state.condition === "*") return fail(412, "ConditionNotMet");
           const committed: Block[] = [];

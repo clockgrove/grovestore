@@ -191,6 +191,6 @@ Install the [storage SDK](adapters.md) for your store and the additional optiona
 
 Return these answers only for stores you trust to use the selected identity. The SDK can consult local settings, environment variables or the platform's identity service. For a named profile, replace `development` with the name you signed in to.
 
-`describe()` reports the answer's `kind` as `auth`, a public identity label and the SDK's expiry as an `expiresAt` Date when available. The description omits the token. Supply a non-secret `identity` label if you need a stable display name. Otherwise the label can be a caller ARN, profile name, access key ID, client ID, service account email or the provider's name.
+`describe()` reports the answer's `kind` as `auth`, a public identity label and the SDK's expiry as an `expiresAt` Date when available. The description omits the token. Supply a non-secret `identity` label if you need a stable display name. Otherwise the label can be a caller ARN, profile name, access key ID, service account email or the provider's name. Azure uses `DefaultAzureCredential` when no label is supplied.
 
 If the service reports expiry during `put(bytes)`, the adapter can renew the credential through the SDK and retry the same bytes once. If renewal fails or the new credential also expires, `expired` explains how to restore the credential. For example, sign in again to the named AWS profile or restore the platform identity. An already consumed `putStream` body cannot be replayed. To retry that upload, open a new stream.

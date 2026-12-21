@@ -81,11 +81,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
       const federated = answer.kind === "identity";
       const identity =
         answer.identity ??
-        (federated
-          ? process.env.AZURE_CLIENT_ID || "DefaultAzureCredential"
-          : answer.kind === "keys"
-            ? account
-            : "sas");
+        (federated ? "DefaultAzureCredential" : answer.kind === "keys" ? account : "sas");
       const fail = (kind: StoreErrorKind, operation: string, status?: number, code?: string) => {
         const hint =
           federated && kind === "expired"
@@ -166,10 +162,17 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
             throw error;
           }
           if (!sdk.isRestError(error)) throw fail("unavailable", operation);
-          const { statusCode: status, code } = error;
+          const { statusCode: status, code, details } = error;
+          const detail =
+            details && typeof details === "object" && "authenticationErrorDetail" in details
+              ? details.authenticationErrorDetail
+              : undefined;
           checkExpiry(operation);
           if (
             code === "ExpiredAuthenticationToken" ||
+            ((code === "InvalidAuthenticationInfo" || code === "AuthenticationFailed") &&
+              typeof detail === "string" &&
+              /expired|expiry .*current/i.test(detail)) ||
             (code === "AuthenticationFailed" && /expired|expiry .*current/i.test(error.message))
           )
             throw fail("expired", operation, status, code);
