@@ -311,6 +311,6 @@ Before each call, the wrapper calls `inject({ operation, hash? })`. `operation` 
 
 ## Versioning
 
-Before 1.0, a minor release may change this API and a patch release preserves it. From 1.0.0 onward, GroveStore follows semantic versioning. A major release may change or remove public API. Minor and patch releases preserve compatibility.
+GroveStore follows semantic versioning. A major release may change or remove public API. Minor and patch releases preserve compatibility.
 
 The package's `exports` point to compiled JavaScript and type declarations in `dist/`, so it needs no TypeScript tooling to use.

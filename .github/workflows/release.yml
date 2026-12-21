@@ -1,7 +1,7 @@
 name: Release
 
 # Builds, verifies and attests one tarball of @clockgrove/grovestore, by hand, on main, with the
-# version to release. pack refuses a version that is not 0.x, is not package.json's or is already on
+# version to release. pack refuses a version that is not a stable release, is not package.json's or is already on
 # the registry, packs once, dry-runs the publish and attests the tarball; verify installs it into a
 # fresh project and runs the README's file:// quick start on Linux, macOS and Windows
 # (scripts/verify-tarball.ts); release-suite runs the whole suite there. publish runs only after the
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The version to release, as package.json has it (0.x, for example 0.1.0)
+        description: The version to release, as package.json has it (for example 1.0.0)
         type: string
         required: true
 
@@ -57,12 +57,12 @@ jobs:
       - name: Install the locked dependencies
         run: corepack pnpm install --frozen-lockfile
 
-      - name: Refuse a version that is not 0.x, not package.json's or already published
+      - name: Refuse a version that is not stable, not package.json's or already published
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          if ! [[ "$VERSION" =~ ^0\.[0-9]+\.[0-9]+$ ]]; then
-            echo "$VERSION is not a 0.x version"; exit 1
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$VERSION is not a stable version, such as 1.0.0"; exit 1
           fi
           name=$(node -p 'require("./package.json").name')
           current=$(node -p 'require("./package.json").version')

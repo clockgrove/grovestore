@@ -191,7 +191,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 
 ## Status
 
-Before 1.0, minor releases may change the API. From 1.0.0 onward, GroveStore follows semantic versioning. A major release may break the public API. Minor and patch releases preserve compatibility.
+GroveStore follows semantic versioning. A major release may break the public API. Minor and patch releases preserve compatibility.
 
 ## License
 
