@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { promisify } from "node:util";
 import {
   AbortMultipartUploadCommand,
   DeleteObjectCommand,
@@ -183,4 +187,54 @@ test("a shared link reads the exact bytes from R2 and is refused once it expires
   await expired.body?.cancel();
   assert.equal(expired.ok, false);
   assert.equal(expired.status, 403);
+});
+
+test("Git LFS media pushed from one clone arrives in another through R2", { skip }, async () => {
+  const dir = await tempDir("r2-lfs");
+  try {
+    const cli = resolve(import.meta.dirname, "../src/cli.ts");
+    const uri = uriFor("lfs");
+    const env = {
+      ...process.env,
+      AWS_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
+      AWS_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
+      AWS_SESSION_TOKEN: "",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: join(dir, "gitconfig"),
+    };
+    await writeFile(
+      join(dir, "gitconfig"),
+      "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n",
+    );
+    const exec = (cwd: string, cmd: string, ...args: string[]) =>
+      promisify(execFile)(cmd, args, { cwd, env, timeout: 120_000 });
+    const [remote, first, second] = ["remote.git", "first", "second"].map((n) => join(dir, n)) as [
+      string,
+      string,
+      string,
+    ];
+    await exec(dir, "git", "lfs", "install", "--skip-repo");
+    await exec(dir, "git", "init", "--bare", remote);
+    await mkdir(first);
+    await exec(first, "git", "init");
+    await exec(first, "git", "remote", "add", "origin", remote);
+    await exec(first, "git", "lfs", "track", "*.bin");
+    const { stdout } = await exec(first, process.execPath, cli, "lfs", "setup", uri);
+    assert.ok(!stdout.includes(process.env.R2_SECRET_ACCESS_KEY ?? ""));
+    const media = [randomBytes(1000), randomBytes(12 * MiB)]; // the second is a multipart upload
+    for (const [i, bytes] of media.entries()) await writeFile(join(first, `${i}.bin`), bytes);
+    await exec(first, "git", "add", ".");
+    await exec(first, "git", "commit", "-m", "media");
+    await exec(first, "git", "push", "origin", "main");
+
+    await exec(dir, "git", "clone", "--no-checkout", remote, second);
+    await exec(second, process.execPath, cli, "lfs", "setup", uri);
+    await exec(second, "git", "checkout", "main");
+    await exec(second, "git", "lfs", "fsck");
+    for (const [i, bytes] of media.entries()) {
+      assert.ok(bytes.equals(await readFile(join(second, `${i}.bin`))), `${i}.bin differs`);
+    }
+  } finally {
+    await cleanup(dir);
+  }
 });

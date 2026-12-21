@@ -2,7 +2,7 @@ name: Release suite
 
 # What a change's `ci` check leaves out: lint, type check and tests on Linux, macOS and Windows. Runs
 # before each release, weekly so a platform break surfaces within a week, and by hand. Never a required
-# check: per-change CI stays Linux-only and fast. On Linux it also runs the s3 adapter against a live
+# check: per-change CI stays Linux-only and fast. On Linux it also runs the s3 adapter and Git LFS against a live
 # Cloudflare R2 bucket from the R2_* secrets, under a run-unique prefix it removes afterwards.
 on:
   schedule:
@@ -53,7 +53,7 @@ jobs:
       - name: Test
         run: corepack pnpm test
 
-      - name: Test the s3 adapter against a live R2 bucket
+      - name: Test the s3 adapter and Git LFS against a live R2 bucket
         if: runner.os == 'Linux'
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
