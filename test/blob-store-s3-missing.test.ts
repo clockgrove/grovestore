@@ -50,6 +50,7 @@ test("the SDK version in the adapter is the pinned version of all three peers", 
   );
   assert.deepEqual(manifest.peerDependencies, {
     "@aws-sdk/client-s3": S3_SDK_VERSION,
+    "@aws-sdk/credential-provider-ini": "3.974.2",
     "@aws-sdk/credential-provider-node": "3.973.2",
     "@aws-sdk/lib-storage": S3_SDK_VERSION,
     "@aws-sdk/s3-request-presigner": S3_SDK_VERSION,

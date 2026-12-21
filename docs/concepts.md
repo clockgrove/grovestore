@@ -184,7 +184,7 @@ Install the [storage SDK](adapters.md) for your store and the additional optiona
 
 | Scheme | What to return from `resolve` | SDK credential source | Additional install |
 | --- | --- | --- | --- |
-| `s3` | `{ kind: "profile", profile: "development" }` | Named AWS profile, such as a signed-in IAM Identity Center profile | `npm install --save-exact @aws-sdk/credential-provider-node@3.973.2` |
+| `s3` | `{ kind: "profile", profile: "development" }` | Named AWS profile, such as a signed-in IAM Identity Center profile | `npm install --save-exact @aws-sdk/credential-provider-ini@3.974.2` |
 | `s3` | `{ kind: "identity" }` | AWS default credential provider chain | `npm install --save-exact @aws-sdk/credential-provider-node@3.973.2` |
 | `az` | `{ kind: "identity" }` | Azure `DefaultAzureCredential` | `npm install --save-exact @azure/identity@4.14.1` |
 | `gs` | `{ kind: "identity" }` | Google Application Default Credentials | `npm install --save-exact google-auth-library@11.4.1` |

@@ -48,6 +48,7 @@ test("the packed package has only optional exact-pinned vendor peers, no runtime
     );
     const peers = {
       "@aws-sdk/client-s3": "3.1194.0",
+      "@aws-sdk/credential-provider-ini": "3.974.2",
       "@aws-sdk/credential-provider-node": "3.973.2",
       "@aws-sdk/lib-storage": "3.1194.0",
       "@aws-sdk/s3-request-presigner": "3.1194.0",
