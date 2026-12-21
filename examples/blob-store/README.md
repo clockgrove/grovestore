@@ -21,7 +21,7 @@ read 5 bytes, same
 identity <your user name>
 auth local
 put allowed probe
-refused unknown_scheme: No store adapter serves "nowhere"; available schemes: file, https, s3
+refused unknown_scheme: No store adapter serves "nowhere"; available schemes: az, file, gs, https, s3
 ```
 
 The blob is now at `store/sha256/2cf24dba…9824`. Run it again and the store is unchanged: the same bytes are the same blob.

@@ -5,7 +5,7 @@
 [![Node](https://img.shields.io/node/v/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Store files once and get back exactly the bytes you stored, from a local folder, an AWS S3 or Cloudflare R2 bucket, or any HTTPS host, through one API.**
+**Store files once and get back exactly the bytes you stored, from a local folder, Azure Blob Storage, a Google Cloud Storage, AWS S3 or Cloudflare R2 bucket, or any HTTPS host, through one API.**
 
 GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, bucket stores hand out time-limited share links, and every failure is a typed error you can branch on.
 
@@ -43,6 +43,8 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 | `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one   |
 | `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key` (credential source) |
 | `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key` (credential source) |
+| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has`                         | `keys` or `sas`           |
+| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has`                         | `keys`                    |
 | your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks    |
 
 Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL reads back through `https://`. URI forms and each adapter's exact behavior: [docs/adapters.md](docs/adapters.md).
@@ -53,15 +55,15 @@ Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through 
 
 Every store has the same methods. Reads work on every store; writes work on every store that takes them.
 
-| Method      | Takes or gives                              | Memory                           |
-| ----------- | ------------------------------------------- | -------------------------------- |
-| `put`       | a `Uint8Array`, returns its hash            | the whole blob                   |
-| `get`       | a hash, returns a `Uint8Array`              | the whole blob                   |
-| `putFile`   | a file path, returns its hash               | flat on `file` and `s3`          |
-| `getFile`   | a hash and a target path                    | flat on `file`, `https` and `s3` |
-| `putStream` | a hash, a web `ReadableStream` and its size | flat on `file` and `s3`          |
-| `getStream` | a hash, returns a web `ReadableStream`      | flat on `file`, `https` and `s3` |
-| `has`       | a hash, returns `true` or `false`           | none                             |
+| Method      | Takes or gives                              | Memory                     |
+| ----------- | ------------------------------------------- | -------------------------- |
+| `put`       | a `Uint8Array`, returns its hash            | the whole blob             |
+| `get`       | a hash, returns a `Uint8Array`              | the whole blob             |
+| `putFile`   | a file path, returns its hash               | flat on writable built-ins |
+| `getFile`   | a hash and a target path                    | flat on all built-ins      |
+| `putStream` | a hash, a web `ReadableStream` and its size | flat on writable built-ins |
+| `getStream` | a hash, returns a web `ReadableStream`      | flat on all built-ins      |
+| `has`       | a hash, returns `true` or `false`           | none                       |
 
 `get` and `getFile` never return bytes that differ from the hash; they fail `hash_mismatch` instead. `getFile` moves the file into place only after the hash checks out, so the target path is untouched on failure. A stream from `getStream` errors `hash_mismatch` at its end instead of ending cleanly. `putStream` checks the bytes against the hash and size you give it and stores nothing when they differ.
 
@@ -170,7 +172,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 ## Requirements
 
 - Node 26 or later, on Linux, macOS or Windows.
-- No runtime dependencies. The AWS SDK packages are optional peer dependencies, loaded only when an `s3` store opens.
+- No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store.
 - ESM only, with its own type declarations.
 
 ## Documentation
@@ -179,7 +181,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, `describe()`, errors and credential sources            |
 | [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling |
-| [Adapters](docs/adapters.md)       | `file`, `https` and `s3` in detail; write your own adapter and prove it                                             |
+| [Adapters](docs/adapters.md)       | all five built-in adapters in detail; write your own adapter and prove it                                           |
 | [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
 | [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |
 

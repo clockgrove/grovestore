@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { azAdapter } from "./blob-store-az.ts";
+import { gsAdapter } from "./blob-store-gs.ts";
 import { fileAdapter } from "./blob-store-file.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 import { httpsAdapter } from "./blob-store-https.ts";
@@ -399,7 +401,13 @@ const toNode = (stream: ReadableStream<Uint8Array>): Readable =>
   Readable.fromWeb(stream as NodeReadableStream<Uint8Array>);
 
 // A function, not a constant: the adapter modules import this one.
-const builtInAdapters = (): StoreAdapter[] => [fileAdapter, httpsAdapter, s3Adapter];
+const builtInAdapters = (): StoreAdapter[] => [
+  azAdapter,
+  fileAdapter,
+  gsAdapter,
+  httpsAdapter,
+  s3Adapter,
+];
 
 type Learned = Partial<Record<StoreOperation, OperationReport>>;
 

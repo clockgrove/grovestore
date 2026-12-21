@@ -1,9 +1,10 @@
 # Adapters
 
-An adapter serves one URI scheme. GroveStore has three built in, `file`, `https` and `s3`, and you can register your own. This page gives each built-in adapter's exact behavior, then shows how to write an adapter and prove it.
+An adapter serves one URI scheme. GroveStore has five built in, `az`, `file`, `gs`, `https` and `s3`, and you can register your own. This page gives each built-in adapter's exact behavior, then shows how to write an adapter and prove it.
 
 - [file://](#file-a-local-folder)
 - [https://](#https-a-web-host-read-only)
+- [Azure Blob and Google Cloud Storage](#azure-blob-and-google-cloud-storage)
 - [s3://](#s3-aws-s3-and-cloudflare-r2)
 - [Write your own adapter](#write-your-own-adapter)
 - [Prove an adapter](#prove-an-adapter)
@@ -41,6 +42,19 @@ The folder is created on the first write. Build URIs from paths with `pathToFile
 | Transport    | The `fetch` option of `openBlobStore` or `StoreRegistry` replaces the global `fetch`, for tests or a proxy.                                                                                                         |
 
 Any static host or CDN that serves the `<base>/sha256/<hash>` layout works, including a public bucket URL in front of a store written through `s3://`.
+
+## Azure Blob and Google Cloud Storage
+
+Both adapters support `put`, `get` and `has`, including streaming and file transfers. They publish at `<prefix>/sha256/<hash>` with a create-only condition, so even concurrent writes leave an existing object untouched. Omit the prefix to use `sha256/<hash>`. Leave credentials, query strings and fragments out of the URI.
+
+| Store                          | Install                                                | Credential source answer                                                                                                                         |
+| ------------------------------ | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `az://account/container/media` | `npm install --save-exact @azure/storage-blob@12.34.0` | `{ kind: "keys", accountKey }` with the base64 account key, or `{ kind: "sas", token }` with the SAS query string, with or without a leading `?` |
+| `gs://my-bucket/media`         | `npm install --save-exact @google-cloud/storage@9.1.0` | `{ kind: "keys", projectId, clientEmail, privateKey }` from the service account's `project_id`, `client_email` and PEM `private_key`             |
+
+Opening the store loads only its SDK. A missing SDK fails `unsupported` with `details.packages` and `details.install`. Supply a [credential source](concepts.md#credential-sources) when opening. No answer fails `unauthenticated` and a wrong kind fails `credential_failed`. Both name the accepted kinds.
+
+`describe()` reports the supplied identity, defaulting to the Azure account name, `sas` or the service account email. It includes `expiresAt` as a Date when known. For SAS this is the earlier of the token's `se` and the source's `expiresAt` when both are given. Reopen with a fresh credential after expiry.
 
 ## s3: AWS S3 and Cloudflare R2
 
@@ -203,7 +217,7 @@ The store wraps your backend, so every adapter behaves the same:
 - `describe()` reports a method you lack as `unsupported` by `adapter`, and an operation you have but did not report as `unknown` by `adapter`.
 - `uri` and `describe().uri` have the username and password removed.
 
-An adapter that needs a secret calls `context.credential({ accepts, operations })` and uses the answer ([Credential sources](concepts.md#credential-sources)). Registering an adapter for `file`, `https` or `s3` replaces the built-in one.
+An adapter that needs a secret calls `context.credential({ accepts, operations })` and uses the answer ([Credential sources](concepts.md#credential-sources)). Registering an adapter for any built-in scheme replaces the built-in one.
 
 ## Prove an adapter
 

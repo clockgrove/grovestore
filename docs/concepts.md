@@ -16,14 +16,16 @@ Every method that takes a hash refuses one that is not 64 lowercase hex characte
 
 A store is a place that holds blobs. You open one by URI, and the URI's scheme picks the adapter that serves it:
 
-| URI                                                                        | Store                       |
-| -------------------------------------------------------------------------- | --------------------------- |
-| `file:///srv/media`                                                        | a local folder              |
-| `https://cdn.example.com/media`                                            | a web host, read only       |
-| `s3://my-bucket/media?region=us-east-1`                                    | an AWS S3 bucket and prefix |
-| `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com` | a Cloudflare R2 bucket      |
+| URI                                                                        | Store                         |
+| -------------------------------------------------------------------------- | ----------------------------- |
+| `file:///srv/media`                                                        | a local folder                |
+| `https://cdn.example.com/media`                                            | a web host, read only         |
+| `az://account/container/media`                                             | an Azure container and prefix |
+| `gs://my-bucket/media`                                                     | a GCS bucket and prefix       |
+| `s3://my-bucket/media?region=us-east-1`                                    | an AWS S3 bucket and prefix   |
+| `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com` | a Cloudflare R2 bucket        |
 
-Each store keeps a blob at `<base>/sha256/<hash>`, so one layout serves all three. A scheme with no adapter fails `unknown_scheme`, and the error lists the schemes that are available.
+Each store keeps a blob at `<base>/sha256/<hash>`, so one layout serves every built-in adapter. A scheme with no adapter fails `unknown_scheme`, and the error lists the schemes that are available.
 
 ```ts
 import { openBlobStore } from "@clockgrove/grovestore";
@@ -32,9 +34,9 @@ const store = await openBlobStore("https://cdn.example.com/media");
 console.log(store.uri); // https://cdn.example.com/media
 
 try {
-  await openBlobStore("gs://my-bucket/media");
+  await openBlobStore("nowhere://my-bucket/media");
 } catch (error) {
-  console.log((error as Error).message); // No store adapter serves "gs"; available schemes: file, https, s3
+  console.log((error as Error).message); // No store adapter serves "nowhere"; available schemes: az, file, gs, https, s3
 }
 ```
 
@@ -57,16 +59,16 @@ GroveStore hashes every read and compares the result with the hash you asked for
 
 ## Streaming and memory
 
-| Method      | Takes or gives                              | Memory                           |
-| ----------- | ------------------------------------------- | -------------------------------- |
-| `put`       | a `Uint8Array`, returns its hash            | the whole blob                   |
-| `get`       | a hash, returns a `Uint8Array`              | the whole blob                   |
-| `putFile`   | a file path, returns its hash               | flat on `file` and `s3`          |
-| `getFile`   | a hash and a target path                    | flat on `file`, `https` and `s3` |
-| `putStream` | a hash, a web `ReadableStream` and its size | flat on `file` and `s3`          |
-| `getStream` | a hash, returns a web `ReadableStream`      | flat on `file`, `https` and `s3` |
+| Method      | Takes or gives                              | Memory                     |
+| ----------- | ------------------------------------------- | -------------------------- |
+| `put`       | a `Uint8Array`, returns its hash            | the whole blob             |
+| `get`       | a hash, returns a `Uint8Array`              | the whole blob             |
+| `putFile`   | a file path, returns its hash               | flat on writable built-ins |
+| `getFile`   | a hash and a target path                    | flat on all built-ins      |
+| `putStream` | a hash, a web `ReadableStream` and its size | flat on writable built-ins |
+| `getStream` | a hash, returns a web `ReadableStream`      | flat on all built-ins      |
 
-`file` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
+`file`, `az`, `gs` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
 
 `putStream` needs the hash before the bytes arrive. Use it when the hash is already known, such as a client that sends it with an upload. When it is not, use `putFile` (it hashes the file first) or `put`. A stream you pass to `putStream` is read once.
 
@@ -112,7 +114,7 @@ and a `learnedBy` that says how the state is known:
 
 The store keeps what it learns. A call that succeeds marks its operation `allowed`; one that fails `forbidden` marks it `denied`. The latest thing learned wins over the adapter's own report. `put`, `putStream` and `putFile` count as `put`; `get`, `getStream` and `getFile` count as `get`.
 
-The description also carries `uri` and `scheme`, `identity` (the OS user, an access key id or caller ARN, or `anonymous`), `auth` (`none`, `local`, `bearer`, `basic` or `key`) and, when the adapter knows, `versioning` (`on`, `off` or `unknown`: whether the store keeps old versions of an object).
+The description also carries `uri` and `scheme`, `identity` (the OS user, an access key id or caller ARN, or `anonymous`), `auth` (`none`, `local`, `bearer`, `basic`, `key`, `keys` or `sas`) and, when the adapter knows, `versioning` (`on`, `off` or `unknown`: whether the store keeps old versions of an object).
 
 ## Errors
 
@@ -157,6 +159,9 @@ A source is a `name` and a `resolve(request)` function:
 - `resolve` returns one answer, or `undefined` to pass to the next source:
   - `{ kind: "bearer", token, identity?, expiresAt?, operations? }`
   - `{ kind: "basic", username, password, identity?, operations? }`
+  - `{ kind: "keys", accountKey, expiresAt?, identity?, operations? }` for Azure
+  - `{ kind: "keys", projectId, clientEmail, privateKey, expiresAt?, identity?, operations? }` for GCS
+  - `{ kind: "sas", token, expiresAt?, identity?, operations? }` for Azure
   - `{ kind: "key", id, secret, sessionToken?, expiresAt?, identity?, operations? }`
 
 Sources are asked in the order you list them, and the first answer wins.
@@ -165,6 +170,6 @@ Sources are asked in the order you list them, and the first answer wins.
 - A `StoreError` a source throws reaches the caller unchanged; throw one of kind `unauthenticated`, `forbidden` or `credential_failed` to stop the search.
 - Anything else a source throws becomes `credential_failed`, naming the source, with the thrown value as `cause`.
 - `operations` in an answer tells `describe()` which operations the credential permits (see [Scoped keys](recipes.md#show-what-a-scoped-key-permits)).
-- `expiresAt` tells the adapter when to ask again. The `s3` adapter asks its sources for a fresh key once the held one lapses.
+- `expiresAt` gives the credential expiry. Reopen an `az` or `gs` store with a fresh credential when its credential expires. The `s3` adapter asks its sources for a fresh key once the held one lapses.
 
-What no answer means is up to the adapter. `s3` fails `unauthenticated` when it opens; `https` never asks and never sends a credential; `file` never asks.
+What no answer means is up to the adapter. `az`, `gs` and `s3` fail `unauthenticated` when they open; `https` never asks and never sends a credential; `file` never asks.
