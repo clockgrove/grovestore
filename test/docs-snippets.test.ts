@@ -66,15 +66,15 @@ async function tarball(): Promise<Buffer> {
 }
 
 const { s3, az, gs } = SDK_PACKAGES;
-const sdkCommands = [
-  s3.base,
-  az.base,
-  gs.base,
-  [s3.profile],
-  [s3.identity],
-  [az.identity],
-  [gs.identity],
-].map(installCommand);
+const sdkCommands = {
+  "s3.base": installCommand(s3.base),
+  "az.base": installCommand(az.base),
+  "gs.base": installCommand(gs.base),
+  "s3.profile": installCommand([s3.profile]),
+  "s3.identity": installCommand([s3.identity]),
+  "az.identity": installCommand([az.identity]),
+  "gs.identity": installCommand([gs.identity]),
+};
 
 async function runInstall(code: string): Promise<void> {
   const lines = code.split("\n").filter((line) => line.trim() !== "");
@@ -107,7 +107,7 @@ async function runInstall(code: string): Promise<void> {
           assert.ok(range, `${word} is neither ./${tarballName} nor a peer dependency`);
           assert.equal(word.slice(at + 1), range, `${name} must use ${range}`);
           assert.ok(!words.includes("--save-exact"));
-          assert.ok(sdkCommands.includes(line.trim()), line);
+          assert.ok(Object.values(sdkCommands).includes(line.trim()), line);
           const local = await realpath(join(root, "node_modules", name));
           const manifest = JSON.parse(await readFile(join(local, "package.json"), "utf8")) as {
             version: string;
@@ -210,12 +210,22 @@ test("the README's R2 credential source passes when its variables are unset", as
 
 const files = [join(root, "README.md"), ...(await markdownFiles(join(root, "docs"))).sort()];
 test("inline SDK install commands match the optional packages for each adapter and credential", async () => {
-  const commands: string[] = [];
+  const commands: Record<string, string> = {};
   for (const path of files) {
     const text = await readFile(path, "utf8");
-    for (const match of text.matchAll(/`(npm install [^`\n]+)`/g)) commands.push(match[1]!);
+    for (const line of text.split("\n")) {
+      for (const match of line.matchAll(/`(npm install [^`\n]+)`/g)) {
+        const context = line.slice(0, match.index);
+        const scheme = context.match(/`(\w+)(?:`|:\/\/)/)?.[1];
+        assert.ok(scheme, line);
+        const kind = context.match(/kind: "(\w+)"/)?.[1];
+        const key = `${scheme}.${kind ?? "base"}`;
+        assert.ok(!Object.hasOwn(commands, key), `duplicate install for ${key}`);
+        commands[key] = match[1]!;
+      }
+    }
   }
-  assert.deepEqual(commands.sort(), sdkCommands.toSorted());
+  assert.deepEqual(commands, sdkCommands);
 });
 
 for (const path of files) {
