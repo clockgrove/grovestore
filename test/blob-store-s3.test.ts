@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { crc32 } from "node:zlib";
@@ -950,6 +950,64 @@ test("S3 uses only the named profile and explains how to restore a lost profile"
   assert.equal(error.kind, "expired");
   assert.match(error.message, /Sign in again to AWS profile "media"/);
   assert.equal(stub.calls("PutObject").length, 2);
+});
+
+test("S3 renews a rejected AWS login session before its local refresh window", async (t) => {
+  const dir = await tempDir("s3-login");
+  const env = process.env;
+  process.env = {
+    ...env,
+    AWS_SHARED_CREDENTIALS_FILE: join(dir, "credentials"),
+    AWS_CONFIG_FILE: join(dir, "config"),
+    AWS_LOGIN_CACHE_DIRECTORY: dir,
+  };
+  t.after(async () => {
+    process.env = env;
+    await cleanup(dir);
+  });
+  const session = "arn:aws:iam::123456789012:user/test";
+  await writeFile(
+    join(dir, "config"),
+    `[profile media]\nlogin_session=${session}\nregion=us-east-1\n`,
+  );
+  const accessToken = {
+    accessKeyId: KEY_ID,
+    secretAccessKey: SECRET,
+    sessionToken: TOKEN,
+    expiresAt: new Date(Date.now() + 3600000),
+    accountId: "123456789012",
+  };
+  await writeFile(
+    join(dir, `${sha(Buffer.from(session))}.json`),
+    JSON.stringify({
+      accessToken,
+      clientId: "test",
+      refreshToken: "test",
+      dpopKey: "test",
+    }),
+  );
+
+  // Leave the SDK's login cache and refresh decision intact. Stub only the sign-in exchange.
+  const ini = createRequire(import.meta.resolve("@aws-sdk/credential-provider-ini"));
+  const login = createRequire(ini.resolve("@aws-sdk/credential-provider-login"));
+  const { SigninClient } = login("@aws-sdk/nested-clients/signin");
+  t.mock.method(SigninClient.prototype, "send", async () => ({
+    tokenOutput: {
+      accessToken: { ...accessToken, accessKeyId: "renewed", sessionToken: "replacement" },
+      refreshToken: "renewed",
+    },
+  }));
+  const { stub, store } = await open("r2", {
+    source: { name: "aws", resolve: async () => ({ kind: "profile", profile: "media" }) },
+  });
+  stub.script("PutObject", { status: 400, code: "ExpiredToken" });
+  const bytes = data(23, 7);
+  assert.equal(await store.put(bytes), sha(bytes));
+  assert.deepEqual(
+    stub.calls("PutObject").map((call) => call.headers["x-amz-security-token"]),
+    [TOKEN, "replacement"],
+  );
+  assert.deepEqual(await store.get(sha(bytes)), bytes);
 });
 
 test("S3 renews the SDK identity during multipart put and bounds expiry retries", async (t) => {

@@ -35,6 +35,8 @@ type KeyAnswer = Extract<CredentialAnswer, { kind: "key" }>;
 
 type Federated = Extract<CredentialAnswer, { kind: "profile" | "identity" }>;
 
+type RefreshOptions = { forceRefresh?: boolean; rejectedAccessKeyId?: string };
+
 async function loadProvider(answer: Federated) {
   const named = answer.kind === "profile";
   if (named && !answer.profile?.trim()) {
@@ -44,10 +46,11 @@ async function loadProvider(answer: Federated) {
     if (named) {
       // A named profile must not fall through to the instance role when it is missing.
       const { fromIni } = await import("@aws-sdk/credential-provider-ini");
-      return () => fromIni({ profile: answer.profile, ignoreCache: true })();
+      return (options?: RefreshOptions) =>
+        fromIni({ profile: answer.profile, ignoreCache: true })(options);
     }
     const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
-    return () => defaultProvider({ ignoreCache: true })();
+    return (options?: RefreshOptions) => defaultProvider({ ignoreCache: true })(options);
   } catch (cause) {
     const code = (cause as { code?: string } | null)?.code;
     if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
@@ -299,7 +302,7 @@ async function openBackend(
     new StoreError("expired", `${expiredMessage(shown, operation, identity)}. ${guidance}`, {
       details: { ...details, store: shown, operation, identity },
     });
-  async function resolveKey(operation: string): Promise<KeyAnswer> {
+  async function resolveKey(operation: string, options?: RefreshOptions): Promise<KeyAnswer> {
     if (!provider) {
       const next = await ask(operation);
       if (next.kind !== "key")
@@ -307,7 +310,7 @@ async function openBackend(
       return next;
     }
     try {
-      const key = await provider();
+      const key = await provider(options);
       if (!key.expiration || key.expiration.getTime() > Date.now()) {
         return {
           kind: "key",
@@ -323,12 +326,12 @@ async function openBackend(
     throw expired(operation, label ?? "AWS platform identity");
   }
   let current = initial.kind === "key" ? initial : await resolveKey("open");
-  const credentials = async (options?: { forceRefresh?: boolean }) => {
+  const credentials = async (options?: RefreshOptions) => {
     if (
       (provider && options?.forceRefresh) ||
       (current.expiresAt !== undefined && current.expiresAt.getTime() <= Date.now())
     ) {
-      current = await resolveKey("credentials");
+      current = await resolveKey("credentials", options);
     }
     return {
       accessKeyId: current.id,
@@ -614,7 +617,8 @@ async function openBackend(
           throw error;
         // Refresh the SDK signer's memoized credentials before replaying the conditional upload.
         try {
-          await client.config.credentials({ forceRefresh: true });
+          const refresh = { forceRefresh: true, rejectedAccessKeyId: current.id };
+          await client.config.credentials(refresh);
         } catch (cause) {
           throw fail(cause, "put");
         }
