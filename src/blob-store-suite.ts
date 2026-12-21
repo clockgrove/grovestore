@@ -354,10 +354,11 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       async () => {
         const store = await open();
         if (!store.share) throw new Skip("the store offers no share");
+        const share = store.share.bind(store);
         const bytes = dataFor("share", 48);
         const hash = await seed(store, bytes);
         const before = Date.now();
-        const link = await store.share(hash, { expiresInS: 60 });
+        const link = await share(hash, { expiresInS: 60 });
         const protocol = new URL(link.url).protocol;
         assert(protocol === "http:" || protocol === "https:", `link ${link.url} is not http(s)`);
         assert(
@@ -387,18 +388,13 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           same(new Uint8Array(await response.arrayBuffer()), bytes),
           "the link served different bytes",
         );
-        await rejectsWith(
-          "not_found",
-          "share of an absent blob",
-          () =>
-            store.share?.(sha256(dataFor("share absent", 8)), {
-              expiresInS: 60,
-            }) as Promise<unknown>,
+        await rejectsWith("not_found", "share of an absent blob", () =>
+          share(sha256(dataFor("share absent", 8)), {
+            expiresInS: 60,
+          }),
         );
-        await rejectsWith(
-          "invalid_input",
-          "share with expiresInS 0",
-          () => store.share?.(hash, { expiresInS: 0 }) as Promise<unknown>,
+        await rejectsWith("invalid_input", "share with expiresInS 0", () =>
+          share(hash, { expiresInS: 0 }),
         );
         const max = (await store.describe()).operations.share.maxExpiresInS;
         if (typeof max === "number") {
@@ -406,10 +402,8 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
             Number.isSafeInteger(max) && max > 0,
             `maxExpiresInS ${max} is not a positive integer`,
           );
-          await rejectsWith(
-            "invalid_input",
-            "share past the store's longest link",
-            () => store.share?.(hash, { expiresInS: max + 1 }) as Promise<unknown>,
+          await rejectsWith("invalid_input", "share past the store's longest link", () =>
+            share(hash, { expiresInS: max + 1 }),
           );
         }
       },
