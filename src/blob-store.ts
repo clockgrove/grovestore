@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { azAdapter } from "./blob-store-az.ts";
+import { gsAdapter } from "./blob-store-gs.ts";
 import { fileAdapter } from "./blob-store-file.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 import { httpsAdapter } from "./blob-store-https.ts";
@@ -54,7 +56,7 @@ export interface OperationReport {
   /** Only on `share`: the longest link, in seconds, the store can sign. */
   maxExpiresInS?: number;
 }
-export type CredentialKind = "bearer" | "basic" | "key";
+export type CredentialKind = "bearer" | "basic" | "key" | "keys" | "sas";
 export type AuthKind = "none" | "local" | CredentialKind;
 
 export type Versioning = "on" | "off" | "unknown";
@@ -64,6 +66,7 @@ export interface StoreDescription {
   scheme: string;
   identity: string;
   auth: AuthKind;
+  expiresAt?: Date;
   operations: Record<StoreOperation, OperationReport>;
   versioning?: Versioning;
 }
@@ -175,6 +178,7 @@ export interface StoreBackend {
   describe(): Promise<{
     identity: string;
     auth: AuthKind;
+    expiresAt?: Date;
     operations?: Partial<Record<StoreOperation, OperationReport>>;
     versioning?: Versioning;
   }>;
@@ -222,6 +226,29 @@ export type CredentialAnswer =
       id: string;
       secret: string;
       sessionToken?: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "keys";
+      accountKey: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "keys";
+      projectId: string;
+      clientEmail: string;
+      privateKey: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "sas";
+      token: string;
       expiresAt?: Date;
       identity?: string;
       operations?: StoreOperation[];
@@ -297,7 +324,7 @@ const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
     },
   });
 
-async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+export async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let length = 0;
   const reader = stream.getReader();
@@ -374,7 +401,13 @@ const toNode = (stream: ReadableStream<Uint8Array>): Readable =>
   Readable.fromWeb(stream as NodeReadableStream<Uint8Array>);
 
 // A function, not a constant: the adapter modules import this one.
-const builtInAdapters = (): StoreAdapter[] => [fileAdapter, httpsAdapter, s3Adapter];
+const builtInAdapters = (): StoreAdapter[] => [
+  azAdapter,
+  fileAdapter,
+  gsAdapter,
+  httpsAdapter,
+  s3Adapter,
+];
 
 type Learned = Partial<Record<StoreOperation, OperationReport>>;
 
@@ -444,6 +477,7 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         scheme,
         identity: reported.identity,
         auth: reported.auth,
+        ...(reported.expiresAt === undefined ? {} : { expiresAt: reported.expiresAt }),
         operations,
         ...(reported.versioning === undefined ? {} : { versioning: reported.versioning }),
       };

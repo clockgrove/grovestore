@@ -52,6 +52,8 @@ test("the SDK version in the adapter is the pinned version of all three peers", 
     "@aws-sdk/client-s3": S3_SDK_VERSION,
     "@aws-sdk/lib-storage": S3_SDK_VERSION,
     "@aws-sdk/s3-request-presigner": S3_SDK_VERSION,
+    "@azure/storage-blob": "12.34.0",
+    "@google-cloud/storage": "9.1.0",
   });
 });
 

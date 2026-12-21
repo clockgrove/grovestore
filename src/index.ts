@@ -1,4 +1,8 @@
 /** GroveStore: content-addressed media storage for any app. */
+import type { StoreAdapter } from "./blob-store.ts";
+import { azAdapter as azure } from "./blob-store-az.ts";
+import { gsAdapter as google } from "./blob-store-gs.ts";
+
 export {
   isStoreError,
   openBlobStore,
@@ -35,6 +39,9 @@ export type {
   Versioning,
   WriteIdentity,
 } from "./blob-store.ts";
+// Keep the SDK transport types out of the public declaration graph.
+export const azAdapter: StoreAdapter = azure;
+export const gsAdapter: StoreAdapter = google;
 export { fileAdapter } from "./blob-store-file.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
 export {

@@ -1,0 +1,97 @@
+import type { IHttpClient } from "@azure/storage-blob";
+import { createReadStream } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import type { TestContext } from "node:test";
+
+export async function azStub(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), "az-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  type Block = { path: string; size: number };
+  const staged = new Map<string, Block>();
+  const objects = new Map<string, Block[]>();
+  const state = {
+    received: 0,
+    sent: 0,
+    commits: 0,
+    forbidden: false,
+    auth: "",
+    sig: "",
+    condition: "",
+  };
+  let id = 0;
+  async function save(bytes: Uint8Array): Promise<Block> {
+    const path = join(dir, String(id++));
+    await writeFile(path, bytes);
+    return { path, size: bytes.length };
+  }
+  async function* read(blocks: Block[]) {
+    for (const block of blocks) {
+      for await (const chunk of createReadStream(block.path)) {
+        state.sent += chunk.length;
+        yield chunk;
+      }
+    }
+  }
+  const transport: IHttpClient = {
+    async sendRequest(request) {
+      const url = new URL(request.url);
+      const key = url.pathname;
+      const headers = request.headers.clone();
+      state.auth = headers.get("authorization") ?? "";
+      state.sig = url.searchParams.get("sig") ?? "";
+      const fail = (status: number, code: string) => {
+        headers.set("x-ms-error-code", code);
+        headers.set("content-type", "application/xml");
+        return {
+          request,
+          status,
+          headers,
+          bodyAsText: `<Error><Code>${code}</Code><Message>${code}</Message></Error>`,
+        };
+      };
+      if (state.forbidden) return fail(403, "AuthorizationPermissionMismatch");
+      const blocks = objects.get(key);
+      if (request.method === "PUT") {
+        const body = typeof request.body === "function" ? request.body() : request.body;
+        if (url.searchParams.get("comp") === "block") {
+          const parts: Buffer[] = [];
+          for await (const part of body as AsyncIterable<Buffer>) parts.push(part);
+          const data = Buffer.concat(parts);
+          staged.set(url.searchParams.get("blockid") ?? "", await save(data));
+          state.received += data.length;
+        } else {
+          state.condition = headers.get("if-none-match") ?? "";
+          if (blocks && state.condition === "*") return fail(412, "ConditionNotMet");
+          const committed: Block[] = [];
+          for (const match of String(body).matchAll(/<Latest>([^<]+)<\/Latest>/g)) {
+            const block = staged.get(match[1] ?? "");
+            if (!block) return fail(400, "InvalidBlockList");
+            committed.push(block);
+          }
+          objects.set(key, committed);
+          state.commits++;
+        }
+        return { request, headers, status: 201 };
+      }
+      if (!blocks) return fail(404, "BlobNotFound");
+      headers.set("content-length", String(blocks.reduce((n, b) => n + b.size, 0)));
+      headers.set("etag", '"1"');
+      return {
+        request,
+        headers,
+        status: 200,
+        readableStreamBody: request.method === "GET" ? Readable.from(read(blocks)) : undefined,
+      };
+    },
+  };
+  return {
+    transport,
+    state,
+    async place(hash: string, bytes: Uint8Array) {
+      objects.set(`/container/pre/sha256/${hash}`, [await save(bytes)]);
+    },
+  };
+}

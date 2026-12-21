@@ -27,6 +27,8 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 | `STORE_OPERATIONS`  | constant | `["put", "get", "has", "list", "remove", "share"]`                                |
 | `fileAdapter`       | adapter  | The built-in `file` adapter                                                       |
 | `httpsAdapter`      | adapter  | The built-in `https` adapter                                                      |
+| `azAdapter`         | adapter  | The built-in `az` adapter                                                         |
+| `gsAdapter`         | adapter  | The built-in `gs` adapter                                                         |
 | `s3Adapter`         | adapter  | The built-in `s3` adapter                                                         |
 | `createS3Adapter`   | function | Builds an `s3` adapter with a custom SDK request handler                          |
 | `S3_SDK_PACKAGES`   | constant | `["@aws-sdk/client-s3", "@aws-sdk/lib-storage", "@aws-sdk/s3-request-presigner"]` |
@@ -75,7 +77,7 @@ What `openBlobStore` and `StoreRegistry.open` return. Every hash is 64 lowercase
 | `remove?(hash)`                     | `true` when a blob was removed, `false` when there was none                                                                         | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
 | `share?(hash, { expiresInS })`      | a `SharedLink`: a URL another party can read the blob from until it expires                                                         | `invalid_input` for a bad hash or an `expiresInS` that is not a positive integer or exceeds the store's `maxExpiresInS`; `not_found`, `unauthenticated`, `expired`, `forbidden`, `unavailable`                                      |
 
-A store that uses credentials (`s3`) can also fail any call with `unauthenticated`, `expired` or `credential_failed` when its key is rejected, lapses or cannot be renewed, and with any `StoreError` a credential source raises.
+A store that uses credentials (`az`, `gs` or `s3`) can also fail any call with `unauthenticated`, `expired` or `credential_failed` when its key is rejected, lapses or cannot be renewed, and with any `StoreError` a credential source raises.
 
 `list`, `remove` and `share` exist only when the adapter offers them. Check for the specific method before calling. The operations in `describe()` report permissions for groups of methods.
 
@@ -107,7 +109,8 @@ interface StoreDescription {
   uri: string; // without username or password
   scheme: string; // "file", "https", "s3", ...
   identity: string; // who the store acts as: "anonymous", an OS user, an access key id or caller ARN
-  auth: AuthKind; // "none" | "local" | "bearer" | "basic" | "key"
+  expiresAt?: Date; // credential expiry when reported
+  auth: AuthKind; // "none" | "local" | "bearer" | "basic" | "key" | "keys" | "sas"
   operations: Record<StoreOperation, OperationReport>; // { state, learnedBy, maxExpiresInS? } for each operation
   versioning?: Versioning; // "on" | "off" | "unknown", when the adapter reports it
 }
@@ -144,7 +147,7 @@ Its `name` is `"StoreError"`. `kind` is one of `invalid_input`, `unknown_scheme`
 | `https` adapter                    | `status`, `url`                                                             |
 | `s3` adapter, from an S3 answer    | `store`, `operation`, `identity`, `status`, `code`; sometimes `mayBeAbsent` |
 | `s3` adapter, about its credential | `store`, `operation`, `identity`; `accepts` when none was found             |
-| `s3` without its SDK               | `packages` (`{ name, version }[]`), `install` (the npm command)             |
+| `az`, `gs` or `s3` without its SDK | `packages` (`{ name, version }[]`), `install` (the npm command)             |
 | `withStoreFaults`                  | `injected: true`, `operation`                                               |
 
 ## StoreRegistry
@@ -163,7 +166,7 @@ const none: CredentialSource = { name: "none", resolve: async () => undefined };
 
 const registry = new StoreRegistry(); // the built-in adapters and the global fetch
 registry.registerCredentialSource(none);
-console.log(registry.schemes().join(" ")); // file https s3
+console.log(registry.schemes().join(" ")); // az file gs https s3
 
 const store = await registry.open(pathToFileURL(await mkdtemp(join(tmpdir(), "blobs-"))).href);
 console.log((await store.describe()).scheme); // file
@@ -190,7 +193,7 @@ interface CredentialSource {
 interface CredentialRequest {
   scheme: string;
   uri: string; // without credentials
-  accepts: CredentialKind[]; // "bearer" | "basic" | "key", in the adapter's order of preference
+  accepts: CredentialKind[]; // "bearer" | "basic" | "key" | "keys" | "sas", in the adapter's order of preference
   operations: StoreOperation[]; // what the adapter will use the credential for
 }
 
@@ -217,6 +220,29 @@ type CredentialAnswer =
       expiresAt?: Date;
       identity?: string;
       operations?: StoreOperation[];
+    }
+  | {
+      kind: "keys";
+      accountKey: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "keys";
+      projectId: string;
+      clientEmail: string;
+      privateKey: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "sas";
+      token: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
     };
 ```
 
@@ -230,13 +256,15 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 
 ## Built-in adapters
 
-| Export                                  | Scheme  | Details                                         |
-| --------------------------------------- | ------- | ----------------------------------------------- |
-| `fileAdapter`                           | `file`  | [file](adapters.md#file-a-local-folder)         |
-| `httpsAdapter`                          | `https` | [https](adapters.md#https-a-web-host-read-only) |
-| `s3Adapter`, `createS3Adapter(options)` | `s3`    | [s3](adapters.md#s3-aws-s3-and-cloudflare-r2)   |
+| Export                                  | Scheme  | Details                                                                 |
+| --------------------------------------- | ------- | ----------------------------------------------------------------------- |
+| `fileAdapter`                           | `file`  | [file](adapters.md#file-a-local-folder)                                 |
+| `httpsAdapter`                          | `https` | [https](adapters.md#https-a-web-host-read-only)                         |
+| `azAdapter`                             | `az`    | [Azure Blob](adapters.md#azure-blob-and-google-cloud-storage)           |
+| `gsAdapter`                             | `gs`    | [Google Cloud Storage](adapters.md#azure-blob-and-google-cloud-storage) |
+| `s3Adapter`, `createS3Adapter(options)` | `s3`    | [s3](adapters.md#s3-aws-s3-and-cloudflare-r2)                           |
 
-`createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All three are registered by default; you need these exports only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
+`createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All five are registered by default; you need these exports only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
 
 ## runStoreSuite
 
