@@ -13,14 +13,8 @@ import type {
 } from "./blob-store.ts";
 import { checkRemoveCondition, StoreError } from "./blob-store.ts";
 
-export const S3_SDK_VERSION = "3.1194.0";
-export const S3_SDK_PACKAGES = [
-  "@aws-sdk/client-s3",
-  "@aws-sdk/lib-storage",
-  "@aws-sdk/s3-request-presigner",
-] as const;
+import { SDK_PACKAGES, installCommand } from "./sdk.ts";
 
-const INSTALL = `npm install --save-exact ${S3_SDK_PACKAGES.map((name) => `${name}@${S3_SDK_VERSION}`).join(" ")}`;
 const HASH = /^[0-9a-f]{64}$/;
 const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle"]);
 const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share"];
@@ -58,9 +52,8 @@ async function loadProvider(answer: Federated) {
   } catch (cause) {
     const code = (cause as { code?: string } | null)?.code;
     if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
-    const name = named ? "@aws-sdk/credential-provider-ini" : "@aws-sdk/credential-provider-node";
-    const version = named ? "3.974.2" : "3.973.2";
-    const install = `npm install --save-exact ${name}@${version}`;
+    const { name, version } = SDK_PACKAGES.s3[answer.kind];
+    const install = installCommand([{ name, version }]);
     throw new StoreError(
       "unsupported",
       `An s3 ${answer.kind} needs ${name} ${version}; install with: ${install}`,
@@ -87,17 +80,12 @@ async function loadSdk(): Promise<Sdk> {
   } catch (cause) {
     const code = (cause as { code?: string } | null)?.code;
     if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
-    throw new StoreError(
-      "unsupported",
-      `An s3 store needs ${S3_SDK_PACKAGES.slice(0, -1).join(", ")} and ${S3_SDK_PACKAGES.at(-1)} ${S3_SDK_VERSION}; install them with: ${INSTALL}`,
-      {
-        details: {
-          packages: S3_SDK_PACKAGES.map((name) => ({ name, version: S3_SDK_VERSION })),
-          install: INSTALL,
-        },
-        cause,
-      },
-    );
+    const packages = SDK_PACKAGES.s3.base;
+    const install = installCommand(packages);
+    throw new StoreError("unsupported", `An s3 store needs the AWS SDK. Run ${install}`, {
+      details: { packages: packages.map((peer) => ({ ...peer })), install },
+      cause,
+    });
   }
 }
 

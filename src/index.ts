@@ -46,8 +46,6 @@ export { fileAdapter } from "./blob-store-file.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
 export {
   createS3Adapter,
-  S3_SDK_PACKAGES,
-  S3_SDK_VERSION,
   s3Adapter,
 } from "./blob-store-s3.ts";
 export { runStoreSuite, withStoreFaults } from "./blob-store-suite.ts";
@@ -57,3 +55,4 @@ export type {
   StoreSuiteOptions,
   StoreSuiteReport,
 } from "./blob-store-suite.ts";
+export { SDK_PACKAGES } from "./sdk.ts";

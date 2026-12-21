@@ -210,7 +210,18 @@ async function rejectsWith(kind: StoreErrorKind, what: string, run: () => Promis
   throw new Error(`${what} did not reject, expected ${kind}`);
 }
 
-const AUTHS = ["none", "local", "bearer", "basic", "key", "keys", "sas", "profile", "identity"];
+const AUTHS = [
+  "none",
+  "local",
+  "bearer",
+  "basic",
+  "key",
+  "accountKey",
+  "serviceAccount",
+  "sas",
+  "profile",
+  "identity",
+];
 const STATES = ["allowed", "denied", "unsupported", "unknown"];
 const LEARNED = ["adapter", "probe", "credential"];
 

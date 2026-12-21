@@ -4,11 +4,14 @@ import type { IHttpClient } from "@azure/storage-blob";
 import type { StoreAdapter, StoreErrorKind, StreamSource } from "./blob-store.ts";
 import { collect, StoreError } from "./blob-store.ts";
 
-async function loadSdk<T>(name: string, version: string, load: () => Promise<T>) {
+import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
+
+async function loadSdk<T>(peer: SdkPackage, load: () => Promise<T>) {
   try {
     return await load();
   } catch (cause) {
-    const install = `npm install --save-exact ${name}@${version}`;
+    const { name, version } = peer;
+    const install = installCommand([peer]);
     throw new StoreError("unsupported", `The az store needs ${name}@${version}. Run ${install}`, {
       details: { packages: [{ name, version }], install },
       cause,
@@ -47,13 +50,9 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
     scheme: "az",
     async open(uri, context) {
       const { account, container, prefix } = parseUri(uri);
-      const sdk = await loadSdk(
-        "@azure/storage-blob",
-        "12.34.0",
-        () => import("@azure/storage-blob"),
-      );
+      const sdk = await loadSdk(SDK_PACKAGES.az.base[0], () => import("@azure/storage-blob"));
       const store = uri.href;
-      const accepts: ("keys" | "sas" | "identity")[] = ["keys", "sas", "identity"];
+      const accepts: ("accountKey" | "sas" | "identity")[] = ["accountKey", "sas", "identity"];
       const answer = await context.credential({ accepts, operations: ["get", "has", "put"] });
       if (!answer) {
         throw new StoreError(
@@ -67,7 +66,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
       const invalid = () =>
         new StoreError(
           "credential_failed",
-          "An az store accepts keys with accountKey or sas with a token, or identity",
+          "An az store accepts accountKey or sas with a token, or identity",
           {
             details: {
               store,
@@ -81,7 +80,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
       const federated = answer.kind === "identity";
       const identity =
         answer.identity ??
-        (federated ? "DefaultAzureCredential" : answer.kind === "keys" ? account : "sas");
+        (federated ? "DefaultAzureCredential" : answer.kind === "accountKey" ? account : "sas");
       const fail = (kind: StoreErrorKind, operation: string, status?: number, code?: string) => {
         const hint =
           federated && kind === "expired"
@@ -98,8 +97,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
       };
       async function identityClient(operation: string) {
         const { DefaultAzureCredential } = await loadSdk(
-          "@azure/identity",
-          "4.14.1",
+          SDK_PACKAGES.az.identity,
           () => import("@azure/identity"),
         );
         try {
@@ -134,7 +132,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
       let client: InstanceType<typeof sdk.ContainerClient>;
       if (federated) {
         client = await identityClient("open");
-      } else if (answer.kind === "keys" && "accountKey" in answer && answer.accountKey) {
+      } else if (answer.kind === "accountKey" && answer.accountKey) {
         client = new sdk.ContainerClient(
           url.href,
           new sdk.StorageSharedKeyCredential(account, answer.accountKey),

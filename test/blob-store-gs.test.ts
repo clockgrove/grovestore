@@ -13,8 +13,8 @@ import { gsStub } from "./helpers/gs-stub.ts";
 import { CEILING, measureRoundTrip, SIZES } from "./helpers/memory.ts";
 
 const uri = "gs://my-bucket/pre";
-const keys = {
-  kind: "keys" as const,
+const serviceAccount = {
+  kind: "serviceAccount" as const,
   projectId: "gs-tests",
   clientEmail: "test@example.invalid",
   privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -27,7 +27,7 @@ const source = (answer: CredentialAnswer) => ({
     return answer;
   },
 });
-const credentialSources = [source(keys)];
+const credentialSources = [source(serviceAccount)];
 
 test("gs passes the store suite through the SDK and a stubbed transport", async (t) => {
   const { adapter, place, stats } = await gsStub(t);
@@ -70,7 +70,7 @@ test("gs propagates organization policy failures on upload", async (t) => {
   stats.reason = "orgPolicyConstraintFailed";
   await assert.rejects(store.put(Buffer.from("blocked")), {
     kind: "unavailable",
-    details: { store: uri, operation: "put", identity: keys.clientEmail, status: 412 },
+    details: { store: uri, operation: "put", identity: serviceAccount.clientEmail, status: 412 },
   });
   assert.equal(stats.writes, 0);
 });
@@ -82,7 +82,7 @@ test("gs refuses missing or unsupported auth and reports the credential identity
       store: uri,
       operation: "open",
       identity: "anonymous",
-      accepts: ["keys", "identity"],
+      accepts: ["serviceAccount", "identity"],
     },
   });
   await assert.rejects(
@@ -90,16 +90,16 @@ test("gs refuses missing or unsupported auth and reports the credential identity
       adapters: [gsAdapter],
       credentialSources: [source({ kind: "bearer", token: "unused" })],
     }),
-    { kind: "credential_failed", message: /accepted: keys/ },
+    { kind: "credential_failed", message: /accepted: serviceAccount/ },
   );
   await assert.rejects(
     openBlobStore(uri, {
       adapters: [gsAdapter],
-      credentialSources: [source({ ...keys, expiresAt: new Date(0) })],
+      credentialSources: [source({ ...serviceAccount, expiresAt: new Date(0) })],
     }),
     {
       kind: "expired",
-      details: { store: uri, operation: "open", identity: keys.clientEmail },
+      details: { store: uri, operation: "open", identity: serviceAccount.clientEmail },
     },
   );
 });
@@ -107,7 +107,7 @@ test("gs refuses missing or unsupported auth and reports the credential identity
 test("gs distinguishes missing, forbidden and lapsed credentials", async (t) => {
   const { adapter, stats } = await gsStub(t);
   const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
-  assert.equal((await store.describe()).auth, "keys");
+  assert.equal((await store.describe()).auth, "serviceAccount");
   for (const [status, kind, reason = ""] of [
     [404, "not_found"],
     [403, "forbidden"],
@@ -123,7 +123,7 @@ test("gs distinguishes missing, forbidden and lapsed credentials", async (t) => 
       assert.deepEqual(error.details, {
         store: uri,
         operation: "get",
-        identity: keys.clientEmail,
+        identity: serviceAccount.clientEmail,
         status,
       });
       return true;
@@ -174,8 +174,8 @@ test("gs transfers a blob larger than the memory ceiling in both directions", as
 
 test("gs reports the exact missing identity peer and install command", async (t) => {
   const name = "google-auth-library";
-  const version = "11.4.1";
-  const install = `npm install --save-exact ${name}@${version}`;
+  const version = "^11.4.1";
+  const install = `npm install ${name}@${version}`;
   const hooks = registerHooks({
     resolve(specifier, context, next) {
       if (specifier === name && context.parentURL?.endsWith("/blob-store-gs.ts")) {
