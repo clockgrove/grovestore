@@ -31,12 +31,13 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 | `gsAdapter`         | adapter  | The built-in `gs` adapter                                                         |
 | `s3Adapter`         | adapter  | The built-in `s3` adapter                                                         |
 | `createS3Adapter`   | function | Builds an `s3` adapter with a custom SDK request handler                          |
-| `S3_SDK_PACKAGES`   | constant | `["@aws-sdk/client-s3", "@aws-sdk/lib-storage", "@aws-sdk/s3-request-presigner"]` |
-| `S3_SDK_VERSION`    | constant | The exact SDK version the `s3` adapter needs, `"3.1194.0"`                        |
+| `SDK_PACKAGES`     | constant | Optional SDK packages and version ranges by scheme and credential kind            |
 | `runStoreSuite`     | function | Runs the conformance checks against an adapter                                    |
 | `withStoreFaults`   | function | Wraps an adapter so chosen calls fail with a chosen error kind                    |
 
-Types: `AdapterContext`, `AuthKind`, `BlobStore`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutStreamOptions`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `Versioning`.
+Types: `AdapterContext`, `AuthKind`, `BlobStore`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutStreamOptions`, `RemoveCondition`, `RemoveResult`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `Versioning`, `WriteIdentity`.
+
+For `s3`, `az` and `gs`, `SDK_PACKAGES[scheme].base` lists the packages needed to open a store. Each entry has a package `name` and a `version` expressed as a caret range. The `identity` property on each scheme and `SDK_PACKAGES.s3.profile` each give one additional package in the same format for that credential kind. See [storage SDK installs](adapters.md) and [credential SDK installs](concepts.md#profiles-and-platform-identities).
 
 ## openBlobStore
 
@@ -110,7 +111,7 @@ interface StoreDescription {
   scheme: string; // "file", "https", "s3", ...
   identity: string; // who the store acts as: "anonymous", an OS user, an access key id or caller ARN
   expiresAt?: Date; // credential expiry when reported
-  auth: AuthKind; // "none" | "local" | "bearer" | "basic" | "key" | "keys" | "sas" | "profile" | "identity"
+  auth: AuthKind; // "none" | "local" | "bearer" | "basic" | "key" | "accountKey" | "serviceAccount" | "sas" | "profile" | "identity"
   operations: Record<StoreOperation, OperationReport>; // { state, learnedBy, maxExpiresInS? } for each operation
   versioning?: Versioning; // "on" | "off" | "unknown", when the adapter reports it
 }
@@ -193,7 +194,7 @@ interface CredentialSource {
 interface CredentialRequest {
   scheme: string;
   uri: string; // without credentials
-  accepts: CredentialKind[]; // "bearer" | "basic" | "key" | "keys" | "sas" | "profile" | "identity", in the adapter's order of preference
+  accepts: CredentialKind[]; // "bearer" | "basic" | "key" | "accountKey" | "serviceAccount" | "sas" | "profile" | "identity", in the adapter's order of preference
   operations: StoreOperation[]; // what the adapter will use the credential for
 }
 
@@ -233,14 +234,14 @@ type CredentialAnswer =
       operations?: StoreOperation[];
     }
   | {
-      kind: "keys";
+      kind: "accountKey";
       accountKey: string;
       expiresAt?: Date;
       identity?: string;
       operations?: StoreOperation[];
     }
   | {
-      kind: "keys";
+      kind: "serviceAccount";
       projectId: string;
       clientEmail: string;
       privateKey: string;
@@ -310,6 +311,6 @@ Before each call, the wrapper calls `inject({ operation, hash? })`. `operation` 
 
 ## Versioning
 
-The API on this page follows the package's semver version. While it is 0.x, a minor release may change it and a patch release does not.
+Before 1.0, a minor release may change this API and a patch release preserves it. From 1.0.0 onward, GroveStore follows semantic versioning. A major release may change or remove public API. Minor and patch releases preserve compatibility.
 
 The package's `exports` point to compiled JavaScript and type declarations in `dist/`, so it needs no TypeScript tooling to use.
