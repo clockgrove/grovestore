@@ -5,8 +5,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { SDK_PACKAGES } from "../src/index.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
+import { sdkPeers } from "./helpers/sdk.ts";
 
 const run = promisify(execFile);
 const entry = pathToFileURL(resolve(import.meta.dirname, "../src/index.ts")).href;
@@ -43,21 +43,8 @@ async function child(script: string): Promise<unknown> {
 
 test("optional SDK ranges start at the tested versions", async () => {
   const manifest = JSON.parse(await readFile(join(import.meta.dirname, "../package.json"), "utf8"));
-  const { s3, az, gs } = SDK_PACKAGES;
-  const peers = [
-    ...s3.base,
-    s3.profile,
-    s3.identity,
-    ...az.base,
-    az.identity,
-    ...gs.base,
-    gs.identity,
-  ];
-  assert.deepEqual(
-    manifest.peerDependencies,
-    Object.fromEntries(peers.map(({ name, version }) => [name, version])),
-  );
-  for (const { name, version } of peers) {
+  assert.deepEqual(manifest.peerDependencies, sdkPeers);
+  for (const [name, version] of Object.entries(sdkPeers)) {
     assert.equal(version, `^${manifest.devDependencies[name]}`);
   }
 });

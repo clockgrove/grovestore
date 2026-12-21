@@ -6,10 +6,10 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
-import { SDK_PACKAGES } from "../src/index.ts";
 import { isReleaseVersion, verifyTarball } from "../scripts/verify-tarball.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball, tarEntry, tarFiles } from "./helpers/pack.ts";
+import { sdkPeers } from "./helpers/sdk.ts";
 
 const run = promisify(execFile);
 
@@ -47,18 +47,7 @@ test("the packed package has only optional vendor peers with caret ranges, no ru
       dependencyKeys.filter((key) => key in manifest),
       [],
     );
-    const { s3, az, gs } = SDK_PACKAGES;
-    const packages = [
-      ...s3.base,
-      s3.profile,
-      s3.identity,
-      ...az.base,
-      az.identity,
-      ...gs.base,
-      gs.identity,
-    ];
-    const peers = Object.fromEntries(packages.map(({ name, version }) => [name, version]));
-    assert.deepEqual(peers, {
+    assert.deepEqual(sdkPeers, {
       "@aws-sdk/client-s3": "^3.1194.0",
       "@aws-sdk/credential-provider-ini": "^3.974.2",
       "@aws-sdk/credential-provider-node": "^3.973.2",
@@ -69,10 +58,10 @@ test("the packed package has only optional vendor peers with caret ranges, no ru
       "google-auth-library": "^11.4.1",
       "@google-cloud/storage": "^9.1.0",
     });
-    assert.deepEqual(manifest.peerDependencies, peers);
+    assert.deepEqual(manifest.peerDependencies, sdkPeers);
     assert.deepEqual(
       manifest.peerDependenciesMeta,
-      Object.fromEntries(Object.keys(peers).map((name) => [name, { optional: true }])),
+      Object.fromEntries(Object.keys(sdkPeers).map((name) => [name, { optional: true }])),
     );
     assert.deepEqual(
       ["preinstall", "install", "postinstall"].filter((key) => key in (manifest.scripts ?? {})),
