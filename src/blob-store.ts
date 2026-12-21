@@ -54,7 +54,7 @@ export interface OperationReport {
   /** Only on `share`: the longest link, in seconds, the store can sign. */
   maxExpiresInS?: number;
 }
-export type CredentialKind = "bearer" | "basic" | "key";
+export type CredentialKind = "bearer" | "basic" | "key" | "keys" | "sas";
 export type AuthKind = "none" | "local" | CredentialKind;
 
 export type Versioning = "on" | "off" | "unknown";
@@ -64,6 +64,7 @@ export interface StoreDescription {
   scheme: string;
   identity: string;
   auth: AuthKind;
+  expiresAt?: Date;
   operations: Record<StoreOperation, OperationReport>;
   versioning?: Versioning;
 }
@@ -175,6 +176,7 @@ export interface StoreBackend {
   describe(): Promise<{
     identity: string;
     auth: AuthKind;
+    expiresAt?: Date;
     operations?: Partial<Record<StoreOperation, OperationReport>>;
     versioning?: Versioning;
   }>;
@@ -222,6 +224,28 @@ export type CredentialAnswer =
       id: string;
       secret: string;
       sessionToken?: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "keys";
+      accountKey: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "keys";
+      clientEmail: string;
+      privateKey: string;
+      expiresAt?: Date;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "sas";
+      token: string;
       expiresAt?: Date;
       identity?: string;
       operations?: StoreOperation[];
@@ -444,6 +468,7 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         scheme,
         identity: reported.identity,
         auth: reported.auth,
+        ...(reported.expiresAt === undefined ? {} : { expiresAt: reported.expiresAt }),
         operations,
         ...(reported.versioning === undefined ? {} : { versioning: reported.versioning }),
       };
