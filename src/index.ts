@@ -20,16 +20,20 @@ export type {
   OperationReport,
   OperationState,
   PutStreamOptions,
+  RemoveCondition,
+  RemoveResult,
   SharedLink,
   ShareOptions,
   StoreAdapter,
   StoreBackend,
   StoreDescription,
+  StoreEntry,
   StoreErrorKind,
   StoreOperation,
   StoreRegistryOptions,
   StreamSource,
   Versioning,
+  WriteIdentity,
 } from "./blob-store.ts";
 export { fileAdapter } from "./blob-store-file.ts";
 export { httpsAdapter } from "./blob-store-https.ts";

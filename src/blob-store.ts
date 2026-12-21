@@ -91,6 +91,59 @@ export interface PutStreamOptions {
 /** Opens the body from its start; an adapter calls it again to restart a write. */
 export type StreamSource = () => ReadableStream<Uint8Array>;
 
+export interface WriteIdentity {
+  /** Unix milliseconds at the precision the store reports. */
+  modifiedAt: number;
+  etag?: string;
+  generation?: string;
+}
+
+export interface StoreEntry {
+  hash: string;
+  identity: WriteIdentity;
+}
+
+export type RemoveCondition = { notWrittenAfter: number } | { unchangedSince: WriteIdentity };
+export type RemoveResult =
+  | { status: "removed" }
+  | { status: "kept"; reason: "missing" | "newer" | "changed" };
+
+function checkedCondition(condition: RemoveCondition): RemoveCondition {
+  if (condition && typeof condition === "object") {
+    if ("notWrittenAfter" in condition) {
+      const { notWrittenAfter } = condition;
+      if (!("unchangedSince" in condition) && Number.isFinite(notWrittenAfter))
+        return { notWrittenAfter };
+    } else if ("unchangedSince" in condition && condition.unchangedSince) {
+      const { modifiedAt, etag, generation } = condition.unchangedSince;
+      if (
+        Number.isFinite(modifiedAt) &&
+        (etag === undefined || (typeof etag === "string" && etag.length > 0)) &&
+        (generation === undefined || (typeof generation === "string" && generation.length > 0))
+      )
+        return { unchangedSince: { modifiedAt, etag, generation } };
+    }
+  }
+  throw new StoreError("invalid_input", "removeIf takes one cutoff or write identity", {
+    details: { operation: "remove" },
+  });
+}
+
+export function checkRemoveCondition(
+  current: WriteIdentity,
+  condition: RemoveCondition,
+): "newer" | "changed" | undefined {
+  if ("notWrittenAfter" in condition)
+    return current.modifiedAt > condition.notWrittenAfter ? "newer" : undefined;
+  const previous = condition.unchangedSince;
+  if (
+    current.modifiedAt !== previous.modifiedAt ||
+    current.etag !== previous.etag ||
+    current.generation !== previous.generation
+  )
+    return "changed";
+}
+
 /** What callers use. */
 export interface BlobStore {
   readonly uri: string;
@@ -111,6 +164,8 @@ export interface BlobStore {
   /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
   getFile(hash: string, path: string): Promise<void>;
   list?(): AsyncIterable<string>;
+  listEntries?(): AsyncIterable<StoreEntry>;
+  removeIf?(hash: string, condition: RemoveCondition): Promise<RemoveResult>;
   remove?(hash: string): Promise<boolean>;
   share?(hash: string, options: ShareOptions): Promise<SharedLink>;
 }
@@ -133,6 +188,8 @@ export interface StoreBackend {
   /** The registry verifies the hash at the end of the stream. */
   getStream?(hash: string): Promise<ReadableStream<Uint8Array>>;
   list?(): AsyncIterable<string>;
+  listEntries?(): AsyncIterable<StoreEntry>;
+  removeIf?(hash: string, condition: RemoveCondition): Promise<RemoveResult>;
   remove?(hash: string): Promise<boolean>;
   share?(hash: string, options: ShareOptions): Promise<SharedLink>;
   /** The longest link, in seconds, the backend can sign. */
@@ -505,15 +562,15 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
     },
   };
 
-  const { list, remove, share } = backend;
-  if (list) {
-    store.list = async function* () {
+  const { list, listEntries, remove, removeIf, share } = backend;
+  function wrapList<T>(iterate: () => AsyncIterable<T>) {
+    return async function* () {
       let first = true;
       try {
-        for await (const hash of list.call(backend)) {
+        for await (const entry of iterate.call(backend)) {
           if (first) learned.list = { state: "allowed", learnedBy: "probe" };
           first = false;
-          yield hash;
+          yield entry;
         }
         learned.list = { state: "allowed", learnedBy: "probe" };
       } catch (error) {
@@ -523,6 +580,18 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         }
         throw wrapped;
       }
+    };
+  }
+  if (list) store.list = wrapList(list);
+  if (listEntries) store.listEntries = wrapList(listEntries);
+  if (removeIf) {
+    store.removeIf = async (hash, condition) => {
+      checkHash(hash);
+      const guard = checkedCondition(condition);
+      const result = await guarded(() => removeIf.call(backend, hash, guard));
+      // A kept result may have required only read access.
+      if (result.status === "removed") learned.remove = { state: "allowed", learnedBy: "probe" };
+      return result;
     };
   }
   if (remove) {
