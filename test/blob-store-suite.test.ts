@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import {
   type StoreAdapter,
   type StoreBackend,
+  type StoreEntry,
   StoreError,
   StoreRegistry,
   STORE_ERROR_KINDS,
@@ -191,6 +192,35 @@ test("a store that returns other bytes on get fails the round trip", async () =>
   const report = await suiteOn(broken((b) => ({ ...b, get: async () => new Uint8Array([1]) })));
   assert.equal(report.passed, false);
   assert.equal(statusOf(report, "round trip"), "failed");
+});
+
+test("withStoreFaults forwards write identities and dispatches list and remove faults", async () => {
+  const dir = await tempDir("suite-guard");
+  try {
+    let fault: "list" | "remove" | undefined;
+    const adapter = withStoreFaults(fileAdapter, (call) =>
+      call.operation === fault ? "forbidden" : undefined,
+    );
+    const store = await new StoreRegistry({ builtIns: false })
+      .registerAdapter(adapter)
+      .open(pathToFileURL(dir).href);
+    assert.ok(store.listEntries && store.removeIf);
+    const hash = await store.put(new Uint8Array([1]));
+    const firstEntry = async (entries: AsyncIterable<StoreEntry>) => {
+      for await (const entry of entries) return entry;
+    };
+    const entry = await firstEntry(store.listEntries());
+    assert.equal(entry?.hash, hash);
+    fault = "list";
+    await assert.rejects(firstEntry(store.listEntries()), { kind: "forbidden" });
+    fault = "remove";
+    const guard = { unchangedSince: entry.identity };
+    await assert.rejects(store.removeIf(hash, guard), { kind: "forbidden" });
+    fault = undefined;
+    assert.deepEqual(await store.removeIf(hash, guard), { status: "removed" });
+  } finally {
+    await cleanup(dir);
+  }
 });
 
 test("withStoreFaults surfaces every kind as that StoreError through the registry", async () => {

@@ -70,12 +70,31 @@ What `openBlobStore` and `StoreRegistry.open` return. Every hash is 64 lowercase
 | `putFile(path)`                     | the hash of the file, which is stored                                                                                               | `invalid_input` when the file cannot be read, `unsupported`, `hash_mismatch` when the file changes while it is sent, `forbidden`, `unavailable`                                                                                     |
 | `getFile(hash, path)`               | nothing; the verified blob is at `path`, which is replaced if it exists. On failure `path` is untouched and no temporary file stays | `invalid_input`, `not_found`, `hash_mismatch`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                        |
 | `list?()`                           | an async iterable of hashes                                                                                                         | `forbidden`, `unavailable`                                                                                                                                                                                                          |
+| `listEntries?()`                    | an async iterable of [`StoreEntry`](#guarded-removal) values                                                                        | `forbidden`, `unavailable`                                                                                                                                                                                                          |
+| `removeIf?(hash, condition)`        | a [`RemoveResult`](#guarded-removal)                                                                                                | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
 | `remove?(hash)`                     | `true` when a blob was removed, `false` when there was none                                                                         | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
 | `share?(hash, { expiresInS })`      | a `SharedLink`: a URL another party can read the blob from until it expires                                                         | `invalid_input` for a bad hash or an `expiresInS` that is not a positive integer or exceeds the store's `maxExpiresInS`; `not_found`, `unauthenticated`, `expired`, `forbidden`, `unavailable`                                      |
 
 A store that uses credentials (`s3`) can also fail any call with `unauthenticated`, `expired` or `credential_failed` when its key is rejected, lapses or cannot be renewed, and with any `StoreError` a credential source raises.
 
 `list`, `remove` and `share` exist only when the adapter offers them. Check for the method, or read `describe()`, before calling.
+
+### Guarded removal
+
+Check for both `store.listEntries` and `store.removeIf` before use. They share the `list` and `remove` operations in `describe()` and `withStoreFaults`. The file and S3 adapters offer both. HTTPS offers neither.
+
+Each `StoreEntry` is `{ hash, identity }`. Its `WriteIdentity` has a finite `modifiedAt` number in Unix milliseconds and may include opaque `etag` and `generation` strings. Keep the complete identity with its hash. Listing observes individual writes and does not take a snapshot of the store.
+
+Pass exactly one `RemoveCondition` to `await store.removeIf(hash, condition)`:
+
+- `{ notWrittenAfter: cutoff }` accepts a reported modification time at or before the finite Unix millisecond cutoff. A later time returns `{ status: "kept", reason: "newer" }`.
+- `{ unchangedSince: entry.identity }` compares the time and all identity fields. A mismatch returns `{ status: "kept", reason: "changed" }`.
+
+The other `RemoveResult` values are `{ status: "removed" }` for success and `{ status: "kept", reason: "missing" }` when the adapter finds no blob. Invalid hashes or malformed conditions raise `invalid_input`.
+
+**File** checks the modification time and, for identity comparisons, a generation derived from device, inode and nanosecond modification and change times. Checking and unlinking are separate. A concurrent write in that gap can be deleted.
+
+**S3** lists the last modification time and ETag. For either condition the adapter checks current metadata with `HeadObject`, then sends `DeleteObject` with `If-Match` on the observed ETag. AWS S3 atomically rejects a different ETag at deletion, returning a kept result with reason `changed`. General-purpose buckets cannot atomically compare modification times. A rewrite with the same ETag can escape detection within one timestamp tick (typically one second) or between the check and deletion. On R2 and other compatible endpoints the atomic guarantee depends on support for conditional deletion. The adapter never retries unconditionally. On a versioned bucket deletion adds a delete marker and leaves the earlier version restorable.
 
 ## StoreDescription
 

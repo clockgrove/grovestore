@@ -62,7 +62,7 @@ export function withStoreFaults(
           return backend.has(hash);
         },
       };
-      const { put, putStream, getStream, list, remove, share } = backend;
+      const { put, putStream, getStream, list, listEntries, remove, removeIf, share } = backend;
       if (putStream) {
         wrapped.putStream = async (hash, source, options) => {
           check({ operation: "put", hash });
@@ -95,6 +95,18 @@ export function withStoreFaults(
         wrapped.list = async function* () {
           check({ operation: "list" });
           yield* list.call(backend);
+        };
+      }
+      if (listEntries) {
+        wrapped.listEntries = async function* () {
+          check({ operation: "list" });
+          yield* listEntries.call(backend);
+        };
+      }
+      if (removeIf) {
+        wrapped.removeIf = async (hash, condition) => {
+          check({ operation: "remove", hash });
+          return removeIf.call(backend, hash, condition);
         };
       }
       if (remove) {
@@ -130,7 +142,7 @@ async function corrupted(backend: StoreBackend, hash: string): Promise<Uint8Arra
 export interface StoreSuiteOptions {
   adapter: StoreAdapter;
   uri: string;
-  /** Writes raw bytes under a hash, bypassing the store: needed for read-only stores and to plant wrong bytes. */
+  /** Writes raw bytes under a hash, bypassing the store: needed for read-only stores and to plant wrong bytes or rewrite a blob. */
   place?: (hash: string, bytes: Uint8Array) => Promise<void>;
   credentialSources?: CredentialSource[];
   /** Reads the https adapter's requests and any shared link the suite follows. */
@@ -235,6 +247,16 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
     return hash;
   }
 
+  async function observe(store: BlobStore, hash: string) {
+    assert(store.listEntries, "removeIf needs listEntries to observe the write");
+    for await (const entry of store.listEntries()) {
+      if (entry.hash !== hash) continue;
+      assert(Number.isFinite(entry.identity.modifiedAt), "missing or invalid modification time");
+      return entry.identity;
+    }
+    throw new Error(`listEntries misses ${hash}`);
+  }
+
   const checks: [string, () => Promise<void>][] = [
     [
       "describe",
@@ -333,6 +355,9 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         const listed: string[] = [];
         for await (const hash of store.list()) listed.push(hash);
         for (const hash of hashes) assert(listed.includes(hash), `list misses ${hash}`);
+        if (store.listEntries) {
+          for (const hash of hashes) await observe(store, hash);
+        }
         for (const hash of listed) {
           assert(/^[0-9a-f]{64}$/.test(hash), `list yielded ${hash}, not 64 lowercase hex`);
         }
@@ -347,6 +372,27 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         assert((await store.remove(hash)) === true, "remove of a present blob was not true");
         assert((await store.has(hash)) === false, "has is true after remove");
         assert((await store.remove(hash)) === false, "second remove was not false");
+        if (!store.removeIf) return;
+        const bytes = dataFor("guarded remove", 24);
+        const target = await seed(store, bytes);
+        let identity = await observe(store, target);
+        const early = await store.removeIf(target, { notWrittenAfter: identity.modifiedAt - 1 });
+        assert(early.status === "kept" && early.reason === "newer", "removeIf ignored the cutoff");
+        if (place) {
+          // S3 reports whole seconds and a duplicate put can leave the object untouched.
+          await new Promise((resolve) => setTimeout(resolve, 1100));
+          await place(target, bytes);
+          const stale = await store.removeIf(target, { unchangedSince: identity });
+          assert(
+            stale.status === "kept" && stale.reason === "changed",
+            "removeIf missed a rewrite",
+          );
+          assert(same(await store.get(target), bytes), "rewritten bytes did not survive removeIf");
+          identity = await observe(store, target);
+        }
+        const result = await store.removeIf(target, { unchangedSince: identity });
+        assert(result.status === "removed", "removeIf kept the unchanged blob");
+        assert(!(await store.has(target)), "has is true after removeIf");
       },
     ],
     [
