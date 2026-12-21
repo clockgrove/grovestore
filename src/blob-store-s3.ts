@@ -10,7 +10,7 @@ import type {
   StreamSource,
   Versioning,
 } from "./blob-store.ts";
-import { StoreError } from "./blob-store.ts";
+import { checkRemoveCondition, StoreError } from "./blob-store.ts";
 
 export const S3_SDK_VERSION = "3.1194.0";
 export const S3_SDK_PACKAGES = [
@@ -382,13 +382,12 @@ async function openBackend(
     return out.Body.transformToWebStream() as unknown as ReadableStream<Uint8Array>;
   }
 
-  async function exists(hash: string, operation: string): Promise<boolean> {
+  async function inspect(hash: string, operation: string) {
     try {
-      await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
-      return true;
+      return await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
     } catch (error) {
       const status = statusOf(error);
-      if (status === 404) return false;
+      if (status === 404) return undefined;
       if (status !== 400 && status !== 403) throw fail(error, operation, true);
     }
     // A HEAD reply has no body, so the SDK cannot name the error; a ranged GET gets one.
@@ -397,13 +396,53 @@ async function openBackend(
         new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: keyOf(hash), Range: "bytes=0-0" }),
       );
       (out.Body as { destroy?: () => void } | undefined)?.destroy?.();
-      return true;
+      return out;
     } catch (error) {
       const status = statusOf(error);
-      if (status === 416) return true;
-      if (status === 404) return false;
+      if (status === 416) return {};
+      if (status === 404) return undefined;
       throw fail(error, operation, true);
     }
+  }
+
+  async function exists(hash: string, operation: string) {
+    return (await inspect(hash, operation)) !== undefined;
+  }
+
+  function writeIdentity(item: { LastModified?: Date; ETag?: string }, operation: string) {
+    const modifiedAt = item.LastModified?.getTime();
+    if (
+      modifiedAt === undefined ||
+      !Number.isFinite(modifiedAt) ||
+      !item.ETag ||
+      item.ETag === "*"
+    ) {
+      throw fail(new Error("The store returned no usable write identity"), operation);
+    }
+    return { modifiedAt, etag: item.ETag };
+  }
+
+  async function* objects() {
+    let token: string | undefined;
+    do {
+      let page: import("@aws-sdk/client-s3").ListObjectsV2CommandOutput;
+      try {
+        page = await client.send(
+          new sdk.s3.ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: listPrefix,
+            ContinuationToken: token,
+          }),
+        );
+      } catch (error) {
+        throw fail(error, "list");
+      }
+      for (const item of page.Contents ?? []) {
+        const name = item.Key?.slice(listPrefix.length);
+        if (name !== undefined && HASH.test(name)) yield { hash: name, item };
+      }
+      token = page.NextContinuationToken;
+    } while (token !== undefined);
   }
 
   async function callerArn(): Promise<string | undefined> {
@@ -482,26 +521,33 @@ async function openBackend(
     },
     putStream: (hash, source, { size }) => upload(hash, source, size),
     async *list() {
-      let token: string | undefined;
-      do {
-        let page: { Contents?: { Key?: string }[]; NextContinuationToken?: string };
-        try {
-          page = await client.send(
-            new sdk.s3.ListObjectsV2Command({
-              Bucket: bucket,
-              Prefix: listPrefix,
-              ContinuationToken: token,
-            }),
-          );
-        } catch (error) {
-          throw fail(error, "list");
-        }
-        for (const item of page.Contents ?? []) {
-          const name = item.Key?.slice(listPrefix.length);
-          if (name !== undefined && HASH.test(name)) yield name;
-        }
-        token = page.NextContinuationToken;
-      } while (token !== undefined);
+      for await (const { hash } of objects()) yield hash;
+    },
+    async *listEntries() {
+      for await (const { hash, item } of objects())
+        yield { hash, identity: writeIdentity(item, "list") };
+    },
+    async removeIf(hash, condition) {
+      const head = await inspect(hash, "remove");
+      if (!head) return { status: "kept", reason: "missing" };
+      const identity = writeIdentity(head, "remove");
+      const reason = checkRemoveCondition(identity, condition);
+      if (reason) return { status: "kept", reason };
+      try {
+        await client.send(
+          new sdk.s3.DeleteObjectCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            IfMatch: identity.etag,
+          }),
+        );
+      } catch (error) {
+        const status = statusOf(error);
+        if (status === 404) return { status: "kept", reason: "missing" };
+        if (status === 412 || status === 409) return { status: "kept", reason: "changed" };
+        throw fail(error, "remove");
+      }
+      return { status: "removed" };
     },
     async share(hash, { expiresInS }) {
       if (!(await exists(hash, "share"))) {

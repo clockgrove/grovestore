@@ -47,6 +47,7 @@ interface Upload {
 interface StoredObject {
   bytes: Buffer;
   etag: string;
+  modified: Date;
 }
 
 interface Reply {
@@ -159,7 +160,11 @@ export class S3Stub {
   /** Puts raw bytes under a key, bypassing every check. */
   plant(key: string, bytes: Uint8Array): void {
     const buffer = Buffer.from(bytes);
-    this.objects.set(key, { bytes: buffer, etag: `"${md5(buffer)}"` });
+    this.objects.set(key, {
+      bytes: buffer,
+      modified: new Date(Math.floor(Date.now() / 1000) * 1000),
+      etag: `"${md5(buffer)}"`,
+    });
   }
 
   calls(operation: string): RecordedRequest[] {
@@ -398,7 +403,7 @@ export class S3Stub {
           `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${BUCKET}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${page.length}</KeyCount><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${start + this.pageSize}</NextContinuationToken>` : ""}${page
             .map(
               (k) =>
-                `<Contents><Key>${escapeXml(k)}</Key><Size>${this.objects.get(k)?.bytes.length}</Size></Contents>`,
+                `<Contents><Key>${escapeXml(k)}</Key><LastModified>${this.objects.get(k)?.modified.toISOString()}</LastModified><ETag>${escapeXml(this.objects.get(k)?.etag ?? "")}</ETag><Size>${this.objects.get(k)?.bytes.length}</Size></Contents>`,
             )
             .join("")}</ListBucketResult>`,
         );
@@ -437,7 +442,7 @@ export class S3Stub {
               etag: object.etag,
               "content-range": `bytes ${first}-${last}/${total}`,
               "content-type": "application/octet-stream",
-              "last-modified": new Date(0).toUTCString(),
+              "last-modified": object.modified.toUTCString(),
             },
             body: slice,
           };
@@ -448,12 +453,15 @@ export class S3Stub {
             etag: object.etag,
             "content-length": String(object.bytes.length),
             "content-type": "application/octet-stream",
-            "last-modified": new Date(0).toUTCString(),
+            "last-modified": object.modified.toUTCString(),
           },
           body: operation === "GetObject" ? object.bytes : undefined,
         };
       }
       case "DeleteObject":
+        if (headers["if-match"] && this.objects.get(key)?.etag !== headers["if-match"]) {
+          return this.#error(412, "PreconditionFailed", "ETag changed");
+        }
         this.objects.delete(key);
         return { status: 204 };
       case "CreateMultipartUpload": {
@@ -505,7 +513,11 @@ export class S3Stub {
           chunks.push(stored);
         }
         const bytes = Buffer.concat(chunks);
-        this.objects.set(upload.key, { bytes, etag: `"${md5(bytes)}-${listed.length}"` });
+        this.objects.set(upload.key, {
+          bytes,
+          modified: new Date(Math.floor(Date.now() / 1000) * 1000),
+          etag: `"${md5(bytes)}-${listed.length}"`,
+        });
         this.uploads.delete(query.uploadId ?? "");
         return xml(
           `<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${BUCKET}</Bucket><Key>${escapeXml(upload.key)}</Key><ETag>${escapeXml(this.objects.get(upload.key)?.etag ?? "")}</ETag></CompleteMultipartUploadResult>`,

@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  ListObjectVersionsCommand,
+  PutBucketVersioningCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { type CredentialSource, StoreRegistry } from "../src/blob-store.ts";
-import { s3Adapter } from "../src/blob-store-s3.ts";
+import { createS3Adapter, s3Adapter } from "../src/blob-store-s3.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { assertFlatMemory, measureRoundTrip, SIZES } from "./helpers/memory.ts";
@@ -105,4 +112,66 @@ test("memory stays flat as the object doubles, multipart through s3", async () =
   } finally {
     await cleanup(dir);
   }
+});
+
+test("guarded removal creates a delete marker and the earlier version can be restored", async () => {
+  const Bucket = "versioned";
+  await gateway.bucket(Bucket);
+  await client.send(
+    new PutBucketVersioningCommand({ Bucket, VersioningConfiguration: { Status: "Enabled" } }),
+  );
+  const store = await openStore(uriFor(Bucket, "p"));
+  assert.ok(store.listEntries && store.removeIf);
+  const bytes = new TextEncoder().encode("restore me");
+  const hash = await store.put(bytes);
+  const Key = `p/sha256/${hash}`;
+  const head = await client.send(new HeadObjectCommand({ Bucket, Key }));
+  assert.ok(head.VersionId && head.ETag && head.LastModified);
+  const identity = { modifiedAt: head.LastModified.getTime(), etag: head.ETag };
+  const entries = [];
+  for await (const entry of store.listEntries()) entries.push(entry);
+  assert.deepEqual(entries, [{ hash, identity }]);
+  assert.deepEqual(await store.removeIf(hash, { unchangedSince: identity }), { status: "removed" });
+  assert.equal(await store.has(hash), false);
+  const history = await client.send(new ListObjectVersionsCommand({ Bucket, Prefix: Key }));
+  assert.equal(history.Versions?.[0]?.VersionId, head.VersionId);
+  const marker = history.DeleteMarkers?.[0];
+  assert.ok(marker?.IsLatest && marker.VersionId);
+  await client.send(new DeleteObjectCommand({ Bucket, Key, VersionId: marker.VersionId }));
+  assert.deepEqual(await store.get(hash), bytes);
+});
+
+test("versitygw enforces the ETag when a write lands between HEAD and DELETE", async () => {
+  const Bucket = "concurrent";
+  await gateway.bucket(Bucket);
+  const bytes = new TextEncoder().encode("new bytes");
+  const uri = uriFor(Bucket, "p");
+  const hash = await (await openStore(uri)).put(bytes);
+  const Key = `p/sha256/${hash}`;
+  const replace = (Body: Uint8Array) => client.send(new PutObjectCommand({ Bucket, Key, Body }));
+  await replace(new TextEncoder().encode("old bytes"));
+  const transport = client.config.requestHandler;
+  const store = await new StoreRegistry({ builtIns: false })
+    .registerAdapter(
+      createS3Adapter({
+        requestHandler: {
+          async handle(...args: Parameters<typeof transport.handle>) {
+            if (args[0].method === "DELETE") await replace(bytes);
+            return transport.handle(...args);
+          },
+        },
+      }),
+    )
+    .registerCredentialSource(keySource())
+    .open(uri);
+  assert.ok(store.listEntries && store.removeIf);
+  const entries = [];
+  for await (const entry of store.listEntries()) entries.push(entry);
+  const [entry] = entries;
+  assert.ok(entry);
+  assert.deepEqual(await store.removeIf(hash, { unchangedSince: entry.identity }), {
+    status: "kept",
+    reason: "changed",
+  });
+  assert.deepEqual(await store.get(hash), bytes);
 });

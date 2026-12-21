@@ -71,6 +71,44 @@ const headerOf = (request: { headers: Record<string, string> }, name: string) =>
   request.headers[name];
 
 for (const profile of PROFILES) {
+  test(`${profile}: a changed ETag between HEAD and DELETE keeps the concurrent write`, async () => {
+    for (const useCutoff of [true, false]) {
+      const { store, stub } = await open(profile);
+      assert.ok(store.listEntries && store.removeIf);
+      const bytes = data(56, 7);
+      const hash = sha(bytes);
+      const key = objectKey(hash);
+      stub.plant(key, data(56, 8));
+      const entries = [];
+      for await (const entry of store.listEntries()) entries.push(entry);
+      const identity = entries[0]?.identity;
+      assert.ok(identity);
+      assert.equal(identity.etag, stub.objects.get(key)?.etag);
+      assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: identity.modifiedAt - 1 }), {
+        status: "kept",
+        reason: "newer",
+      });
+      assert.equal(stub.calls("DeleteObject").length, 0);
+      const handle = stub.handle.bind(stub);
+      stub.handle = (request, options) => {
+        if (request.method === "DELETE") stub.plant(key, bytes);
+        return handle(request, options);
+      };
+      const condition = useCutoff
+        ? { notWrittenAfter: identity.modifiedAt }
+        : { unchangedSince: identity };
+      assert.deepEqual(await store.removeIf(hash, condition), {
+        status: "kept",
+        reason: "changed",
+      });
+      assert.deepEqual(
+        stub.calls("DeleteObject").map((r) => r.headers["if-match"]),
+        [identity.etag],
+      );
+      assert.deepEqual(await store.get(hash), bytes);
+    }
+  });
+
   test(`${profile}: the s3 adapter passes the store suite through the stubbed transport`, async (t) => {
     const stub = createS3Stub(profile);
     const report = await runStoreSuite({
