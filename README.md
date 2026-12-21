@@ -5,50 +5,17 @@
 [![Node](https://img.shields.io/node/v/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Content-addressed file storage for Node.js. GroveStore keeps bytes under their SHA-256 hash in a local folder or an S3 or Cloudflare R2 bucket, reads them from any HTTPS host, and checks every read against its hash.
+**Store files once and get back exactly the bytes you stored, from a local folder, an AWS S3 or Cloudflare R2 bucket, or any HTTPS host, through one API.**
 
-It is for Node apps and tools that store media, uploads or other large files and want the same code against a folder in development and a bucket in production.
+GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, bucket stores hand out time-limited share links, and every failure is a typed error you can branch on.
 
-```ts
-import { openBlobStore } from "@clockgrove/grovestore";
-
-const store = await openBlobStore(new URL("media/", import.meta.url).href);
-const hash = await store.put(new TextEncoder().encode("hello"));
-console.log(hash); // 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
-console.log(new TextDecoder().decode(await store.get(hash))); // hello
-```
-
-Open `s3://my-bucket/media` instead and the same calls go to a bucket.
-
-## Why GroveStore
-
-- **One API, three backends.** `file://` (a folder), `https://` (read only) and `s3://` (AWS S3 or Cloudflare R2). Add your own scheme with an adapter.
-- **Every read is verified.** `get` and `getFile` never return bytes that differ from the hash. A stream errors `hash_mismatch` at its end instead of ending cleanly.
-- **Large files stream.** `getFile` and `getStream` work on every store, and `putFile` and `putStream` on every store that takes writes. `file` and `s3` keep memory flat however large the blob, and so do `https` reads.
-- **Typed errors.** Every failure is a `StoreError` with one of ten `kind`s, so you branch on `not_found` or `forbidden`, not on message text.
-- **Secrets stay out of your code.** A credential source hands the store its key when it needs one, and is asked again when the key expires.
-- **No runtime dependencies.** The AWS SDK is an optional peer dependency, loaded only when an `s3` store opens.
-- **Adapters you can prove.** `runStoreSuite` runs the conformance checks against any adapter, and `withStoreFaults` makes chosen calls fail so you can test your error handling.
-
-## Install
-
-Node 26 or later.
+## Quick start
 
 ```sh
 npm install @clockgrove/grovestore
 ```
 
-For `s3://` stores, also install the AWS SDK at the exact version GroveStore is built against:
-
-```sh
-npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0 @aws-sdk/s3-request-presigner@3.1194.0
-```
-
-Without it, opening an `s3` store fails `unsupported`, and the error message names this command.
-
-## Quick start
-
-Save this as `quickstart.mjs` in your project and run `node quickstart.mjs`. It stores a file in `./media` and reads it back to a new path.
+Save this as `quickstart.mjs` and run `node quickstart.mjs`. It stores a file in `./media` and reads it back to a new path.
 
 ```ts
 import { readFile, writeFile } from "node:fs/promises";
@@ -66,11 +33,47 @@ await store.getFile(hash, "copy.txt");
 console.log(await readFile("copy.txt", "utf8")); // a stand-in for a large photo
 ```
 
-The blob now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes again returns the same hash and writes nothing.
+The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes again returns the same hash and writes nothing.
 
-## Use a bucket
+## Stores
 
-The same code against a Cloudflare R2 bucket. A credential source reads the key from the environment, so the key never appears in the URI or the code:
+| URI                               | Backend                  | Operations                                | Auth                      |
+| --------------------------------- | ------------------------ | ----------------------------------------- | ------------------------- |
+| `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)     |
+| `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one   |
+| `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key` (credential source) |
+| `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key` (credential source) |
+| your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks    |
+
+Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL reads back through `https://`. URI forms and each adapter's exact behavior: [docs/adapters.md](docs/adapters.md).
+
+## What you can do
+
+### Store and read files of any size
+
+Every store has the same methods. Reads work on every store; writes work on every store that takes them.
+
+| Method      | Takes or gives                              | Memory                           |
+| ----------- | ------------------------------------------- | -------------------------------- |
+| `put`       | a `Uint8Array`, returns its hash            | the whole blob                   |
+| `get`       | a hash, returns a `Uint8Array`              | the whole blob                   |
+| `putFile`   | a file path, returns its hash               | flat on `file` and `s3`          |
+| `getFile`   | a hash and a target path                    | flat on `file`, `https` and `s3` |
+| `putStream` | a hash, a web `ReadableStream` and its size | flat on `file` and `s3`          |
+| `getStream` | a hash, returns a web `ReadableStream`      | flat on `file`, `https` and `s3` |
+| `has`       | a hash, returns `true` or `false`           | none                             |
+
+`get` and `getFile` never return bytes that differ from the hash; they fail `hash_mismatch` instead. `getFile` moves the file into place only after the hash checks out, so the target path is untouched on failure. A stream from `getStream` errors `hash_mismatch` at its end instead of ending cleanly. `putStream` checks the bytes against the hash and size you give it and stores nothing when they differ.
+
+### Move from a folder to a bucket
+
+Install the AWS SDK at the exact version GroveStore is built against:
+
+```sh
+npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0 @aws-sdk/s3-request-presigner@3.1194.0
+```
+
+Then open an `s3://` URI. This program stores a recording in a Cloudflare R2 bucket and shares it for an hour. Save it as `bucket.mts` and run `node bucket.mts` with `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` set:
 
 ```ts
 import { openBlobStore } from "@clockgrove/grovestore";
@@ -92,33 +95,69 @@ const store = await openBlobStore(
   { credentialSources: [fromEnvironment] },
 );
 
-const hash = await store.put(new TextEncoder().encode("hello"));
-console.log(hash); // 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
-console.log(await store.has(hash)); // true
-console.log(new TextDecoder().decode(await store.get(hash))); // hello
+const hash = await store.put(new TextEncoder().encode("voice memo"));
+console.log(hash); // 200a56e016853d09bb96badb7debe15aba952be418774ff2d4520884876cf35e
+console.log(new TextDecoder().decode(await store.get(hash))); // voice memo
+
+if (store.share) {
+  const link = await store.share(hash, { expiresInS: 3600 });
+  console.log(link.expiresInS); // 3600
+  console.log(link.url); // https://<...>
+}
 ```
 
-For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us-east-1`.
+For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us-east-1`. Without the SDK installed, opening an `s3` store fails `unsupported`, and the error message names the install command.
 
-## Adapters
+### Share a file for a limited time
 
-| Scheme     | Backend                  | Operations                                | Auth                      | Extra install                                                                 |
-| ---------- | ------------------------ | ----------------------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
-| `file://`  | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)     | none                                                                          |
-| `https://` | any web host (read only) | `get` `has`                               | `none`, never sends one   | none                                                                          |
-| `s3://`    | AWS S3 or Cloudflare R2  | `put` `get` `has` `list` `remove` `share` | `key` (credential source) | `@aws-sdk/client-s3`, `@aws-sdk/lib-storage`, `@aws-sdk/s3-request-presigner` |
+`share(hash, { expiresInS })` on an `s3` store signs a link that anyone can open with a plain GET, from a browser or any HTTP client, until it expires. It needs no key on the reader's side. The longest link is 7 days (604800 s), and `describe()` reports it as `maxExpiresInS`. When the signing credential lapses sooner than you asked, the link is shortened to match and says so with `limitedBy: "credential"`. A hash the store does not hold fails `not_found`. Details: [Share a blob](docs/concepts.md#share-a-blob).
 
-All three use the same layout, `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL can be read through `https://`. URI forms and the exact behavior of each adapter: [docs/adapters.md](docs/adapters.md).
+### Keep secrets out of your code
 
-## Documentation
+The adapter never reads environment variables or files on its own. It asks your credential sources, in the order you list them, when it needs a key, and asks again when the key expires. So the secret can come from the environment, a secret manager or a token you mint per request. The bucket example above shows one source. See [Credential sources](docs/concepts.md#credential-sources).
 
-| Doc                                | What it covers                                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, `describe()`, errors and credential sources                     |
-| [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling |
-| [Adapters](docs/adapters.md)       | `file`, `https` and `s3` in detail; write your own adapter and prove it                                             |
-| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
-| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |
+### List and remove
+
+`list` and `remove` exist on stores that offer them (`file` and `s3`). Check for the method before you call it:
+
+```ts
+import { pathToFileURL } from "node:url";
+import { openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore(pathToFileURL("media").href);
+const hash = await store.put(new TextEncoder().encode("draft 1"));
+
+if (store.list && store.remove) {
+  for await (const listed of store.list()) console.log(listed === hash); // true
+  console.log(await store.remove(hash)); // true
+  console.log(await store.has(hash)); // false
+}
+```
+
+### Know what the caller may do
+
+`describe()` reports who the store acts as and whether each operation is `allowed`, `denied`, `unsupported` or `unknown`, so an app can hide an upload button the caller cannot use. The store updates the report from what each call shows. See [describe()](docs/concepts.md#describe-what-this-store-lets-you-do).
+
+### Handle failures by kind
+
+Every failure is a `StoreError` with one of ten `kind`s, such as `not_found`, `forbidden` or `hash_mismatch`. Branch on the kind, not on message text:
+
+```ts
+import { pathToFileURL } from "node:url";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore(pathToFileURL("media").href);
+try {
+  await store.get("0".repeat(64));
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+  console.log(error.kind); // not_found
+}
+```
+
+### Add your own backend and prove it
+
+An adapter is a scheme and an `open` function that returns a few methods. The store adds hash checks, streaming, typed errors and `describe()` around it, so every adapter behaves the same. `runStoreSuite` runs the conformance checks against any adapter without a test framework, and `withStoreFaults` makes chosen calls fail so you can test your error handling. See [Write your own adapter](docs/adapters.md#write-your-own-adapter), [Prove an adapter](docs/adapters.md#prove-an-adapter) and [Test your error handling](docs/recipes.md#test-your-error-handling).
 
 ## What runs where
 
@@ -126,11 +165,27 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 
 - A `file` store touches only its folder.
 - An `https` store sends requests to the URI's host and follows its redirects (to a CDN, say).
-- An `s3` store sends requests only to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller.
+- An `s3` store sends requests only to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller. A share link is signed locally.
+
+## Requirements
+
+- Node 26 or later, on Linux, macOS or Windows.
+- No runtime dependencies. The AWS SDK packages are optional peer dependencies, loaded only when an `s3` store opens.
+- ESM only, with its own type declarations.
+
+## Documentation
+
+| Doc                                | What it covers                                                                                                      |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, `describe()`, errors and credential sources            |
+| [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling |
+| [Adapters](docs/adapters.md)       | `file`, `https` and `s3` in detail; write your own adapter and prove it                                             |
+| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
+| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |
 
 ## Status
 
-GroveStore 0.2.0 is 0.x: a minor release may change the API, a patch release does not. It runs on Node 26 or later on Linux, macOS and Windows. The built-in adapters are `file`, `https` (read only) and `s3`.
+GroveStore 0.2.0 is 0.x: a minor release may change the API, a patch release does not.
 
 ## License
 
