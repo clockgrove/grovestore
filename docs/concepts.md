@@ -114,7 +114,9 @@ and a `learnedBy` that says how the state is known:
 
 The store keeps what it learns. A call that succeeds marks its operation `allowed`; one that fails `forbidden` marks it `denied`. The latest thing learned wins over the adapter's own report. `put`, `putStream` and `putFile` count as `put`; `get`, `getStream` and `getFile` count as `get`.
 
-The description also carries `uri` and `scheme`, `identity` (the OS user, an access key id or caller ARN, or `anonymous`), `auth` (`none`, `local`, `bearer`, `basic`, `key`, `keys` or `sas`) and, when the adapter knows, `versioning` (`on`, `off` or `unknown`: whether the store keeps old versions of an object).
+The description also carries `uri`, `scheme`, `identity`, `auth` (`none`, `local`, `bearer`, `basic`, `key`, `keys` or `sas`) and, when the adapter knows, `versioning` (`on`, `off` or `unknown`: whether the store keeps old versions of an object).
+
+Azure and GCS report the `identity` supplied by the credential source. If omitted, Azure reports the account name for `keys` or the string `sas` for a SAS token. GCS defaults to the service account email. Other adapters can report the OS user, an access key id, a caller ARN or `anonymous`.
 
 ## Errors
 
