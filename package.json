@@ -1,6 +1,6 @@
 {
   "name": "@clockgrove/grovestore",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Content-addressed file storage for Node.js: store once, read back verified bytes from local folders, HTTPS hosts, and AWS S3 or Cloudflare R2 buckets, with time-limited share links, typed errors and a conformance suite for your own adapters.",
   "license": "MIT",
   "repository": {

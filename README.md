@@ -185,7 +185,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 
 ## Status
 
-GroveStore 0.2.0 is 0.x: a minor release may change the API, a patch release does not.
+GroveStore 0.3.0 is 0.x: a minor release may change the API, a patch release does not.
 
 ## License
 
