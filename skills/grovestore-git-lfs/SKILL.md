@@ -16,7 +16,7 @@ Tell the user what the move costs, because it affects everyone on the repository
 - The host's web pages show pointer text instead of images.
 - Each person, fork and CI job needs credentials for the store. A public `https` address for the same objects gives anyone read access.
 - A clone without setup asks the host for media the host does not have.
-- Some hosts refuse a push whose pointers name LFS objects they do not hold. GitHub reports this as `GH008`. Try it on a scratch repository first.
+- Some hosts refuse a push whose pointers name LFS objects they do not hold. GitHub reports this as `GH008`. Push one new LFS file from a scratch repository on the same host first, and stop if it is refused: every later push of new media would be too.
 
 ## Set up
 
@@ -25,11 +25,16 @@ Tell the user what the move costs, because it affects everyone on the repository
 3. Provide credentials in the environment, as [below](#credentials).
 4. Take the case that fits:
 
-**A repository that already has media on the host.** Order matters: once setup is done, Git LFS no longer reads from the host.
+**A repository that already has media on the host.** One person copies it once, from a mirror clone. `git lfs push --all` sends the media of local branches and tags only, so an ordinary clone silently leaves out branches nobody checked out there. Order matters too: once setup is done, Git LFS no longer reads from the host.
 
-1. `git lfs fetch --all`
-2. `grovestore lfs setup '<store-uri>'`
-3. `git lfs push --all origin`
+1. Ask the team to push their work and pause. Media pushed to the host during the copy would be missed.
+2. `git clone --mirror <repository-url>` and `cd` into it
+3. `git lfs fetch --all`
+4. `grovestore lfs setup '<store-uri>'`
+5. `git lfs push --all origin`
+6. Verify from a second clone, switch CI, then have everyone run setup in their clones.
+
+Leave the host's copy in place until everyone has switched. It is the way back.
 
 **A new clone.** Skip the first checkout so that nothing is requested from the host.
 
@@ -53,7 +58,7 @@ Never put a key or token in the URI. It is saved in Git config, so setup refuses
 
 A successful push is not proof. Make a second clone with the steps above, then run `git lfs fsck` and open a media file. To confirm which store a clone uses, run `git config --local --get-regexp '^lfs\.'`.
 
-Undo with `grovestore lfs remove`, which deletes only the three settings that setup printed. Fetch the media with `git lfs fetch --all` first if it has to go back to the host.
+Undo with `grovestore lfs remove`, which deletes only the three settings that setup printed. If the media has to go back to the host, do it in a mirror clone: setup, `git lfs fetch --all`, `grovestore lfs remove`, then `git lfs push --all origin`.
 
 ## Credentials
 

@@ -8,7 +8,7 @@ license: MIT
 
 An adapter is a `scheme` and an `open(uri, context)` that returns a backend: a few methods that move bytes. The store wraps the backend with hash checks, typed errors, streaming and `describe()`. So keep the backend thin and let `runStoreSuite` prove it.
 
-First check that a built-in does not already do the job. `s3` takes an `endpoint` for R2, and `https` reads any host with the `<base>/sha256/<hash>` layout.
+GroveStore needs Node 26 or later and ESM. First check that a built-in does not already do the job. `s3` takes an `endpoint` for R2, and `https` reads any host with the `<base>/sha256/<hash>` layout.
 
 ## 1. Write the backend
 
@@ -71,6 +71,8 @@ console.log(failed.length, report.passed); // 0 true
 | `listEntries()`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither.                             |
 | `remove(hash)`                               | `true` when removed, `false` when there was none.                                                      |
 | `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.            |
+
+`removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp.
 
 The store validates hashes, computes them on `put`, verifies every read and strips credentials from URIs. Do not repeat that work.
 

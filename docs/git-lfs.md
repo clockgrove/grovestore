@@ -15,7 +15,14 @@ You need Git, Git LFS (run `git lfs install` once per machine) and Node 26 or la
 
 A cloud store also needs its SDK packages, installed the same way. The [adapters page](adapters.md) lists them, and `setup` names the missing ones.
 
-In a repository you already have, run `grovestore lfs setup <store-uri>`. Then `git push` sends each new LFS object to the store. To move media that is already on the host, first run `git lfs fetch --all`, then set up, then run `git lfs push --all origin`.
+In a repository you already have, run `grovestore lfs setup <store-uri>`. Then `git push` sends each new LFS object to the store.
+
+To move media that is already on the host, use a mirror clone. `git lfs push --all` sends the media of local branches and tags only, and in a mirror every branch is local:
+
+1. `git clone --mirror <repository-url>` and `cd` into it
+2. `git lfs fetch --all`
+3. `grovestore lfs setup <store-uri>`
+4. `git lfs push --all origin`
 
 Every new clone needs setup too, because Git never copies these settings from a remote. Set up before the first checkout, so that no download goes to the host:
 
