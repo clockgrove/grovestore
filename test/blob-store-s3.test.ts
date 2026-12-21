@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { crc32 } from "node:zlib";
@@ -535,7 +536,7 @@ test("a definition with no credential or a credential of another kind is refused
   );
   assert.equal(none.kind, "unauthenticated");
   assert.match(none.message, /accepted kinds: key/);
-  assert.deepEqual(none.details.accepts, ["key"]);
+  assert.deepEqual(none.details.accepts, ["key", "profile", "identity"]);
 
   const bearer: CredentialSource = {
     name: "bearer",
@@ -549,7 +550,7 @@ test("a definition with no credential or a credential of another kind is refused
   );
   assert.equal(wrong.kind, "credential_failed");
   assert.match(wrong.message, /accepted: key/);
-  assert.deepEqual(wrong.details.accepts, ["key"]);
+  assert.deepEqual(wrong.details.accepts, ["key", "profile", "identity"]);
   assert.equal(stub.requests.length, 0);
 });
 
@@ -885,3 +886,117 @@ for (const profile of PROFILES) {
     assert.match(await late.text(), /Request has expired/);
   });
 }
+
+test("S3 requests the optional peer only for its selected AWS credential source", async () => {
+  for (const [answer, name, version] of [
+    [{ kind: "profile", profile: "media" }, "@aws-sdk/credential-provider-ini", "3.974.2"],
+    [{ kind: "identity" }, "@aws-sdk/credential-provider-node", "3.973.2"],
+  ] as const) {
+    const hooks = registerHooks({
+      resolve(specifier, context, next) {
+        if (specifier === name && context.parentURL?.endsWith("/blob-store-s3.ts")) {
+          throw Object.assign(new Error("absent"), { code: "ERR_MODULE_NOT_FOUND" });
+        }
+        return next(specifier, context);
+      },
+    });
+    try {
+      await open("aws");
+      const error = await failure(
+        open("aws", { source: { name: "aws", resolve: async () => answer } }),
+      );
+      assert.equal(error.kind, "unsupported");
+      const install = `npm install --save-exact ${name}@${version}`;
+      assert.deepEqual(error.details, { packages: [{ name, version }], install });
+      assert.ok(error.message.includes(install));
+    } finally {
+      hooks.deregister();
+    }
+  }
+});
+
+test("S3 uses only the named profile and explains how to restore a lost profile", async (t) => {
+  const dir = await tempDir("s3-profile");
+  const env = process.env;
+  const file = join(dir, "credentials");
+  process.env = {
+    ...env,
+    AWS_SHARED_CREDENTIALS_FILE: file,
+    AWS_CONFIG_FILE: join(dir, "config"),
+    AWS_ACCESS_KEY_ID: "ambient",
+    AWS_SECRET_ACCESS_KEY: SECRET,
+    AWS_EC2_METADATA_DISABLED: "true",
+  };
+  t.after(async () => {
+    process.env = env;
+    await cleanup(dir);
+  });
+  await writeFile(
+    file,
+    `[media]\naws_access_key_id=${KEY_ID}\naws_secret_access_key=${SECRET}\naws_session_token=${TOKEN}\n`,
+  );
+  const { stub, store } = await open("r2", {
+    source: { name: "aws", resolve: async () => ({ kind: "profile", profile: "media" }) },
+  });
+  const description = await store.describe();
+  assert.equal(description.auth, "profile");
+  assert.equal(description.identity, "media");
+  assert.ok(!JSON.stringify(description).includes(TOKEN));
+  await store.put(data(4, 1));
+  assert.ok(stub.calls("PutObject")[0]?.headers.authorization?.includes(`Credential=${KEY_ID}/`));
+  await writeFile(file, "");
+  stub.fail("PutObject", "ExpiredToken");
+  const error = await failure(store.put(data(5, 2)));
+  assert.equal(error.kind, "expired");
+  assert.match(error.message, /Sign in again to AWS profile "media"/);
+  assert.equal(stub.calls("PutObject").length, 2);
+});
+
+test("S3 renews the SDK identity during multipart put and bounds expiry retries", async (t) => {
+  const env = process.env;
+  const expiry = new Date(Date.now() + 3600000);
+  const renewed = new Date(expiry.getTime() + 3600000);
+  process.env = {
+    ...env,
+    AWS_ACCESS_KEY_ID: KEY_ID,
+    AWS_SECRET_ACCESS_KEY: SECRET,
+    AWS_SESSION_TOKEN: TOKEN,
+    AWS_CREDENTIAL_EXPIRATION: expiry.toISOString(),
+  };
+  delete process.env.AWS_PROFILE;
+  t.after(() => {
+    process.env = env;
+  });
+  const { stub, store } = await open("aws", {
+    source: { name: "platform", resolve: async () => ({ kind: "identity" }) },
+  });
+  const description = await store.describe();
+  assert.equal(description.auth, "identity");
+  assert.equal(description.identity, stub.callerArn);
+  assert.deepEqual(description.expiresAt, expiry);
+  assert.ok(!JSON.stringify(description).includes(TOKEN));
+  assert.ok(!JSON.stringify(description).includes(SECRET));
+  const handle = stub.handle.bind(stub);
+  stub.script("CompleteMultipartUpload", { status: 400, code: "ExpiredToken" });
+  stub.handle = async (request, options) => {
+    const reply = await handle(request, options);
+    if (stub.calls("CompleteMultipartUpload").length === 1) {
+      process.env.AWS_SESSION_TOKEN = "replacement";
+      process.env.AWS_CREDENTIAL_EXPIRATION = renewed.toISOString();
+    }
+    return reply;
+  };
+  const bytes = data(6 * MIB, 43);
+  assert.equal(await store.put(bytes), sha(bytes));
+  assert.deepEqual(
+    stub.calls("CompleteMultipartUpload").map((call) => call.headers["x-amz-security-token"]),
+    [TOKEN, "replacement"],
+  );
+  assert.deepEqual(await store.get(sha(bytes)), bytes);
+  assert.deepEqual((await store.describe()).expiresAt, renewed);
+  stub.fail("PutObject", "ExpiredToken");
+  const error = await failure(store.put(data(7, 29)));
+  assert.equal(error.kind, "expired");
+  assert.match(error.message, /Restore the AWS platform identity/);
+  assert.equal(stub.calls("PutObject").length, 2);
+});
