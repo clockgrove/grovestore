@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
-import { verifyTarball } from "../scripts/verify-tarball.ts";
+import { SDK_PACKAGES } from "../src/index.ts";
+import { isReleaseVersion, verifyTarball } from "../scripts/verify-tarball.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball, tarEntry, tarFiles } from "./helpers/pack.ts";
 
@@ -30,7 +31,7 @@ test("the tarball reader refuses a hard link or symlink entry rather than droppi
   }
 });
 
-test("the packed package has only optional exact-pinned vendor peers, no runtime dependency, install script or native build", async () => {
+test("the packed package has only optional vendor peers with caret ranges, no runtime dependency, install script or native build", async () => {
   const dir = await tempDir("blob-pack");
   try {
     const entries = await packedEntries(dir);
@@ -46,17 +47,28 @@ test("the packed package has only optional exact-pinned vendor peers, no runtime
       dependencyKeys.filter((key) => key in manifest),
       [],
     );
-    const peers = {
-      "@aws-sdk/client-s3": "3.1194.0",
-      "@aws-sdk/credential-provider-ini": "3.974.2",
-      "@aws-sdk/credential-provider-node": "3.973.2",
-      "@aws-sdk/lib-storage": "3.1194.0",
-      "@aws-sdk/s3-request-presigner": "3.1194.0",
-      "@azure/identity": "4.14.1",
-      "@azure/storage-blob": "12.34.0",
-      "google-auth-library": "11.4.1",
-      "@google-cloud/storage": "9.1.0",
-    };
+    const { s3, az, gs } = SDK_PACKAGES;
+    const packages = [
+      ...s3.base,
+      s3.profile,
+      s3.identity,
+      ...az.base,
+      az.identity,
+      ...gs.base,
+      gs.identity,
+    ];
+    const peers = Object.fromEntries(packages.map(({ name, version }) => [name, version]));
+    assert.deepEqual(peers, {
+      "@aws-sdk/client-s3": "^3.1194.0",
+      "@aws-sdk/credential-provider-ini": "^3.974.2",
+      "@aws-sdk/credential-provider-node": "^3.973.2",
+      "@aws-sdk/lib-storage": "^3.1194.0",
+      "@aws-sdk/s3-request-presigner": "^3.1194.0",
+      "@azure/identity": "^4.14.1",
+      "@azure/storage-blob": "^12.34.0",
+      "google-auth-library": "^11.4.1",
+      "@google-cloud/storage": "^9.1.0",
+    });
     assert.deepEqual(manifest.peerDependencies, peers);
     assert.deepEqual(
       manifest.peerDependenciesMeta,
@@ -131,6 +143,13 @@ test("a default install of the packed package contains no AWS, Azure or Google C
   }
 });
 
+test("the tarball verifier accepts stable 0.x and 1.x releases only", () => {
+  for (const version of ["0.3.0", "1.0.0", "1.12.34"])
+    assert.equal(isReleaseVersion(version), true, version);
+  for (const version of ["1.0", "1.01.0", "1.0.00", "1.0.0-rc.1", "2.0.0"])
+    assert.equal(isReleaseVersion(version), false, version);
+});
+
 test("the packed tarball installs into a scratch project, resolves to built JavaScript and runs the README's file:// quick start", async () => {
   const dir = await tempDir("blob-verify");
   try {
@@ -139,7 +158,7 @@ test("the packed tarball installs into a scratch project, resolves to built Java
     const report = await verifyTarball(tarball);
     assert.match(
       report.join("\n"),
-      /^installs offline\nresolves to dist\/index\.js\ntypes dist\/index\.d\.ts\npublic, version 0\.\d+\.\d+\nquick start: 3 lines as the README says$/,
+      /^installs offline\nresolves to dist\/index\.js\ntypes dist\/index\.d\.ts\npublic, version [01]\.\d+\.\d+\nquick start: 3 lines as the README says$/,
     );
   } finally {
     await cleanup(dir);

@@ -10,6 +10,11 @@ import { expectedLines, extractBlocks, stdoutMismatch } from "./readme-snippets.
 const run = promisify(execFile);
 const NAME = "@clockgrove/grovestore";
 
+/** From 1.0, only major releases may break the API. Minor and patch releases preserve it. */
+export function isReleaseVersion(version: string): boolean {
+  return /^[01]\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version);
+}
+
 /** Installs the tarball into a fresh project, checks how it resolves and runs the README's
  * `file://` quick start. Returns one line per passed check; throws on the first mismatch. */
 export async function verifyTarball(tarball: string): Promise<string[]> {
@@ -53,8 +58,8 @@ export async function verifyTarball(tarball: string): Promise<string[]> {
     if (!existsSync(join(installed, "dist", "index.d.ts"))) throw new Error("no dist/index.d.ts");
     report.push("types dist/index.d.ts");
     if ("private" in manifest) throw new Error("package.json is still private");
-    if (!/^0\.\d+\.\d+$/.test(manifest.version ?? "")) {
-      throw new Error(`version ${manifest.version} is not 0.x`);
+    if (!isReleaseVersion(manifest.version ?? "")) {
+      throw new Error(`version ${manifest.version} is not a stable 0.x or 1.x release`);
     }
     report.push(`public, version ${manifest.version}`);
 

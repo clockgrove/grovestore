@@ -9,10 +9,8 @@
 // - `sh`: `npm install` lines, each run with `--offline` in a fresh app folder. A line names this
 //   package, either bare (`@clockgrove/grovestore`, rewritten to the packed tarball, which stands in
 //   for the registry's copy offline) or as its packed tarball (`./<name>-<version>.tgz`, as
-//   `pnpm pack` writes it; the test packs it there), or a peer dependency pinned to its exact
-//   version with `--save-exact`, which is rewritten to the checkout's installed copy of that
-//   version, as `ts` blocks rewrite the import. Each package installed must then import from the
-//   app.
+//   `pnpm pack` writes it; the test packs it there), or a peer with its advertised caret range.
+//   Offline, use the installed SDK at the lower bound. Each package must import from the app.
 // - Any other fence language, or none, fails.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -21,6 +19,8 @@ import { join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { SDK_PACKAGES } from "../src/index.ts";
+import { installCommand } from "../src/sdk.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball } from "./helpers/pack.ts";
 import {
@@ -65,6 +65,17 @@ async function tarball(): Promise<Buffer> {
   return packed;
 }
 
+const { s3, az, gs } = SDK_PACKAGES;
+const sdkCommands = [
+  s3.base,
+  az.base,
+  gs.base,
+  [s3.profile],
+  [s3.identity],
+  [az.identity],
+  [gs.identity],
+].map(installCommand);
+
 async function runInstall(code: string): Promise<void> {
   const lines = code.split("\n").filter((line) => line.trim() !== "");
   assert.notEqual(lines.length, 0, "an empty sh block");
@@ -92,17 +103,18 @@ async function runInstall(code: string): Promise<void> {
         } else {
           const at = word.lastIndexOf("@");
           const name = at > 0 ? word.slice(0, at) : word;
-          const pinned = pkg.peerDependencies[name];
-          assert.ok(pinned, `${word} is neither ./${tarballName} nor a peer dependency`);
-          assert.equal(word.slice(at + 1), pinned, `${name} must be pinned to ${pinned}`);
-          assert.ok(words.includes("--save-exact"), `${line} needs --save-exact`);
+          const range = pkg.peerDependencies[name];
+          assert.ok(range, `${word} is neither ./${tarballName} nor a peer dependency`);
+          assert.equal(word.slice(at + 1), range, `${name} must use ${range}`);
+          assert.ok(!words.includes("--save-exact"));
+          assert.ok(sdkCommands.includes(line.trim()), line);
           const local = await realpath(join(root, "node_modules", name));
           const manifest = JSON.parse(await readFile(join(local, "package.json"), "utf8")) as {
             version: string;
           };
           assert.equal(
-            manifest.version,
-            pinned,
+            `^${manifest.version}`,
+            range,
             `the checkout installs ${name}@${manifest.version}`,
           );
           args.push(local);
@@ -197,6 +209,15 @@ test("the README's R2 credential source passes when its variables are unset", as
 });
 
 const files = [join(root, "README.md"), ...(await markdownFiles(join(root, "docs"))).sort()];
+test("inline SDK install commands match the optional packages for each adapter and credential", async () => {
+  const commands: string[] = [];
+  for (const path of files) {
+    const text = await readFile(path, "utf8");
+    for (const match of text.matchAll(/`(npm install [^`\n]+)`/g)) commands.push(match[1]!);
+  }
+  assert.deepEqual(commands.sort(), sdkCommands.toSorted());
+});
+
 for (const path of files) {
   const file = relative(root, path).replaceAll("\\", "/");
   for (const block of extractBlocks(file, await readFile(path, "utf8"))) {
