@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { after, before, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import {
   AbortMultipartUploadCommand,
   DeleteObjectCommand,
@@ -153,4 +154,33 @@ test("a multipart-size upload streams back and lands in a file from R2", { skip 
   } finally {
     await cleanup(dir);
   }
+});
+
+test("a shared link reads the exact bytes from R2 and is refused once it expires", {
+  skip,
+}, async () => {
+  const store = await openStore("share");
+  const bytes = randomBytes(4096);
+  const hash = await store.put(bytes);
+  assert.ok(store.share);
+
+  const long = await store.share(hash, { expiresInS: 300 });
+  assert.equal(long.expiresInS, 300);
+  assert.equal(long.limitedBy, undefined);
+  const read = await fetch(long.url);
+  assert.equal(read.status, 200);
+  assert.deepEqual(new Uint8Array(await read.arrayBuffer()), new Uint8Array(bytes));
+
+  const short = await store.share(hash, { expiresInS: 2 });
+  const early = await fetch(short.url);
+  assert.equal(early.status, 200);
+  assert.deepEqual(new Uint8Array(await early.arrayBuffer()), new Uint8Array(bytes));
+
+  // Wait past the expiry with a margin for clock skew between this host and R2.
+  const wait = new Date(short.expiresAt).getTime() - Date.now() + 3000;
+  await setTimeout(Math.max(wait, 0));
+  const expired = await fetch(short.url);
+  await expired.body?.cancel();
+  assert.equal(expired.ok, false);
+  assert.equal(expired.status, 403);
 });
