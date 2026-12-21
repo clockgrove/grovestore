@@ -237,6 +237,7 @@ export type CredentialAnswer =
     }
   | {
       kind: "keys";
+      projectId: string;
       clientEmail: string;
       privateKey: string;
       expiresAt?: Date;
