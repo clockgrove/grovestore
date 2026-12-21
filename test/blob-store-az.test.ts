@@ -172,8 +172,10 @@ async function azureCli(t: TestContext) {
   const stub = await azStub(t);
   const dir = await tempDir("az-cli");
   const previous = process.env;
+  // Windows may spell it Path; keep one.
+  const rest = Object.entries(previous).filter(([name]) => name.toUpperCase() !== "PATH");
   process.env = {
-    ...previous,
+    ...Object.fromEntries(rest),
     PATH: dir,
     AZURE_CLIENT_ID: "unrelated-workload",
     AZURE_TOKEN_CREDENTIALS: "AzureCliCredential",
@@ -184,19 +186,23 @@ async function azureCli(t: TestContext) {
   });
   // The real Azure CLI credential reads a local stand-in for az account get-access-token.
   const expires = Math.floor(Date.now() / 1000) + 3600;
+  // Windows runs az.cmd, the others az; both run the same script.
+  const script = join(dir, "az.mjs");
   await writeFile(
-    join(dir, "az"),
-    `#!/bin/sh
-[ "$1 $2" = "account get-access-token" ] || exit 1
-if [ -e "$0.renewed" ]; then
-  echo '{"accessToken":"second","expires_on":${expires + 3600}}'
-else
-  : > "$0.renewed"
-  echo '{"accessToken":"first","expires_on":${expires}}'
-fi
+    script,
+    `import { existsSync, writeFileSync } from "node:fs";
+if (process.argv.slice(2, 4).join(" ") !== "account get-access-token") process.exit(1);
+const marker = import.meta.filename + ".renewed";
+const renewed = existsSync(marker);
+writeFileSync(marker, "");
+const expires_on = renewed ? ${expires + 3600} : ${expires};
+console.log(JSON.stringify({ accessToken: renewed ? "second" : "first", expires_on }));
 `,
-    { mode: 0o755 },
   );
+  await writeFile(join(dir, "az.cmd"), `@"${process.execPath}" "${script}" %*\r\n`);
+  await writeFile(join(dir, "az"), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, {
+    mode: 0o755,
+  });
   return { stub, expires, dir };
 }
 
@@ -242,7 +248,7 @@ test("az DefaultAzureCredential renews a rejected block commit once and describe
   };
   await assert.rejects(store.put(Uint8Array.of(4)), { kind: "expired", message: /az login/ });
   assert.equal(attempts.length, 4);
-  await writeFile(join(dir, "az"), "#!/bin/sh\nexit 1\n");
+  await writeFile(join(dir, "az.mjs"), "process.exit(1);\n");
   await assert.rejects(store.put(Uint8Array.of(5)), { kind: "expired", message: /az login/ });
   assert.equal(attempts.length, 5);
   assert.equal(stub.state.commits, 1);
