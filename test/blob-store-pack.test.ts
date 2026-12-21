@@ -50,6 +50,8 @@ test("the packed package has only optional exact-pinned vendor peers, no runtime
       "@aws-sdk/client-s3": "3.1194.0",
       "@aws-sdk/lib-storage": "3.1194.0",
       "@aws-sdk/s3-request-presigner": "3.1194.0",
+      "@azure/storage-blob": "12.34.0",
+      "@google-cloud/storage": "9.1.0",
     };
     assert.deepEqual(manifest.peerDependencies, peers);
     assert.deepEqual(
@@ -87,7 +89,7 @@ async function installedNames(root: string): Promise<string[]> {
   return names;
 }
 
-test("a default install of the packed package contains no AWS SDK", async () => {
+test("a default install of the packed package contains no AWS, Azure or Google Cloud SDK", async () => {
   const dir = await tempDir("blob-install");
   try {
     const tarball = join(dir, "grovestore.tgz");
@@ -112,10 +114,11 @@ test("a default install of the packed package contains no AWS SDK", async () => 
 
     const modules = join(project, "node_modules");
     assert.ok(existsSync(join(modules, "@clockgrove", "grovestore", "package.json")));
-    assert.equal(existsSync(join(modules, "@aws-sdk")), false);
+    const scopes = ["@aws-sdk", "@azure", "@google-cloud"];
+    for (const scope of scopes) assert.equal(existsSync(join(modules, scope)), false);
     assert.deepEqual(
       (await installedNames(modules)).filter(
-        (name) => name === "@aws-sdk" || name.startsWith("client-s3"),
+        (name) => scopes.includes(name) || name.startsWith("client-s3"),
       ),
       [],
     );
