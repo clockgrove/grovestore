@@ -49,6 +49,29 @@ test("gs only creates absent objects", async (t) => {
   await assert.rejects(store.get(hash), { kind: "hash_mismatch" });
 });
 
+test("gs preserves encoded slashes at prefix boundaries", async (t) => {
+  const { adapter, stats } = await gsStub(t, "/pre/");
+  const store = await openBlobStore("gs://my-bucket///%2Fpre%2F///", {
+    adapters: [adapter],
+    credentialSources,
+  });
+  const bytes = Buffer.from("prefix");
+  assert.equal(await store.put(bytes), sha256Hex(bytes));
+  assert.equal(stats.writes, 1);
+});
+
+test("gs propagates organization policy failures on upload", async (t) => {
+  const { adapter, stats } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  stats.status = 412;
+  stats.reason = "orgPolicyConstraintFailed";
+  await assert.rejects(store.put(Buffer.from("blocked")), {
+    kind: "unavailable",
+    details: { store: uri, operation: "put", identity: keys.clientEmail, status: 412 },
+  });
+  assert.equal(stats.writes, 0);
+});
+
 test("gs refuses missing or unsupported auth and reports the credential identity", async () => {
   await assert.rejects(openBlobStore(uri, { adapters: [gsAdapter] }), {
     kind: "unauthenticated",
@@ -77,12 +100,15 @@ test("gs distinguishes missing, forbidden and lapsed credentials", async (t) => 
   const { adapter, stats } = await gsStub(t);
   const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
   assert.equal((await store.describe()).auth, "keys");
-  for (const [status, kind] of [
+  for (const [status, kind, reason = ""] of [
     [404, "not_found"],
     [403, "forbidden"],
     [401, "expired"],
+    [401, "expired", "authError"],
+    [401, "unauthenticated", "required"],
   ] as const) {
     stats.status = status;
+    stats.reason = reason;
     await assert.rejects(store.get("0".repeat(64)), (error: unknown) => {
       assert.ok(error instanceof StoreError);
       assert.equal(error.kind, kind);

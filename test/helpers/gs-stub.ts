@@ -8,24 +8,28 @@ import { CRC32C } from "@google-cloud/storage";
 import { createGsAdapter } from "../../src/blob-store-gs.ts";
 import { cleanup, tempDir } from "./fixture.ts";
 
-export async function gsStub(t: TestContext) {
+export async function gsStub(t: TestContext, prefix = "pre") {
   const dir = await tempDir("gs");
   const objects = new Set<string>();
   const sessions = new Map<string, { hash: string; size: number; crc: CRC32C }>();
-  const stats = { received: 0, sent: 0, writes: 0, status: 0, signed: 0 };
+  const stats = { received: 0, sent: 0, writes: 0, status: 0, reason: "", signed: 0 };
   async function respond(req: IncomingMessage, res: ServerResponse) {
     const { pathname, searchParams } = new URL(req.url ?? "", endpoint);
-    function fail(code: number) {
+    function fail(code: number, reason = stats.reason) {
+      const errors = reason ? [{ reason }] : [];
       res.writeHead(code, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: { code, message: "GCS stub error" } }));
+      res.end(JSON.stringify({ error: { code, errors, message: "GCS stub error" } }));
     }
-    if (!req.headers.authorization?.startsWith("Bearer ")) return fail(401);
+    if (!req.headers.authorization?.startsWith("Bearer ")) return fail(401, "required");
     stats.signed++;
     if (stats.status) return fail(stats.status);
     if (req.method === "POST" && pathname === "/upload/storage/v1/b/my-bucket/o") {
-      const hash = searchParams.get("name")?.match(/^pre\/sha256\/([a-f0-9]{64})$/)?.[1];
+      const name = searchParams.get("name");
+      const hash = name?.slice(-64);
       if (
         !hash ||
+        !/^[a-f0-9]{64}$/.test(hash) ||
+        name !== `${prefix}/sha256/${hash}` ||
         searchParams.get("ifGenerationMatch") !== "0" ||
         searchParams.get("uploadType") !== "resumable"
       )
@@ -51,7 +55,7 @@ export async function gsStub(t: TestContext) {
         res.end();
         return;
       }
-      if (objects.has(session.hash)) return fail(412);
+      if (objects.has(session.hash)) return fail(412, "conditionNotMet");
       await rename(path, join(dir, session.hash));
       objects.add(session.hash);
       stats.writes++;

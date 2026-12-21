@@ -43,16 +43,36 @@ function parsePrefix(uri: URL) {
     );
   }
   try {
-    const prefix = decodeURIComponent(uri.pathname).replace(/^\/+|\/+$/g, "");
+    const path = uri.pathname;
+    let start = 0;
+    let end = path.length;
+    while (start < end && path[start] === "/") start++;
+    while (end > start && path[end - 1] === "/") end--;
+    const prefix = decodeURIComponent(path.slice(start, end));
     return prefix ? `${prefix}/sha256/` : "sha256/";
   } catch {
     throw new StoreError("invalid_input", "A gs store's prefix is not valid percent-encoding");
   }
 }
 
-function statusOf(error: unknown) {
-  const e = error as { code?: number; response?: { status?: number } };
-  return e?.response?.status ?? e?.code;
+function gsFailure(error: unknown) {
+  // ApiError exposes the JSON errors directly, resumable uploads can wrap them in a Gaxios response.
+  type Details = { errors?: { reason?: string }[] };
+  const e = error as Details & {
+    code?: number;
+    response?: { status?: number; data?: { error?: Details } };
+  };
+  const status = e?.response?.status ?? e?.code;
+  let reason = (e?.response?.data?.error?.errors ?? e?.errors)?.[0]?.reason;
+  // For streaming responses Gaxios puts the JSON body in the error message.
+  if (!reason && (status === 401 || status === 412) && error instanceof Error) {
+    try {
+      reason = JSON.parse(error.message)?.error?.errors?.[0]?.reason;
+    } catch {
+      // A non-JSON error has only its HTTP status.
+    }
+  }
+  return { status, reason };
 }
 
 export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
@@ -117,14 +137,16 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
       }
       function fail(operation: StoreOperation, error: unknown) {
         if (error instanceof StoreError) return error;
-        const status = statusOf(error);
+        const { status, reason } = gsFailure(error);
         const kind: StoreErrorKind =
           status === 404
             ? "not_found"
             : status === 403
               ? "forbidden"
               : status === 401
-                ? "expired"
+                ? reason === "required"
+                  ? "unauthenticated"
+                  : "expired"
                 : "unavailable";
         return new StoreError(kind, `${operation} on ${store} as ${identity} failed: ${kind}`, {
           details: { store, operation, identity, status },
@@ -184,7 +206,8 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
             });
             await pipeline(Readable.fromWeb(source() as NodeStream<Uint8Array>), writer);
           } catch (error) {
-            if (statusOf(error) === 412) return;
+            const { status, reason } = gsFailure(error);
+            if (status === 412 && reason === "conditionNotMet") return;
             throw fail("put", error);
           }
         },
