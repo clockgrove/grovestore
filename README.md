@@ -194,6 +194,16 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 | [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
 | [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |
 
+## Agent skills
+
+Three skills teach coding agents to use GroveStore well:
+
+- [`grovestore`](skills/grovestore/SKILL.md): store, read, share and delete files, open cloud stores and handle errors.
+- [`grovestore-adapter`](skills/grovestore-adapter/SKILL.md): write a backend and prove it with the conformance suite.
+- [`grovestore-git-lfs`](skills/grovestore-git-lfs/SKILL.md): move a repository's Git LFS media to your own store.
+
+In Claude Code, run `/plugin install grovestore --marketplace clockgrove/grovestore`. For any agent that reads the [Agent Skills](https://agentskills.io) format, copy the folders from `skills/` to where it looks for skills.
+
 ## Status
 
 GroveStore follows semantic versioning. A major release may break the public API. Minor and patch releases preserve compatibility.

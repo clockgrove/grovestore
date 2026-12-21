@@ -1,4 +1,4 @@
-// Runs every fenced code block of README.md and docs/**/*.md.
+// Runs every fenced code block of README.md, docs/**/*.md and skills/**/*.md.
 //
 // - `ts`: a complete program, run with `node snippet.ts` in a temp folder. "@clockgrove/grovestore"
 //   resolves to src/ through a shim whose `openBlobStore` also knows the s3 adapter over the offline
@@ -14,8 +14,9 @@
 // - Any other fence language, or none, fails.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -228,7 +229,31 @@ test("inline SDK install commands match the optional packages for each adapter a
   assert.deepEqual(commands, sdkCommands);
 });
 
-for (const path of files) {
+const skillFiles = (await markdownFiles(join(root, "skills"))).sort();
+test("each skill has a name, a description that fits its limit, live links and current install commands", async () => {
+  for (const path of skillFiles) {
+    const text = await readFile(path, "utf8");
+    if (basename(path) === "SKILL.md") {
+      const front = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)?.[1] ?? "";
+      assert.equal(front.match(/^name: (.+)$/m)?.[1], basename(dirname(path)));
+      const length = front.match(/^description: (.+)$/m)?.[1]?.length ?? 0;
+      assert.ok(length > 0 && length <= 1024, `${path}: a description of ${length} characters`);
+      assert.ok(text.split("\n").length < 500, `${path} is too long to load at once`);
+    }
+    for (const [, target = ""] of text.matchAll(/\]\(([^)#]+)[^)]*\)/g)) {
+      const docs = "https://github.com/clockgrove/grovestore/blob/main/";
+      const local = target.startsWith(docs)
+        ? join(root, target.slice(docs.length))
+        : join(dirname(path), target);
+      assert.ok(existsSync(local), `${path} links to ${target}`);
+    }
+    for (const [, command = ""] of text.matchAll(/`(npm install [^`\n]+)`/g)) {
+      assert.ok(Object.values(sdkCommands).includes(command), `${path}: ${command}`);
+    }
+  }
+});
+
+for (const path of [...files, ...skillFiles]) {
   const file = relative(root, path).replaceAll("\\", "/");
   for (const block of extractBlocks(file, await readFile(path, "utf8"))) {
     test(`${file}:${block.line} (${block.lang || "no language"})`, async () => {

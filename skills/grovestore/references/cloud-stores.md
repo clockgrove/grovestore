@@ -1,0 +1,97 @@
+# Cloud stores
+
+## Contents
+
+- [URIs and packages](#uris-and-packages)
+- [Credential sources](#credential-sources)
+- [Which answer to give](#which-answer-to-give)
+- [Reuse one setup for many stores](#reuse-one-setup-for-many-stores)
+- [Check a new setup](#check-a-new-setup)
+
+## URIs and packages
+
+| Store         | URI                                                                                    |
+| ------------- | -------------------------------------------------------------------------------------- |
+| AWS S3        | `s3://my-bucket/media?region=us-east-1`                                                |
+| Cloudflare R2 | `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto` |
+| Azure Blob    | `az://account/container/media`                                                         |
+| Google Cloud  | `gs://my-bucket/media`                                                                 |
+
+The path is an optional prefix. Blobs are at `<prefix>/sha256/<hash>`, so a public address for the same bucket is also an `https` store.
+
+Name the S3 region: without it the store uses `us-east-1`. The `s3` options are `endpoint`, `region` and `forcePathStyle`; any other fails `invalid_input`.
+
+Install the SDK for the store:
+
+- `s3`: `npm install @aws-sdk/client-s3@^3.1194.0 @aws-sdk/lib-storage@^3.1194.0 @aws-sdk/s3-request-presigner@^3.1194.0`
+- `az`: `npm install @azure/storage-blob@^12.34.0`
+- `gs`: `npm install @google-cloud/storage@^9.1.0`
+
+If the installed GroveStore wants other versions, `error.details.install` says so. Prefer it to this list.
+
+## Credential sources
+
+A source has a `name` and a `resolve(request)` that returns one answer, or `undefined` to let the next source try. The first answer wins.
+
+```ts
+import { openBlobStore } from "@clockgrove/grovestore";
+import type { CredentialSource } from "@clockgrove/grovestore";
+
+const fromEnvironment: CredentialSource = {
+  name: "environment",
+  resolve: async ({ scheme }) => {
+    const id = process.env.R2_ACCESS_KEY_ID;
+    const secret = process.env.R2_SECRET_ACCESS_KEY;
+    if (scheme !== "s3" || !id || !secret) return undefined;
+    return { kind: "key", id, secret };
+  },
+};
+
+const uri = `s3://${process.env.R2_BUCKET}/media?endpoint=https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com&region=auto`;
+const store = await openBlobStore(uri, { credentialSources: [fromEnvironment] });
+const hash = await store.put(new TextEncoder().encode("voice memo"));
+console.log(await store.has(hash)); // true
+```
+
+Return `undefined` when a variable is missing. An answer with empty strings turns a clear `unauthenticated` into a confusing signature error.
+
+## Which answer to give
+
+| Scheme | Situation                                  | Answer                                                                                        |
+| ------ | ------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `s3`   | an access key (always for R2)              | `{ kind: "key", id, secret, sessionToken?, expiresAt? }`                                      |
+| `s3`   | a developer signed in to a named profile   | `{ kind: "profile", profile }`, after `npm install @aws-sdk/credential-provider-ini@^3.974.2` |
+| `s3`   | running on AWS, or the SDK's default chain | `{ kind: "identity" }`, after `npm install @aws-sdk/credential-provider-node@^3.973.2`        |
+| `az`   | a storage account key                      | `{ kind: "accountKey", accountKey }`                                                          |
+| `az`   | a SAS token                                | `{ kind: "sas", token }`                                                                      |
+| `az`   | a managed identity or `az login`           | `{ kind: "identity" }`, after `npm install @azure/identity@^4.14.1`                           |
+| `gs`   | a service account key                      | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }`                              |
+| `gs`   | Application Default Credentials            | `{ kind: "identity" }`, after `npm install google-auth-library@^11.4.1`                       |
+
+Prefer `identity` in production where the platform has one: there is no secret to store or rotate.
+
+Set `expiresAt` on a temporary `key`. The `s3` store then asks the source again once it lapses. After an `accountKey`, `sas` or `serviceAccount` answer expires, open the store again.
+
+Any answer may carry `operations`, such as `["get", "has"]` for a read-only key. `describe()` then reports the rest as `denied` before a call is made. It informs the app and enforces nothing; the bucket's own policy does that.
+
+## Reuse one setup for many stores
+
+`openBlobStore` builds its adapters each time. An app that opens several stores registers its sources once:
+
+```ts
+import { pathToFileURL } from "node:url";
+import { StoreRegistry } from "@clockgrove/grovestore";
+
+const registry = new StoreRegistry().registerCredentialSource({
+  name: "environment",
+  resolve: async () => undefined, // your source here
+});
+const cache = await registry.open(pathToFileURL("cache").href);
+console.log((await cache.describe()).auth); // local
+```
+
+Open a store once at startup and reuse it, rather than once per request.
+
+## Check a new setup
+
+Put a small blob, `get` it back, then call `describe()` and read `identity`: it names who the store acts as, which settles most "wrong account" questions. On a store that has `remove`, remove the test blob.

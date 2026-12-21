@@ -1,0 +1,89 @@
+---
+name: grovestore-git-lfs
+description: Keep a Git repository's Git LFS media in your own bucket or shared folder (S3, Cloudflare R2, Azure Blob, Google Cloud Storage or a file path) instead of the Git host's LFS storage, with the grovestore lfs command. Use this whenever someone wants to move LFS objects off GitHub or GitLab, cut LFS storage or bandwidth cost, set up a custom LFS transfer agent, fetch LFS media in CI from a bucket, or debug a clone where grovestore lfs setup was run and git push, git lfs pull or checkout fails.
+license: MIT
+compatibility: Needs @clockgrove/grovestore 1.1 or later, Node 26 or later, Git and Git LFS.
+---
+
+# Git LFS media in a GroveStore store
+
+`grovestore lfs setup <store-uri>` makes Git LFS in one clone send and fetch media through a store. Pointer files and `.gitattributes` do not change, and neither does the daily workflow. Setup is per clone because Git does not copy local config, so everyone who needs the media, CI included, runs it once.
+
+## Before you change a shared repository
+
+Tell the user what the move costs, because it affects everyone on the repository:
+
+- The host's web pages show pointer text instead of images.
+- Each person, fork and CI job needs credentials for the store. A public `https` address for the same objects gives anyone read access.
+- A clone without setup asks the host for media the host does not have.
+- Some hosts refuse a push whose pointers name LFS objects they do not hold. GitHub reports this as `GH008`. Try it on a scratch repository first.
+
+## Set up
+
+1. Check the versions: `node --version` (26 or later) and `git lfs version`. Run `git lfs install` if Git LFS is new on the machine.
+2. Install `@clockgrove/grovestore` globally with npm. For a cloud store, install its SDK globally too. `setup` prints the `npm install` command for what is missing; add `--global` to it.
+3. Provide credentials in the environment, as [below](#credentials).
+4. Take the case that fits:
+
+**A repository that already has media on the host.** Order matters: once setup is done, Git LFS no longer reads from the host.
+
+1. `git lfs fetch --all`
+2. `grovestore lfs setup '<store-uri>'`
+3. `git lfs push --all origin`
+
+**A new clone.** Skip the first checkout so that nothing is requested from the host.
+
+1. `git clone --no-checkout <repository-url>` and `cd` into it
+2. `grovestore lfs setup '<store-uri>'`
+3. `git checkout <branch>`
+
+**A clone that shows pointer files.** Run setup, then `git lfs pull`.
+
+Quote the URI: an unquoted `&` or `?` is special to the shell. Common forms:
+
+- `file:///srv/media`, or `file:///C:/media` on Windows
+- `s3://my-bucket/media?region=us-east-1`
+- `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto`
+- `az://account/container/media`, `gs://my-bucket/media`
+- `https://cdn.example.com/media`, read only
+
+Never put a key or token in the URI. It is saved in Git config, so setup refuses one.
+
+## Verify
+
+A successful push is not proof. Make a second clone with the steps above, then run `git lfs fsck` and open a media file. To confirm which store a clone uses, run `git config --local --get-regexp '^lfs\.'`.
+
+Undo with `grovestore lfs remove`, which deletes only the three settings that setup printed. Fetch the media with `git lfs fetch --all` first if it has to go back to the host.
+
+## Credentials
+
+Git LFS starts the agent, which reads the environment of the `git` command that caused it. Nothing is stored.
+
+| Store           | Looks for, in order                                                                                                                       |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `s3`            | `AWS_ACCESS_KEY_ID` with `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`), then the profile in `AWS_PROFILE`, then the AWS default chain |
+| `az`            | `AZURE_STORAGE_KEY`, then `AZURE_STORAGE_SAS_TOKEN`, then the Azure default identity                                                      |
+| `gs`            | Application Default Credentials, which include the key file named by `GOOGLE_APPLICATION_CREDENTIALS`                                     |
+| `file`, `https` | nothing                                                                                                                                   |
+
+For R2, put the R2 key in the two `AWS_` variables. Everything except keys and SAS tokens needs one more package, and the error names it.
+
+## CI
+
+Give the job a read-only key. In GitHub Actions: check out with `actions/checkout` and leave `lfs` off, since that option fetches from the host. Set up Node 26 and install the packages globally. Then run setup and `git lfs pull`, with the credential variables set from secrets on that step only. Jobs for a fork's pull request usually get no secrets, so they need a public `https` store or must work without the media.
+
+## Fix a failure
+
+Git LFS prints the store's error kind beside the object's hash.
+
+| Error             | Cause and fix                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `not_found`       | The object was never pushed to this store. In a clone that has it, run setup and `git lfs push --all origin`.                        |
+| `forbidden`       | The key cannot read or write the object. Fix its permissions. An S3 key without list permission also gets this for a missing object. |
+| `unauthenticated` | The variables are not set in the shell, IDE or job that ran Git.                                                                     |
+| `hash_mismatch`   | The stored object is damaged. Remove it from the store and push it again from a good clone. Do not work around the check.            |
+| `unsupported`     | A read-only store on push, or a missing SDK package: install the one named, with `--global`.                                         |
+
+Cannot start the agent? Setup saved the path of Node and of the command, so run it again after moving or upgrading either. If setup says another transfer agent is already configured, ask the user before unsetting it.
+
+`GIT_TRACE=1 git lfs pull` shows the agent's command line. The [Git LFS page](https://github.com/clockgrove/grovestore/blob/main/docs/git-lfs.md) has the full description.

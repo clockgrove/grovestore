@@ -5,8 +5,9 @@ Content-addressed storage for Node.js: one store API over a local folder (`file`
 ## Layout
 
 - `src/`: the package. `blob-store.ts` holds the store, registry and types; one file per adapter; `blob-store-suite.ts` holds `runStoreSuite` and `withStoreFaults`; `cli.ts` is the `grovestore` command over `lfs-agent.ts` and `lfs-setup.ts`.
-- `test/`: Node test runner tests. `docs-snippets.test.ts` runs every code block in `README.md` and `docs/`.
+- `test/`: Node test runner tests. `docs-snippets.test.ts` runs every code block in `README.md`, `docs/` and `skills/`.
 - `docs/`: `concepts.md`, `recipes.md`, `adapters.md`, `git-lfs.md`, `reference.md`.
+- `skills/`: agent skills for apps that use the package, one folder each; `.claude-plugin/` makes the repository a Claude Code plugin that carries them. `evals/` holds the tasks that test them (`claude plugin eval .`).
 - `examples/blob-store/`: a sample app that uses only the published package.
 
 ## Commands
@@ -23,4 +24,4 @@ Content-addressed storage for Node.js: one store API over a local folder (`file`
 - A vendor SDK is an optional peer dependency, with a caret range from its exact devDependency, imported only when a store of its scheme opens. The default install carries no vendor SDK and no native build.
 - Docs code blocks are `ts` programs or `sh` lines of `npm install`. A `console.log(` line ending in `// text` states its output; the docs test checks it.
 - Every issue goes through `pendulum file-issue` with a native type and one priority label; every pull request closes one (`Fixes #N`).
-- Docs state what holds now.
+- Docs state what holds now. A change to the API, the `grovestore` command or an SDK range updates the skills in the same pull request.
