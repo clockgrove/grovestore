@@ -17,24 +17,24 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 
 ## Exports
 
-| Export              | Kind     | What it is                                                          |
-| ------------------- | -------- | ------------------------------------------------------------------- |
-| `openBlobStore`     | function | Opens a store by URI with the built-in adapters plus any you pass   |
-| `StoreRegistry`     | class    | A reusable set of adapters and credential sources that opens stores |
-| `StoreError`        | class    | The error every store call throws                                   |
-| `isStoreError`      | function | `true` when a value is a `StoreError`                               |
-| `STORE_ERROR_KINDS` | constant | Every `StoreErrorKind`, in a fixed order                            |
-| `STORE_OPERATIONS`  | constant | `["put", "get", "has", "list", "remove", "share"]`                  |
-| `fileAdapter`       | adapter  | The built-in `file` adapter                                         |
-| `httpsAdapter`      | adapter  | The built-in `https` adapter                                        |
-| `s3Adapter`         | adapter  | The built-in `s3` adapter                                           |
-| `createS3Adapter`   | function | Builds an `s3` adapter with a custom SDK request handler            |
-| `S3_SDK_PACKAGES`   | constant | `["@aws-sdk/client-s3", "@aws-sdk/lib-storage"]`                    |
-| `S3_SDK_VERSION`    | constant | The exact SDK version the `s3` adapter needs, `"3.1194.0"`          |
-| `runStoreSuite`     | function | Runs the conformance checks against an adapter                      |
-| `withStoreFaults`   | function | Wraps an adapter so chosen calls fail with a chosen error kind      |
+| Export              | Kind     | What it is                                                                        |
+| ------------------- | -------- | --------------------------------------------------------------------------------- |
+| `openBlobStore`     | function | Opens a store by URI with the built-in adapters plus any you pass                 |
+| `StoreRegistry`     | class    | A reusable set of adapters and credential sources that opens stores               |
+| `StoreError`        | class    | The error every store call throws                                                 |
+| `isStoreError`      | function | `true` when a value is a `StoreError`                                             |
+| `STORE_ERROR_KINDS` | constant | Every `StoreErrorKind`, in a fixed order                                          |
+| `STORE_OPERATIONS`  | constant | `["put", "get", "has", "list", "remove", "share"]`                                |
+| `fileAdapter`       | adapter  | The built-in `file` adapter                                                       |
+| `httpsAdapter`      | adapter  | The built-in `https` adapter                                                      |
+| `s3Adapter`         | adapter  | The built-in `s3` adapter                                                         |
+| `createS3Adapter`   | function | Builds an `s3` adapter with a custom SDK request handler                          |
+| `S3_SDK_PACKAGES`   | constant | `["@aws-sdk/client-s3", "@aws-sdk/lib-storage", "@aws-sdk/s3-request-presigner"]` |
+| `S3_SDK_VERSION`    | constant | The exact SDK version the `s3` adapter needs, `"3.1194.0"`                        |
+| `runStoreSuite`     | function | Runs the conformance checks against an adapter                                    |
+| `withStoreFaults`   | function | Wraps an adapter so chosen calls fail with a chosen error kind                    |
 
-Types: `AdapterContext`, `AuthKind`, `BlobStore`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutStreamOptions`, `ShareOptions`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `Versioning`.
+Types: `AdapterContext`, `AuthKind`, `BlobStore`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutStreamOptions`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `Versioning`.
 
 ## openBlobStore
 
@@ -58,20 +58,20 @@ Fails `invalid_input` when `uri` cannot be parsed or its adapter refuses it, `un
 
 What `openBlobStore` and `StoreRegistry.open` return. Every hash is 64 lowercase hex characters; any other value fails `invalid_input` before the adapter is reached.
 
-| Member                               | Result                                                                                                                              | Errors                                                                                                                                                                                                                              |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `uri`                                | the URI the store was opened with, without username or password                                                                     |                                                                                                                                                                                                                                     |
-| `describe()`                         | a [`StoreDescription`](#storedescription)                                                                                           | `unavailable`, or what the adapter raises                                                                                                                                                                                           |
-| `put(bytes)`                         | the hash of `bytes` (a `Uint8Array`); putting the same bytes again changes nothing                                                  | `unsupported`, `invalid_input` when `bytes` is not a `Uint8Array`, `forbidden`, `unavailable`                                                                                                                                       |
-| `get(hash)`                          | the bytes, verified                                                                                                                 | `invalid_input`, `not_found`, `hash_mismatch`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                        |
-| `has(hash)`                          | `true` or `false`                                                                                                                   | `invalid_input`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                                                      |
-| `putStream(hash, stream, { size })`  | `hash`, once `stream` (a web `ReadableStream<Uint8Array>` of exactly `size` bytes) is stored                                        | `invalid_input` for a bad hash, size or stream; `hash_mismatch` when the bytes or count differ (nothing is stored); `unsupported`; `unavailable` when the adapter needs to restart and the stream cannot be read again; `forbidden` |
-| `getStream(hash)`                    | a web `ReadableStream<Uint8Array>` that errors `hash_mismatch` at its end when the bytes differ                                     | `invalid_input`, `not_found`, `unauthenticated`, `forbidden`, `unavailable` before it returns; `hash_mismatch` or `unavailable` on the stream                                                                                       |
-| `putFile(path)`                      | the hash of the file, which is stored                                                                                               | `invalid_input` when the file cannot be read, `unsupported`, `hash_mismatch` when the file changes while it is sent, `forbidden`, `unavailable`                                                                                     |
-| `getFile(hash, path)`                | nothing; the verified blob is at `path`, which is replaced if it exists. On failure `path` is untouched and no temporary file stays | `invalid_input`, `not_found`, `hash_mismatch`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                        |
-| `list?()`                            | an async iterable of hashes                                                                                                         | `forbidden`, `unavailable`                                                                                                                                                                                                          |
-| `remove?(hash)`                      | `true` when a blob was removed, `false` when there was none                                                                         | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
-| `share?(hash, { expiresInSeconds })` | a URL another party can read the blob from                                                                                          | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
+| Member                              | Result                                                                                                                              | Errors                                                                                                                                                                                                                              |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `uri`                               | the URI the store was opened with, without username or password                                                                     |                                                                                                                                                                                                                                     |
+| `describe()`                        | a [`StoreDescription`](#storedescription)                                                                                           | `unavailable`, or what the adapter raises                                                                                                                                                                                           |
+| `put(bytes)`                        | the hash of `bytes` (a `Uint8Array`); putting the same bytes again changes nothing                                                  | `unsupported`, `invalid_input` when `bytes` is not a `Uint8Array`, `forbidden`, `unavailable`                                                                                                                                       |
+| `get(hash)`                         | the bytes, verified                                                                                                                 | `invalid_input`, `not_found`, `hash_mismatch`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                        |
+| `has(hash)`                         | `true` or `false`                                                                                                                   | `invalid_input`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                                                      |
+| `putStream(hash, stream, { size })` | `hash`, once `stream` (a web `ReadableStream<Uint8Array>` of exactly `size` bytes) is stored                                        | `invalid_input` for a bad hash, size or stream; `hash_mismatch` when the bytes or count differ (nothing is stored); `unsupported`; `unavailable` when the adapter needs to restart and the stream cannot be read again; `forbidden` |
+| `getStream(hash)`                   | a web `ReadableStream<Uint8Array>` that errors `hash_mismatch` at its end when the bytes differ                                     | `invalid_input`, `not_found`, `unauthenticated`, `forbidden`, `unavailable` before it returns; `hash_mismatch` or `unavailable` on the stream                                                                                       |
+| `putFile(path)`                     | the hash of the file, which is stored                                                                                               | `invalid_input` when the file cannot be read, `unsupported`, `hash_mismatch` when the file changes while it is sent, `forbidden`, `unavailable`                                                                                     |
+| `getFile(hash, path)`               | nothing; the verified blob is at `path`, which is replaced if it exists. On failure `path` is untouched and no temporary file stays | `invalid_input`, `not_found`, `hash_mismatch`, `unauthenticated`, `forbidden`, `unavailable`                                                                                                                                        |
+| `list?()`                           | an async iterable of hashes                                                                                                         | `forbidden`, `unavailable`                                                                                                                                                                                                          |
+| `remove?(hash)`                     | `true` when a blob was removed, `false` when there was none                                                                         | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
+| `share?(hash, { expiresInS })`      | a `SharedLink`: a URL another party can read the blob from until it expires                                                         | `invalid_input` for a bad hash or an `expiresInS` that is not a positive integer or exceeds the store's `maxExpiresInS`; `not_found`, `unauthenticated`, `expired`, `forbidden`, `unavailable`                                      |
 
 A store that uses credentials (`s3`) can also fail any call with `unauthenticated`, `expired` or `credential_failed` when its key is rejected, lapses or cannot be renewed, and with any `StoreError` a credential source raises.
 
@@ -87,7 +87,7 @@ interface StoreDescription {
   scheme: string; // "file", "https", "s3", ...
   identity: string; // who the store acts as: "anonymous", an OS user, an access key id or caller ARN
   auth: AuthKind; // "none" | "local" | "bearer" | "basic" | "key"
-  operations: Record<StoreOperation, OperationReport>; // { state, learnedBy } for each operation
+  operations: Record<StoreOperation, OperationReport>; // { state, learnedBy, maxExpiresInS? } for each operation
   versioning?: Versioning; // "on" | "off" | "unknown", when the adapter reports it
 }
 ```
@@ -205,7 +205,7 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 
 `StoreAdapter`, `AdapterContext`, `StoreBackend`, `StreamSource` and `PutStreamOptions` are the types for writing an adapter. Their shapes and the guarantees the store adds around a backend: [Adapters](adapters.md#write-your-own-adapter).
 
-`OperationReport` is `{ state: OperationState; learnedBy: LearnedBy }`. `ShareOptions` is `{ expiresInSeconds?: number }`.
+`OperationReport` is `{ state: OperationState; learnedBy: LearnedBy; maxExpiresInS?: number }`; `maxExpiresInS` is the longest link `share` makes, when the backend sets `shareMaxExpiresInS`. `ShareOptions` is `{ expiresInS: number }`, a positive integer. `SharedLink` is `{ url: string; expiresAt: Date; expiresInS: number; limitedBy?: "credential" }`. The store refuses an `expiresInS` that is not a positive integer or exceeds `shareMaxExpiresInS` with `invalid_input`, before the backend is called.
 
 ## Built-in adapters
 

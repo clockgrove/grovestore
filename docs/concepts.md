@@ -45,7 +45,7 @@ try {
 Every store has the same methods. Which of them work depends on the store.
 
 - **Always present:** `describe`, `put`, `get`, `has`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
-- **Present only when the adapter offers them:** `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. None of the built-in adapters offers `share`.
+- **Present only when the adapter offers them:** `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. The `s3` adapter offers `share`; `file` and `https` do not.
 
 ## Integrity
 
@@ -69,6 +69,12 @@ GroveStore hashes every read and compares the result with the hash you asked for
 `file` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
 
 `putStream` needs the hash before the bytes arrive. Use it when the hash is already known, such as a client that sends it with an upload. When it is not, use `putFile` (it hashes the file first) or `put`. A stream you pass to `putStream` is read once.
+
+## Share a blob
+
+`share(hash, { expiresInS })` gives another party a link to read one blob until it expires. `expiresInS` is a positive integer, and the result is a `SharedLink`: `url`, `expiresAt`, `expiresInS` and, when the link is shorter than asked, `limitedBy`. The store refuses an `expiresInS` that is not a positive integer, or that exceeds the adapter's longest link (`maxExpiresInS` in `describe().operations.share`), with `invalid_input`.
+
+An `s3` store signs a `GetObject` URL (SigV4), after it finds the blob (`not_found` when absent). A plain GET with no headers reads it, from a browser or any HTTP client. The longest link is 604800 s (7 days). A credential that lapses sooner shortens the link to the credential's remaining whole seconds, and the link says so: `limitedBy` is `"credential"`, and `expiresInS` and `expiresAt` hold the shorter life. A credential with under 1 s left fails `expired`. Until a call or a credential answer says more, the `s3` store reports `share` as `unknown`.
 
 ## describe(): what this store lets you do
 

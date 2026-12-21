@@ -41,7 +41,7 @@ npm install @clockgrove/grovestore
 For `s3://` stores, also install the AWS SDK at the exact version GroveStore is built against:
 
 ```sh
-npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0
+npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0 @aws-sdk/s3-request-presigner@3.1194.0
 ```
 
 Without it, opening an `s3` store fails `unsupported`, and the error message names this command.
@@ -102,11 +102,11 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 ## Adapters
 
-| Scheme     | Backend                  | Operations                        | Auth                      | Extra install                                |
-| ---------- | ------------------------ | --------------------------------- | ------------------------- | -------------------------------------------- |
-| `file://`  | a local folder           | `put` `get` `has` `list` `remove` | `local` (the OS user)     | none                                         |
-| `https://` | any web host (read only) | `get` `has`                       | `none`, never sends one   | none                                         |
-| `s3://`    | AWS S3 or Cloudflare R2  | `put` `get` `has` `list` `remove` | `key` (credential source) | `@aws-sdk/client-s3`, `@aws-sdk/lib-storage` |
+| Scheme     | Backend                  | Operations                                | Auth                      | Extra install                                                                 |
+| ---------- | ------------------------ | ----------------------------------------- | ------------------------- | ----------------------------------------------------------------------------- |
+| `file://`  | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)     | none                                                                          |
+| `https://` | any web host (read only) | `get` `has`                               | `none`, never sends one   | none                                                                          |
+| `s3://`    | AWS S3 or Cloudflare R2  | `put` `get` `has` `list` `remove` `share` | `key` (credential source) | `@aws-sdk/client-s3`, `@aws-sdk/lib-storage`, `@aws-sdk/s3-request-presigner` |
 
 All three use the same layout, `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL can be read through `https://`. URI forms and the exact behavior of each adapter: [docs/adapters.md](docs/adapters.md).
 
