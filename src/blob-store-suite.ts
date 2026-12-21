@@ -44,6 +44,9 @@ export function withStoreFaults(
       check({ operation: "open" });
       const backend = await adapter.open(uri, context);
       const wrapped: StoreBackend = {
+        ...(backend.shareMaxExpiresInS === undefined
+          ? {}
+          : { shareMaxExpiresInS: backend.shareMaxExpiresInS }),
         async describe() {
           check({ operation: "describe" });
           return backend.describe();
@@ -130,6 +133,7 @@ export interface StoreSuiteOptions {
   /** Writes raw bytes under a hash, bypassing the store: needed for read-only stores and to plant wrong bytes. */
   place?: (hash: string, bytes: Uint8Array) => Promise<void>;
   credentialSources?: CredentialSource[];
+  /** Reads the https adapter's requests and any shared link the suite follows. */
   fetch?: typeof fetch;
 }
 
@@ -248,6 +252,13 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           assert(STATES.includes(report.state), `${op} state ${report.state} is invalid`);
           assert(LEARNED.includes(report.learnedBy), `${op} learnedBy ${report.learnedBy} invalid`);
         }
+        const max = description.operations.share.maxExpiresInS;
+        if (max !== undefined) {
+          assert(
+            Number.isSafeInteger(max) && max > 0,
+            `share maxExpiresInS ${max} is not a positive integer`,
+          );
+        }
         for (const op of ["list", "remove", "share"] as const) {
           const offered = typeof store[op] === "function";
           const state = description.operations[op].state;
@@ -336,6 +347,65 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         assert((await store.remove(hash)) === true, "remove of a present blob was not true");
         assert((await store.has(hash)) === false, "has is true after remove");
         assert((await store.remove(hash)) === false, "second remove was not false");
+      },
+    ],
+    [
+      "share",
+      async () => {
+        const store = await open();
+        if (!store.share) throw new Skip("the store offers no share");
+        const share = store.share.bind(store);
+        const bytes = dataFor("share", 48);
+        const hash = await seed(store, bytes);
+        const before = Date.now();
+        const link = await share(hash, { expiresInS: 60 });
+        const protocol = new URL(link.url).protocol;
+        assert(protocol === "http:" || protocol === "https:", `link ${link.url} is not http(s)`);
+        assert(
+          Number.isInteger(link.expiresInS) && link.expiresInS >= 1 && link.expiresInS <= 60,
+          `link expiresInS ${link.expiresInS} is not an integer in 1..60`,
+        );
+        assert(link.expiresAt instanceof Date, "link expiresAt is not a Date");
+        assert(link.expiresAt.getTime() > Date.now(), "link expiresAt is not in the future");
+        assert(
+          link.expiresAt.getTime() <= before + 60_000 + 5_000,
+          "link expiresAt is later than 60 seconds ahead",
+        );
+        if (link.expiresInS < 60) {
+          assert(
+            link.limitedBy === "credential",
+            "a shorter link does not say limitedBy credential",
+          );
+        } else {
+          assert(
+            link.limitedBy === undefined,
+            `a full-length link says limitedBy ${link.limitedBy}`,
+          );
+        }
+        const response = await (options.fetch ?? fetch)(link.url);
+        assert(response.ok, `reading the link gave status ${response.status}`);
+        assert(
+          same(new Uint8Array(await response.arrayBuffer()), bytes),
+          "the link served different bytes",
+        );
+        await rejectsWith("not_found", "share of an absent blob", () =>
+          share(sha256(dataFor("share absent", 8)), {
+            expiresInS: 60,
+          }),
+        );
+        await rejectsWith("invalid_input", "share with expiresInS 0", () =>
+          share(hash, { expiresInS: 0 }),
+        );
+        const max = (await store.describe()).operations.share.maxExpiresInS;
+        if (typeof max === "number") {
+          assert(
+            Number.isSafeInteger(max) && max > 0,
+            `maxExpiresInS ${max} is not a positive integer`,
+          );
+          await rejectsWith("invalid_input", "share past the store's longest link", () =>
+            share(hash, { expiresInS: max + 1 }),
+          );
+        }
       },
     ],
     [

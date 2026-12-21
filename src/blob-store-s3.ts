@@ -13,34 +13,43 @@ import type {
 import { StoreError } from "./blob-store.ts";
 
 export const S3_SDK_VERSION = "3.1194.0";
-export const S3_SDK_PACKAGES = ["@aws-sdk/client-s3", "@aws-sdk/lib-storage"] as const;
+export const S3_SDK_PACKAGES = [
+  "@aws-sdk/client-s3",
+  "@aws-sdk/lib-storage",
+  "@aws-sdk/s3-request-presigner",
+] as const;
 
 const INSTALL = `npm install --save-exact ${S3_SDK_PACKAGES.map((name) => `${name}@${S3_SDK_VERSION}`).join(" ")}`;
 const HASH = /^[0-9a-f]{64}$/;
 const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle"]);
-const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove"];
+const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share"];
+// SigV4's longest presigned URL: 7 days.
+const SHARE_MAX_EXPIRES_IN_S = 604800;
 
 type ClientModule = typeof import("@aws-sdk/client-s3");
 type StorageModule = typeof import("@aws-sdk/lib-storage");
+type PresignerModule = typeof import("@aws-sdk/s3-request-presigner");
 type Client = import("@aws-sdk/client-s3").S3Client;
 type KeyAnswer = Extract<CredentialAnswer, { kind: "key" }>;
 
 interface Sdk {
   s3: ClientModule;
   storage: StorageModule;
+  presigner: PresignerModule;
 }
 
 async function loadSdk(): Promise<Sdk> {
   try {
     const s3 = await import("@aws-sdk/client-s3");
     const storage = await import("@aws-sdk/lib-storage");
-    return { s3, storage };
+    const presigner = await import("@aws-sdk/s3-request-presigner");
+    return { s3, storage, presigner };
   } catch (cause) {
     const code = (cause as { code?: string } | null)?.code;
     if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
     throw new StoreError(
       "unsupported",
-      `An s3 store needs ${S3_SDK_PACKAGES.join(" and ")} ${S3_SDK_VERSION}; install them with: ${INSTALL}`,
+      `An s3 store needs ${S3_SDK_PACKAGES.slice(0, -1).join(", ")} and ${S3_SDK_PACKAGES.at(-1)} ${S3_SDK_VERSION}; install them with: ${INSTALL}`,
       {
         details: {
           packages: S3_SDK_PACKAGES.map((name) => ({ name, version: S3_SDK_VERSION })),
@@ -443,6 +452,7 @@ async function openBackend(
   }
 
   return {
+    shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
     async describe() {
       let identity = current.id;
       if (!hasEndpoint) {
@@ -492,6 +502,49 @@ async function openBackend(
         }
         token = page.NextContinuationToken;
       } while (token !== undefined);
+    },
+    async share(hash, { expiresInS }) {
+      if (!(await exists(hash, "share"))) {
+        throw new StoreError("not_found", `The blob ${hash} is not in ${shown}`, {
+          details: { store: shown, operation: "share", identity: current.id, hash },
+        });
+      }
+      try {
+        await credentials();
+      } catch (error) {
+        throw fail(error, "share");
+      }
+      const now = Date.now();
+      let granted = expiresInS;
+      let limited = false;
+      if (current.expiresAt !== undefined) {
+        const remaining = Math.floor((current.expiresAt.getTime() - now) / 1000);
+        if (remaining < 1) {
+          throw new StoreError("expired", expiredMessage(shown, "share", current.id), {
+            details: { store: shown, operation: "share", identity: current.id },
+          });
+        }
+        if (remaining < expiresInS) {
+          granted = remaining;
+          limited = true;
+        }
+      }
+      let url: string;
+      try {
+        url = await sdk.presigner.getSignedUrl(
+          client,
+          new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: keyOf(hash) }),
+          { expiresIn: granted, signingDate: new Date(now) },
+        );
+      } catch (error) {
+        throw fail(error, "share");
+      }
+      return {
+        url,
+        expiresAt: new Date(now + granted * 1000),
+        expiresInS: granted,
+        ...(limited ? { limitedBy: "credential" as const } : {}),
+      };
     },
     async remove(hash) {
       if (!(await exists(hash, "remove"))) return false;

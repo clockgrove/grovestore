@@ -166,6 +166,51 @@ export class S3Stub {
     return this.requests.filter((r) => r.operation === operation);
   }
 
+  /** A `fetch` that serves a presigned GET of a held object; an expired or unsigned link is refused. */
+  fetch: typeof fetch = async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const query = url.searchParams;
+    const missing = [
+      "X-Amz-Algorithm",
+      "X-Amz-Credential",
+      "X-Amz-Date",
+      "X-Amz-Expires",
+      "X-Amz-SignedHeaders",
+      "X-Amz-Signature",
+    ].filter((name) => !query.has(name));
+    if (missing.length > 0) {
+      return this.#xml(403, "AccessDenied", `The link lacks ${missing.join(", ")}`);
+    }
+    const issued = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/.exec(query.get("X-Amz-Date") ?? "");
+    if (!issued) return this.#xml(403, "AccessDenied", "X-Amz-Date is not a SigV4 date");
+    const [year, month, day, hour, minute, second] = issued.slice(1).map(Number) as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    const expires =
+      Date.UTC(year, month - 1, day, hour, minute, second) +
+      Number(query.get("X-Amz-Expires")) * 1000;
+    if (Date.now() > expires) return this.#xml(403, "AccessDenied", "Request has expired");
+    const { key } = this.#route(
+      { method: "GET", hostname: url.hostname, path: url.pathname, headers: {} },
+      {},
+    );
+    const object = this.objects.get(key);
+    if (!object) return this.#xml(404, "NoSuchKey", "The specified key does not exist.");
+    return new Response(new Uint8Array(object.bytes), { status: 200 });
+  };
+
+  #xml(status: number, code: string, message: string): Response {
+    return new Response(
+      `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code><Message>${escapeXml(message)}</Message></Error>`,
+      { status, headers: { "content-type": "application/xml" } },
+    );
+  }
+
   updateHttpClientConfig(): void {}
   httpHandlerConfigs(): Record<string, never> {
     return {};

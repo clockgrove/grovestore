@@ -78,6 +78,7 @@ for (const profile of PROFILES) {
       uri: uriFor(profile),
       credentialSources: [keySource()],
       place: async (hash, bytes) => stub.plant(objectKey(hash), bytes),
+      fetch: stub.fetch,
     });
     const detail = report.checks.map((c) => `${c.name}: ${c.status} ${c.error ?? ""}`).join("\n");
     assert.equal(report.passed, true, detail);
@@ -687,3 +688,84 @@ test("a getStream of more than 1 MiB arrives in several chunks and putFile and g
     await cleanup(dir);
   }
 });
+
+for (const profile of PROFILES) {
+  const linkOf = async (store: BlobStore, hash: string, expiresInS: number) => {
+    assert.ok(store.share);
+    const link = await store.share(hash, { expiresInS });
+    return { link, url: new URL(link.url) };
+  };
+
+  test(`${profile}: share signs a GET link for the blob's key with the expiry asked`, async () => {
+    const { stub, store } = await open(profile);
+    const bytes = data(300, 40);
+    const hash = await store.put(bytes);
+    const before = Date.now();
+    const { link, url } = await linkOf(store, hash, 900);
+    const key = objectKey(hash);
+    if (profile === "aws") {
+      assert.equal(url.hostname.split(".")[0], "bucket");
+      assert.equal(url.pathname, `/${key}`);
+    } else {
+      assert.ok(
+        url.hostname === "bucket.acct.r2.cloudflarestorage.com" ||
+          url.pathname === `/bucket/${key}`,
+      );
+      assert.ok(url.pathname.endsWith(`/${key}`));
+    }
+    assert.equal(url.searchParams.get("X-Amz-Expires"), "900");
+    assert.equal(url.searchParams.get("X-Amz-SignedHeaders"), "host");
+    assert.equal(link.expiresInS, 900);
+    assert.equal("limitedBy" in link, false);
+    assert.ok(Math.abs(link.expiresAt.getTime() - (before + 900_000)) < 5000);
+    const answer = await stub.fetch(link.url);
+    assert.equal(answer.status, 200);
+    assert.deepEqual(new Uint8Array(await answer.arrayBuffer()), bytes);
+  });
+
+  test(`${profile}: describe reports share as supported with SigV4's seven days`, async () => {
+    const { store } = await open(profile);
+    const { share } = (await store.describe()).operations;
+    assert.notEqual(share.state, "unsupported");
+    assert.equal(share.maxExpiresInS, 604800);
+  });
+
+  test(`${profile}: a link longer than seven days is refused before any request`, async () => {
+    const { stub, store } = await open(profile);
+    const hash = await store.put(data(10, 41));
+    const count = stub.requests.length;
+    assert.ok(store.share);
+    const error = await failure(store.share(hash, { expiresInS: 604801 }));
+    assert.equal(error.kind, "invalid_input");
+    assert.equal(stub.requests.length, count);
+  });
+
+  test(`${profile}: a credential that ends sooner than the link limits it and the result says so`, async () => {
+    const expiresAt = new Date(Date.now() + 120_000);
+    const { store } = await open(profile, { source: keySource({ expiresAt }) });
+    const hash = await store.put(data(10, 42));
+    const { link, url } = await linkOf(store, hash, 3600);
+    assert.equal(link.limitedBy, "credential");
+    assert.ok(link.expiresInS <= 120 && link.expiresInS >= 118, String(link.expiresInS));
+    assert.equal(url.searchParams.get("X-Amz-Expires"), String(link.expiresInS));
+    assert.ok(link.expiresAt.getTime() <= expiresAt.getTime());
+  });
+
+  test(`${profile}: share of a hash the store does not hold is not_found`, async () => {
+    const { store } = await open(profile);
+    assert.ok(store.share);
+    const error = await failure(store.share("0".repeat(64), { expiresInS: 60 }));
+    assert.equal(error.kind, "not_found");
+  });
+
+  test(`${profile}: a link is refused once its time has passed`, async () => {
+    const { stub, store } = await open(profile);
+    const hash = await store.put(data(10, 43));
+    const { link } = await linkOf(store, hash, 1);
+    assert.equal((await stub.fetch(link.url)).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 2100));
+    const late = await stub.fetch(link.url);
+    assert.equal(late.status, 403);
+    assert.match(await late.text(), /Request has expired/);
+  });
+}

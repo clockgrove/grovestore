@@ -11,7 +11,7 @@ import { cleanup, tempDir } from "./helpers/fixture.ts";
 const run = promisify(execFile);
 const entry = pathToFileURL(resolve(import.meta.dirname, "../src/index.ts")).href;
 const INSTALL =
-  "npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0";
+  "npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0 @aws-sdk/s3-request-presigner@3.1194.0";
 
 const prelude = (missing: boolean) => `
 import { registerHooks } from "node:module";
@@ -41,13 +41,17 @@ async function child(script: string): Promise<unknown> {
   return JSON.parse(stdout);
 }
 
-test("the SDK version in the adapter is the pinned version of both peers", async () => {
+test("the SDK version in the adapter is the pinned version of all three peers", async () => {
   const manifest = JSON.parse(await readFile(join(import.meta.dirname, "../package.json"), "utf8"));
   assert.equal(S3_SDK_VERSION, "3.1194.0");
-  assert.deepEqual([...S3_SDK_PACKAGES], ["@aws-sdk/client-s3", "@aws-sdk/lib-storage"]);
+  assert.deepEqual(
+    [...S3_SDK_PACKAGES],
+    ["@aws-sdk/client-s3", "@aws-sdk/lib-storage", "@aws-sdk/s3-request-presigner"],
+  );
   assert.deepEqual(manifest.peerDependencies, {
     "@aws-sdk/client-s3": S3_SDK_VERSION,
     "@aws-sdk/lib-storage": S3_SDK_VERSION,
+    "@aws-sdk/s3-request-presigner": S3_SDK_VERSION,
   });
 });
 
@@ -66,6 +70,7 @@ console.log(JSON.stringify({
   afterImport, afterFile, got, scheme: s3.uri,
   afterS3: resolved.includes("@aws-sdk/client-s3"),
   libStorage: resolved.includes("@aws-sdk/lib-storage"),
+  presigner: resolved.includes("@aws-sdk/s3-request-presigner"),
 }));
 `);
     assert.deepEqual(result, {
@@ -75,6 +80,7 @@ console.log(JSON.stringify({
       scheme: "s3://bucket/p",
       afterS3: true,
       libStorage: true,
+      presigner: true,
     });
   } finally {
     await cleanup(dir);
@@ -93,11 +99,12 @@ console.log(JSON.stringify({ error }));
 `)) as { error: { kind: string; message: string; details: unknown } };
   assert.deepEqual(result.error, {
     kind: "unsupported",
-    message: `An s3 store needs @aws-sdk/client-s3 and @aws-sdk/lib-storage 3.1194.0; install them with: ${INSTALL}`,
+    message: `An s3 store needs @aws-sdk/client-s3, @aws-sdk/lib-storage and @aws-sdk/s3-request-presigner 3.1194.0; install them with: ${INSTALL}`,
     details: {
       packages: [
         { name: "@aws-sdk/client-s3", version: "3.1194.0" },
         { name: "@aws-sdk/lib-storage", version: "3.1194.0" },
+        { name: "@aws-sdk/s3-request-presigner", version: "3.1194.0" },
       ],
       install: INSTALL,
     },

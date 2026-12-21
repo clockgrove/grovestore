@@ -63,7 +63,11 @@ for (const profile of ["aws", "r2"] as S3Profile[]) {
     for (const op of ["put", "list", "remove"] as const) {
       assert.deepEqual(ops[op], { state: "denied", learnedBy: "credential" });
     }
-    assert.deepEqual(ops.share, { state: "unsupported", learnedBy: "adapter" });
+    assert.deepEqual(ops.share, {
+      state: "denied",
+      learnedBy: "credential",
+      maxExpiresInS: 604800,
+    });
   });
 
   test(`${profile}: refused and successful calls are learned by probe`, async () => {
@@ -88,8 +92,11 @@ for (const profile of ["aws", "r2"] as S3Profile[]) {
     const { store } = await openS3();
     const before = await operationsOf(store);
     for (const op of STORE_OPERATIONS) {
-      if (op === "share") continue;
-      assert.deepEqual(before[op], { state: "unknown", learnedBy: "adapter" });
+      const expected = { state: "unknown", learnedBy: "adapter" };
+      assert.deepEqual(
+        before[op],
+        op === "share" ? { ...expected, maxExpiresInS: 604800 } : expected,
+      );
     }
     assert.equal(await store.has("0".repeat(64)), false);
     assert.deepEqual((await operationsOf(store)).has, { state: "allowed", learnedBy: "probe" });

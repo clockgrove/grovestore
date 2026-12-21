@@ -36,7 +36,7 @@ test("the store suite passes the file adapter", async (t) => {
     assert.equal(statusOf(report, "wrong bytes"), "passed");
     assert.equal(statusOf(report, "list"), "passed");
     assert.equal(statusOf(report, "remove"), "passed");
-    assert.deepEqual(report.skipped, ["put unsupported"]);
+    assert.deepEqual(report.skipped, ["put unsupported", "share"]);
     t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
   } finally {
     await cleanup(dir);
@@ -65,7 +65,7 @@ test("the store suite passes the https adapter against a stubbed server", async 
   assert.equal(statusOf(report, "put unsupported"), "passed");
   assert.equal(statusOf(report, "wrong bytes"), "passed");
   assert.equal(statusOf(report, "list"), "skipped");
-  assert.deepEqual(report.skipped, ["list", "remove", "put stream", "stream mismatch"]);
+  assert.deepEqual(report.skipped, ["list", "remove", "share", "put stream", "stream mismatch"]);
   t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
 });
 
@@ -84,12 +84,65 @@ test("the https suite skips the checks that need seeding when nothing can place 
     "wrong bytes",
     "list",
     "remove",
+    "share",
     "put stream",
     "stream mismatch",
     "get stream",
     "files",
   ]);
   t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
+});
+
+function memoryShareAdapter(wrongLink: boolean) {
+  const blobs = new Map<string, Uint8Array>();
+  const adapter: StoreAdapter = {
+    scheme: "mem",
+    open: () => ({
+      async describe() {
+        return { identity: "memory", auth: "none" };
+      },
+      async get(hash) {
+        const found = blobs.get(hash);
+        if (!found) throw new StoreError("not_found", "absent");
+        return found;
+      },
+      async has(hash) {
+        return blobs.has(hash);
+      },
+      async put(hash, bytes) {
+        blobs.set(hash, bytes);
+      },
+      shareMaxExpiresInS: 3600,
+      async share(hash, { expiresInS }) {
+        if (!blobs.has(hash)) throw new StoreError("not_found", "absent");
+        const target = wrongLink ? ([...blobs.keys()].find((k) => k !== hash) ?? "none") : hash;
+        return {
+          url: `https://links.test/${target}?e=${expiresInS}`,
+          expiresAt: new Date(Date.now() + expiresInS * 1000),
+          expiresInS,
+        };
+      },
+    }),
+  };
+  const serve: typeof fetch = async (input) => {
+    const bytes = blobs.get(new URL(String(input)).pathname.slice(1));
+    return bytes ? new Response(bytes) : new Response("missing", { status: 404 });
+  };
+  return { adapter, serve, blobs };
+}
+
+test("the store suite checks a store that shares links", async () => {
+  const { adapter, serve } = memoryShareAdapter(false);
+  const report = await runStoreSuite({ adapter, uri: "mem://x", fetch: serve });
+  assert.equal(statusOf(report, "share"), "passed", describeReport(report));
+});
+
+test("the store suite fails a share whose link serves other bytes", async () => {
+  const { adapter, serve, blobs } = memoryShareAdapter(true);
+  const other = new Uint8Array([1, 2, 3]);
+  blobs.set("f".repeat(64), other);
+  const report = await runStoreSuite({ adapter, uri: "mem://x", fetch: serve });
+  assert.equal(statusOf(report, "share"), "failed", describeReport(report));
 });
 
 /** A file-backed adapter with one deliberate defect applied to its backend. */

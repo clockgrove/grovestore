@@ -36,7 +36,8 @@
   },
   "peerDependencies": {
     "@aws-sdk/client-s3": "3.1194.0",
-    "@aws-sdk/lib-storage": "3.1194.0"
+    "@aws-sdk/lib-storage": "3.1194.0",
+    "@aws-sdk/s3-request-presigner": "3.1194.0"
   },
   "peerDependenciesMeta": {
     "@aws-sdk/client-s3": {
@@ -44,11 +45,15 @@
     },
     "@aws-sdk/lib-storage": {
       "optional": true
+    },
+    "@aws-sdk/s3-request-presigner": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "3.1194.0",
     "@aws-sdk/lib-storage": "3.1194.0",
+    "@aws-sdk/s3-request-presigner": "3.1194.0",
     "@biomejs/biome": "2.6.10",
     "@types/node": "26.6.12",
     "typescript": "7.0.2"

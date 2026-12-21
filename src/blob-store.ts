@@ -51,6 +51,8 @@ export type LearnedBy = "adapter" | "probe" | "credential";
 export interface OperationReport {
   state: OperationState;
   learnedBy: LearnedBy;
+  /** Only on `share`: the longest link, in seconds, the store can sign. */
+  maxExpiresInS?: number;
 }
 export type CredentialKind = "bearer" | "basic" | "key";
 export type AuthKind = "none" | "local" | CredentialKind;
@@ -67,7 +69,18 @@ export interface StoreDescription {
 }
 
 export interface ShareOptions {
-  expiresInSeconds?: number;
+  /** How long the link should last, in seconds: a positive safe integer. */
+  expiresInS: number;
+}
+
+/** A time-limited link another party can read a blob from. */
+export interface SharedLink {
+  url: string;
+  expiresAt: Date;
+  /** The life the link was signed for, in seconds. */
+  expiresInS: number;
+  /** Present only when the link is shorter than asked because the credential that signs it expires sooner; the link then expires with the credential. */
+  limitedBy?: "credential";
 }
 
 export interface PutStreamOptions {
@@ -99,7 +112,7 @@ export interface BlobStore {
   getFile(hash: string, path: string): Promise<void>;
   list?(): AsyncIterable<string>;
   remove?(hash: string): Promise<boolean>;
-  share?(hash: string, options?: ShareOptions): Promise<string>;
+  share?(hash: string, options: ShareOptions): Promise<SharedLink>;
 }
 
 /** What an adapter returns from open(); the registry wraps it into a BlobStore. */
@@ -121,7 +134,9 @@ export interface StoreBackend {
   getStream?(hash: string): Promise<ReadableStream<Uint8Array>>;
   list?(): AsyncIterable<string>;
   remove?(hash: string): Promise<boolean>;
-  share?(hash: string, options: ShareOptions): Promise<string>;
+  share?(hash: string, options: ShareOptions): Promise<SharedLink>;
+  /** The longest link, in seconds, the backend can sign. */
+  shareMaxExpiresInS?: number;
 }
 
 export interface CredentialRequest {
@@ -363,6 +378,9 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         operations[op] = !implemented[op]
           ? { state: "unsupported", learnedBy: "adapter" }
           : (seen ?? said ?? { state: "unknown", learnedBy: "adapter" });
+        if (op === "share" && implemented[op] && backend.shareMaxExpiresInS !== undefined) {
+          operations[op] = { ...operations[op], maxExpiresInS: backend.shareMaxExpiresInS };
+        }
       }
       return {
         uri: shown,
@@ -514,8 +532,24 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
     };
   }
   if (share) {
-    store.share = async (hash, options = {}) => {
+    store.share = async (hash, options) => {
       checkHash(hash);
+      const expiresInS = options?.expiresInS;
+      if (typeof expiresInS !== "number" || !Number.isSafeInteger(expiresInS) || expiresInS < 1) {
+        throw new StoreError("invalid_input", "share takes expiresInS, a positive integer", {
+          details: { operation: "share", expiresInS },
+        });
+      }
+      const max = backend.shareMaxExpiresInS;
+      if (max !== undefined && expiresInS > max) {
+        throw new StoreError(
+          "invalid_input",
+          `share cannot sign a link longer than ${max} seconds`,
+          {
+            details: { operation: "share", expiresInS, maxExpiresInS: max },
+          },
+        );
+      }
       return learn("share", () => guarded(() => share.call(backend, hash, options)));
     };
   }
