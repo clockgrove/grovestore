@@ -1,6 +1,6 @@
 {
   "name": "@clockgrove/grovestore",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Content-addressed storage for Node.js: one verified store API over local folders, HTTPS reads, and AWS S3 and Cloudflare R2 buckets, with typed errors, credential sources and a conformance suite.",
   "license": "MIT",
   "repository": {
