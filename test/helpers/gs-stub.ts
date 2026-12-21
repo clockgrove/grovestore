@@ -46,7 +46,7 @@ export async function gsStub(t: TestContext) {
         session.crc.update(chunk);
         await appendFile(path, chunk);
       }
-      if (session.size && req.headers["content-range"]?.endsWith("/*")) {
+      if (req.headers["content-range"]?.match(/^bytes \d+-\d+\/\*$/)) {
         res.writeHead(308, { Range: `bytes=0-${session.size - 1}` });
         res.end();
         return;

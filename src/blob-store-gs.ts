@@ -103,6 +103,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
       checkExpiry("open");
       const client = new Storage({
         apiEndpoint,
+        retryOptions: { autoRetry: false },
         projectId: answer.projectId,
         useAuthWithCustomEndpoint: apiEndpoint !== undefined,
         credentials: { client_email: answer.clientEmail, private_key: answer.privateKey },
@@ -173,11 +174,11 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           return new Uint8Array(await new Response(await getStream(hash)).arrayBuffer());
         },
         getStream,
-        async putStream(hash, source, { size }) {
+        async putStream(hash, source) {
           try {
-            // Bound the SDK's resumable retry cache. An empty object has no byte range.
+            // A single streaming request avoids retaining previous chunk requests for retries.
             const writer = file(hash, "put").createWriteStream({
-              chunkSize: size === 0 ? undefined : 2 * 1024 * 1024,
+              resumable: true,
               preconditionOpts: { ifGenerationMatch: 0 },
               metadata: { contentType: "application/octet-stream" },
             });
