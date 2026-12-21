@@ -130,7 +130,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 
 ## Status
 
-GroveStore 0.1.1 is 0.x: a minor release may change the API, a patch release does not. It runs on Node 26 or later on Linux, macOS and Windows. The built-in adapters are `file`, `https` (read only) and `s3`.
+GroveStore 0.2.0 is 0.x: a minor release may change the API, a patch release does not. It runs on Node 26 or later on Linux, macOS and Windows. The built-in adapters are `file`, `https` (read only) and `s3`.
 
 ## License
 
