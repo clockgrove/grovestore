@@ -282,7 +282,10 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           );
         }
         for (const op of ["list", "remove", "share"] as const) {
-          const offered = typeof store[op] === "function";
+          const offered =
+            typeof store[op] === "function" ||
+            (op === "list" && !!store.listEntries) ||
+            (op === "remove" && !!store.removeIf);
           const state = description.operations[op].state;
           assert(offered || state === "unsupported", `${op} is absent but reported ${state}`);
           assert(!offered || state !== "unsupported", `${op} is offered but reported unsupported`);
@@ -347,19 +350,21 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       "list",
       async () => {
         const store = await open();
-        if (!store.list) throw new Skip("the store offers no list");
+        if (!store.list && !store.listEntries) throw new Skip("the store offers no list");
         const hashes = [
           await seed(store, dataFor("list 1", 20)),
           await seed(store, dataFor("list 2", 21)),
         ];
-        const listed: string[] = [];
-        for await (const hash of store.list()) listed.push(hash);
-        for (const hash of hashes) assert(listed.includes(hash), `list misses ${hash}`);
         if (store.listEntries) {
           for (const hash of hashes) await observe(store, hash);
         }
-        for (const hash of listed) {
-          assert(/^[0-9a-f]{64}$/.test(hash), `list yielded ${hash}, not 64 lowercase hex`);
+        if (store.list) {
+          const listed: string[] = [];
+          for await (const hash of store.list()) listed.push(hash);
+          for (const hash of hashes) assert(listed.includes(hash), `list misses ${hash}`);
+          for (const hash of listed) {
+            assert(/^[0-9a-f]{64}$/.test(hash), `list yielded ${hash}, not 64 lowercase hex`);
+          }
         }
       },
     ],
@@ -367,18 +372,22 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       "remove",
       async () => {
         const store = await open();
-        if (!store.remove) throw new Skip("the store offers no remove");
-        const hash = await seed(store, dataFor("remove", 24));
-        assert((await store.remove(hash)) === true, "remove of a present blob was not true");
-        assert((await store.has(hash)) === false, "has is true after remove");
-        assert((await store.remove(hash)) === false, "second remove was not false");
+        if (!store.remove && !store.removeIf) throw new Skip("the store offers no remove");
+        if (store.remove) {
+          const hash = await seed(store, dataFor("remove", 24));
+          assert((await store.remove(hash)) === true, "remove of a present blob was not true");
+          assert((await store.has(hash)) === false, "has is true after remove");
+          assert((await store.remove(hash)) === false, "second remove was not false");
+        }
         if (!store.removeIf) return;
         const bytes = dataFor("guarded remove", 24);
         const target = await seed(store, bytes);
-        let identity = await observe(store, target);
-        const early = await store.removeIf(target, { notWrittenAfter: identity.modifiedAt - 1 });
+        let identity = store.listEntries ? await observe(store, target) : undefined;
+        const early = await store.removeIf(target, {
+          notWrittenAfter: identity ? identity.modifiedAt - 1 : -Number.MAX_VALUE,
+        });
         assert(early.status === "kept" && early.reason === "newer", "removeIf ignored the cutoff");
-        if (place) {
+        if (place && identity) {
           // S3 reports whole seconds and a duplicate put can leave the object untouched.
           await new Promise((resolve) => setTimeout(resolve, 1100));
           await place(target, bytes);
@@ -390,7 +399,10 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           assert(same(await store.get(target), bytes), "rewritten bytes did not survive removeIf");
           identity = await observe(store, target);
         }
-        const result = await store.removeIf(target, { unchangedSince: identity });
+        const result = await store.removeIf(
+          target,
+          identity ? { unchangedSince: identity } : { notWrittenAfter: Number.MAX_VALUE },
+        );
         assert(result.status === "removed", "removeIf kept the unchanged blob");
         assert(!(await store.has(target)), "has is true after removeIf");
       },

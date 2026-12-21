@@ -231,7 +231,7 @@ console.log(report.checks.length); // 14
 console.log(report.skipped.join(", ")); // put unsupported, share
 ```
 
-The suite needs a `uri` it may write to when the adapter takes writes. Give `place` for a read-only store (the suite cannot seed it otherwise) and to let the suite check `hash_mismatch` with planted bytes. For [guarded removal](reference.md#guarded-removal), `place` must overwrite an existing blob even when the bytes match. A check that needs something the store lacks is `skipped`, with the reason in its `error`. The checks:
+The suite needs a `uri` it may write to when the adapter takes writes. Give `place` for a read-only store (the suite cannot seed it otherwise) and to let the suite check `hash_mismatch` with planted bytes. The suite checks `listEntries` and `removeIf` even when `list` and `remove` are absent. With `removeIf` alone it checks both cutoff outcomes. For [guarded removal](reference.md#guarded-removal), `place` must overwrite an existing blob even when the bytes match. A check that needs something the store lacks is `skipped`, with the reason in its `error`. The checks:
 
 | Check              | Proves                                                                                                                                                                                       |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -242,7 +242,7 @@ The suite needs a `uri` it may write to when the adapter takes writes. Give `pla
 | `put unsupported`  | a store without writes fails `put` with `unsupported` (skipped when it takes writes)                                                                                                         |
 | `wrong bytes`      | planted wrong bytes fail `get` with `hash_mismatch` (needs `place`)                                                                                                                          |
 | `list`             | `list` yields what was stored, as 64-character hashes. When available, `listEntries` gives each a modification time                                                                          |
-| `remove`           | `remove` answers `true`, then `false`, and the blob is gone. When available, `removeIf` respects a cutoff, keeps a rewrite (needs `place`) and deletes an unchanged blob                     |
+| `remove`           | `remove` answers `true`, then `false`, and the blob is gone. When available, `removeIf` respects a cutoff, keeps a rewrite (needs `place` and `listEntries`) and deletes an unchanged blob                     |
 | `put stream`       | `putStream` stores 0 B, 1 B and 1 MiB blobs                                                                                                                                                  |
 | `stream mismatch`  | wrong bytes or a wrong size fail `hash_mismatch` and leave the key empty or unchanged                                                                                                        |
 | `share`            | a shared link reads back the exact bytes; an absent hash fails `not_found`; an `expiresInS` of 0, or above `maxExpiresInS`, fails `invalid_input` (skipped when the store offers no `share`) |

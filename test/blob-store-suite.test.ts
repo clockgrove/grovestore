@@ -165,6 +165,39 @@ async function suiteOn(adapter: StoreAdapter) {
   }
 }
 
+test("the suite checks listEntries and removeIf without plain list or remove", async () => {
+  const dir = await tempDir("suite-guarded");
+  try {
+    for (const defect of ["list", "remove"] as const) {
+      const adapter = broken((backend) => {
+        delete backend.list;
+        delete backend.remove;
+        if (defect === "list") {
+          backend.listEntries = () => {
+            throw new StoreError("unavailable", "broken listEntries");
+          };
+        } else {
+          backend.removeIf = async () => {
+            throw new StoreError("unavailable", "broken removeIf");
+          };
+        }
+        return backend;
+      });
+      const report = await runStoreSuite({
+        adapter,
+        uri: pathToFileURL(dir).href,
+        place: async (hash, bytes) => {
+          await mkdir(join(dir, "sha256"), { recursive: true });
+          await writeFile(join(dir, "sha256", hash), bytes);
+        },
+      });
+      assert.equal(statusOf(report, defect), "failed", describeReport(report));
+    }
+  } finally {
+    await cleanup(dir);
+  }
+});
+
 test("a store whose has is always true fails the absent check", async () => {
   const report = await suiteOn(broken((b) => ({ ...b, has: async () => true })));
   assert.equal(report.passed, false);
