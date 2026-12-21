@@ -46,6 +46,52 @@ describe("file blob store", () => {
     assert.equal(await store.has(ha), false);
   });
 
+  it("lists file write identities and removes through an inclusive cutoff", async () => {
+    const dir = await fresh();
+    const store = await open(dir);
+    assert.ok(store.listEntries && store.removeIf);
+    const bytes = enc("observed");
+    const hash = await store.put(bytes);
+    const info = await stat(join(dir, "sha256", hash), { bigint: true });
+    const modifiedAt = Number(info.mtimeMs);
+    const { value: entry } = await store.listEntries()[Symbol.asyncIterator]().next();
+    assert.equal(entry?.hash, hash);
+    assert.equal(entry?.identity.modifiedAt, modifiedAt);
+    assert.ok(entry?.identity.generation);
+    assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: modifiedAt - 1 }), {
+      status: "kept",
+      reason: "newer",
+    });
+    assert.deepEqual(
+      await store.removeIf(hash, { unchangedSince: { modifiedAt, generation: "different" } }),
+      { status: "kept", reason: "changed" },
+    );
+    assert.deepEqual(await store.get(hash), bytes);
+    assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: modifiedAt }), {
+      status: "removed",
+    });
+    assert.equal(await store.has(hash), false);
+    assert.deepEqual(await store.removeIf(hash, { unchangedSince: entry.identity }), {
+      status: "kept",
+      reason: "missing",
+    });
+  });
+
+  it("refuses invalid hashes and malformed or ambiguous remove conditions", async () => {
+    const store = await open(await fresh());
+    assert.ok(store.removeIf);
+    const hash = await store.put(enc("guarded"));
+    await assert.rejects(store.removeIf("../bad", { notWrittenAfter: 0 }), kindOf("invalid_input"));
+    for (const guard of [
+      { notWrittenAfter: NaN },
+      { unchangedSince: { modifiedAt: Infinity } },
+      { notWrittenAfter: Date.now(), unchangedSince: { modifiedAt: 0 } },
+    ]) {
+      await assert.rejects(store.removeIf(hash, guard), kindOf("invalid_input"));
+    }
+    assert.equal(await store.has(hash), true);
+  });
+
   it("put is idempotent", async () => {
     const store = await open(await fresh());
     const h1 = await store.put(enc("same"));

@@ -9,6 +9,7 @@ import {
   type BlobStore,
   type CredentialSource,
   STORE_OPERATIONS,
+  StoreError,
   type StoreOperation,
   StoreRegistry,
 } from "../src/blob-store.ts";
@@ -88,6 +89,27 @@ for (const profile of ["aws", "r2"] as S3Profile[]) {
     assert.deepEqual((await operationsOf(store)).list, { state: "allowed", learnedBy: "probe" });
   });
 
+  test(`${profile}: a guarded delete refusal supersedes a successful deletion`, async () => {
+    const { stub, store } = await openS3();
+    assert.ok(store.removeIf);
+    const bytes = enc("guarded");
+    const hash = sha(bytes);
+    const key = `pre/fix/sha256/${hash}`;
+    const condition = { notWrittenAfter: Number.MAX_SAFE_INTEGER };
+    stub.plant(key, bytes);
+    assert.deepEqual(await store.removeIf(hash, condition), { status: "removed" });
+    assert.deepEqual((await operationsOf(store)).remove, { state: "allowed", learnedBy: "probe" });
+    stub.plant(key, bytes);
+    stub.fail("DeleteObject", "AccessDenied");
+    await rejectedForbidden(store.removeIf(hash, condition));
+    assert.deepEqual((await operationsOf(store)).remove, { state: "denied", learnedBy: "probe" });
+    assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: 0 }), {
+      status: "kept",
+      reason: "newer",
+    });
+    assert.deepEqual((await operationsOf(store)).remove, { state: "denied", learnedBy: "probe" });
+  });
+
   test(`${profile}: an answer without operations leaves them unknown until a call`, async () => {
     const { store } = await openS3();
     const before = await operationsOf(store);
@@ -131,4 +153,43 @@ test("file: calls are learned by probe, a refusal wins over the folder probe", a
   }
   assert.deepEqual(await store.get(hash), bytes);
   assert.deepEqual((await operationsOf(store)).get, { state: "allowed", learnedBy: "probe" });
+});
+
+test("guarded methods alone implement list and remove and learn their permissions", async () => {
+  const dir = await tempDir("blob-guarded-");
+  dirs.push(dir);
+  let denyList = false;
+  const store = await new StoreRegistry({ builtIns: false })
+    .registerAdapter({
+      scheme: "file",
+      async open(uri, context) {
+        const backend = await fileAdapter.open(uri, context);
+        delete backend.list;
+        delete backend.remove;
+        const removeIf = backend.removeIf;
+        assert.ok(removeIf);
+        backend.removeIf = async (hash, condition) => {
+          if (denyList)
+            throw new StoreError("forbidden", "list denied", { details: { operation: "list" } });
+          return removeIf.call(backend, hash, condition);
+        };
+        return backend;
+      },
+    })
+    .open(pathToFileURL(dir).href);
+  const before = await operationsOf(store);
+  for (const op of ["list", "remove"] as const) assert.notEqual(before[op].state, "unsupported");
+  assert.ok(store.listEntries && store.removeIf);
+  const hash = await store.put(enc("guarded only"));
+  for await (const entry of store.listEntries()) assert.equal(entry.hash, hash);
+  const condition = { notWrittenAfter: Number.MAX_SAFE_INTEGER };
+  assert.deepEqual(await store.removeIf(hash, condition), { status: "removed" });
+  const after = await operationsOf(store);
+  for (const op of ["list", "remove"] as const)
+    assert.deepEqual(after[op], { state: "allowed", learnedBy: "probe" });
+  denyList = true;
+  await rejectedForbidden(store.removeIf(hash, condition));
+  const denied = await operationsOf(store);
+  assert.deepEqual(denied.list, { state: "denied", learnedBy: "probe" });
+  assert.deepEqual(denied.remove, after.remove);
 });

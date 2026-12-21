@@ -20,6 +20,8 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { fileURLToPath } from "node:url";
 import {
+  checkRemoveCondition,
+  type WriteIdentity,
   type OperationReport,
   type StoreAdapter,
   type StoreBackend,
@@ -94,6 +96,42 @@ async function probe(path: string, mode: number): Promise<"allowed" | "denied"> 
 
 function openRoot(root: string): StoreBackend {
   const dir = join(root, "sha256");
+  async function* list() {
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch (error) {
+      const code = codeOf(error);
+      if (code === "ENOENT" || code === "ENOTDIR") return;
+      throw mapError(error, { path: dir });
+    }
+    for (const name of names.filter((n) => HASH.test(n)).sort()) yield name;
+  }
+  async function remove(hash: string) {
+    try {
+      await unlink(join(dir, hash));
+      return true;
+    } catch (error) {
+      const code = codeOf(error);
+      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      throw mapError(error, { hash });
+    }
+  }
+
+  async function observe(hash: string): Promise<WriteIdentity | undefined> {
+    try {
+      const info = await stat(join(dir, hash), { bigint: true });
+      if (!info.isFile()) return;
+      return {
+        modifiedAt: Number(info.mtimeMs),
+        generation: `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}`,
+      };
+    } catch (error) {
+      if (codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR") return;
+      throw mapError(error, { hash });
+    }
+  }
+
   return {
     async describe() {
       const read = await probe(dir, constants.R_OK | constants.X_OK);
@@ -181,26 +219,20 @@ function openRoot(root: string): StoreBackend {
       }
       return Readable.toWeb(handle.createReadStream()) as ReadableStream<Uint8Array>;
     },
-    async *list() {
-      let names: string[];
-      try {
-        names = await readdir(dir);
-      } catch (error) {
-        const code = codeOf(error);
-        if (code === "ENOENT" || code === "ENOTDIR") return;
-        throw mapError(error, { path: dir });
+    list,
+    remove,
+    async *listEntries() {
+      for await (const hash of list()) {
+        const identity = await observe(hash);
+        if (identity) yield { hash, identity };
       }
-      for (const name of names.filter((n) => HASH.test(n)).sort()) yield name;
     },
-    async remove(hash) {
-      try {
-        await unlink(join(dir, hash));
-        return true;
-      } catch (error) {
-        const code = codeOf(error);
-        if (code === "ENOENT" || code === "ENOTDIR") return false;
-        throw mapError(error, { hash });
-      }
+    async removeIf(hash, condition) {
+      const current = await observe(hash);
+      if (!current) return { status: "kept", reason: "missing" };
+      const reason = checkRemoveCondition(current, condition);
+      if (reason) return { status: "kept", reason };
+      return (await remove(hash)) ? { status: "removed" } : { status: "kept", reason: "missing" };
     },
   };
 }

@@ -70,7 +70,115 @@ async function failure(run: Promise<unknown>): Promise<StoreError> {
 const headerOf = (request: { headers: Record<string, string> }, name: string) =>
   request.headers[name];
 
+test("R2 guards preserve fractional listing timestamps", async () => {
+  const { store, stub } = await open("r2");
+  assert.ok(store.listEntries && store.removeIf);
+  const bytes = data(32, 1);
+  const hash = sha(bytes);
+  const key = objectKey(hash);
+  stub.plant(key, bytes);
+  const object = stub.objects.get(key);
+  assert.ok(object);
+  object.modified = new Date("2026-01-01T00:00:00.670Z");
+  const entries = [];
+  for await (const entry of store.listEntries()) entries.push(entry);
+  const identity = entries[0]?.identity;
+  assert.ok(identity);
+  assert.equal(identity.modifiedAt, object.modified.getTime());
+  assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: identity.modifiedAt - 170 }), {
+    status: "kept",
+    reason: "newer",
+  });
+  assert.deepEqual(await store.get(hash), bytes);
+  assert.deepEqual(await store.removeIf(hash, { unchangedSince: identity }), { status: "removed" });
+  assert.equal(
+    stub.calls("DeleteObject")[0]?.headers["x-amz-if-match-last-modified-time"],
+    undefined,
+  );
+});
+
+test("directory bucket guards keep a same-ETag rewrite between LIST and DELETE", async () => {
+  const stub = createS3Stub("aws");
+  const store = await new StoreRegistry({ builtIns: false })
+    .registerAdapter(createS3Adapter({ requestHandler: stub }))
+    .registerCredentialSource(keySource())
+    .open("s3://bucket--use1-az1--x-s3/pre/fix");
+  assert.ok(store.removeIf);
+  const bytes = data(32, 2);
+  const hash = sha(bytes);
+  const key = objectKey(hash);
+  stub.plant(key, bytes);
+  const object = stub.objects.get(key);
+  assert.ok(object);
+  const observed = object.modified;
+  const handle = stub.handle.bind(stub);
+  stub.handle = (request, options) => {
+    if (request.method === "DELETE") object.modified = new Date(observed.getTime() + 1000);
+    return handle(request, options);
+  };
+  assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: observed.getTime() }), {
+    status: "kept",
+    reason: "changed",
+  });
+  assert.equal(stub.calls("ListObjectsV2")[0]?.query.prefix, "pre/fix/sha256/");
+  const headers = stub.calls("DeleteObject")[0]?.headers;
+  assert.equal(headers?.["if-match"], object.etag);
+  assert.equal(headers?.["x-amz-if-match-last-modified-time"], observed.toUTCString());
+  assert.deepEqual(await store.get(hash), bytes);
+});
+
+test("guarded deletion surfaces OperationAborted conflicts", async () => {
+  const { store, stub } = await open("aws");
+  assert.ok(store.removeIf);
+  const bytes = data(32, 3);
+  const hash = sha(bytes);
+  stub.plant(objectKey(hash), bytes);
+  stub.script("DeleteObject", { status: 409, code: "OperationAborted" });
+  const error = await failure(store.removeIf(hash, { notWrittenAfter: Date.now() }));
+  assert.equal(error.kind, "unavailable");
+  assert.equal(error.details.code, "OperationAborted");
+  assert.deepEqual(await store.get(hash), bytes);
+});
+
 for (const profile of PROFILES) {
+  test(`${profile}: a changed ETag between LIST and DELETE keeps the concurrent write`, async () => {
+    for (const useCutoff of [true, false]) {
+      const { store, stub } = await open(profile);
+      assert.ok(store.listEntries && store.removeIf);
+      const bytes = data(56, 7);
+      const hash = sha(bytes);
+      const key = objectKey(hash);
+      stub.plant(key, data(56, 8));
+      const entries = [];
+      for await (const entry of store.listEntries()) entries.push(entry);
+      const identity = entries[0]?.identity;
+      assert.ok(identity);
+      assert.equal(identity.etag, stub.objects.get(key)?.etag);
+      assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: identity.modifiedAt - 1 }), {
+        status: "kept",
+        reason: "newer",
+      });
+      assert.equal(stub.calls("DeleteObject").length, 0);
+      const handle = stub.handle.bind(stub);
+      stub.handle = (request, options) => {
+        if (request.method === "DELETE") stub.plant(key, bytes);
+        return handle(request, options);
+      };
+      const condition = useCutoff
+        ? { notWrittenAfter: identity.modifiedAt }
+        : { unchangedSince: identity };
+      assert.deepEqual(await store.removeIf(hash, condition), {
+        status: "kept",
+        reason: "changed",
+      });
+      assert.deepEqual(
+        stub.calls("DeleteObject").map((r) => r.headers["if-match"]),
+        [identity.etag],
+      );
+      assert.deepEqual(await store.get(hash), bytes);
+    }
+  });
+
   test(`${profile}: the s3 adapter passes the store suite through the stubbed transport`, async (t) => {
     const stub = createS3Stub(profile);
     const report = await runStoreSuite({
@@ -91,8 +199,16 @@ for (const profile of PROFILES) {
     const keyed = stub.requests.filter((r) => r.key !== "");
     assert.ok(keyed.length > 0);
     for (const request of keyed) assert.match(request.key, /^pre\/fix\/sha256\/[0-9a-f]{64}$/);
-    for (const list of stub.calls("ListObjectsV2"))
-      assert.equal(list.query.prefix, "pre/fix/sha256/");
+    const guardedKeys = stub
+      .calls("DeleteObject")
+      .filter((r) => r.headers["if-match"])
+      .map((r) => r.key);
+    assert.equal(guardedKeys.length, 1);
+    const lists = stub.calls("ListObjectsV2");
+    assert.ok(lists.some((list) => list.query.prefix === guardedKeys[0]));
+    for (const list of lists) {
+      if (list.query.prefix !== guardedKeys[0]) assert.equal(list.query.prefix, "pre/fix/sha256/");
+    }
     assert.ok(stub.calls("PutObject").some((r) => r.status === 200));
   });
 

@@ -161,6 +161,7 @@ export async function startVersityGateway(): Promise<VersityGateway> {
   // Object metadata lives in a sidecar folder outside the root: Windows has no extended attributes,
   // and the same mode on every OS keeps one path under test.
   const sidecar = await tempDir("versitygw-meta");
+  const versions = await tempDir("versitygw-versions");
   const accessKey = randomBytes(8).toString("hex");
   const secretKey = randomBytes(16).toString("hex");
   const port = await freePort();
@@ -169,7 +170,16 @@ export async function startVersityGateway(): Promise<VersityGateway> {
   let exited: string | undefined;
   const child: ChildProcess = spawn(
     exe,
-    ["--port", `127.0.0.1:${port}`, "posix", "--sidecar", sidecar, root],
+    [
+      "--port",
+      `127.0.0.1:${port}`,
+      "posix",
+      "--sidecar",
+      sidecar,
+      "--versioning-dir",
+      versions,
+      root,
+    ],
     {
       env: { ...process.env, ROOT_ACCESS_KEY: accessKey, ROOT_SECRET_KEY: secretKey },
       stdio: ["ignore", "pipe", "pipe"],
@@ -194,13 +204,13 @@ export async function startVersityGateway(): Promise<VersityGateway> {
       await done;
     }
     // The binary is extracted per process (see versitygwBinary); only the verified archive is kept.
-    await cleanup(root, sidecar, exe);
+    await cleanup(root, sidecar, versions, exe);
   };
 
   const deadline = Date.now() + 15000;
   for (;;) {
     if (exited) {
-      await cleanup(root, sidecar, exe);
+      await cleanup(root, sidecar, versions, exe);
       throw new Error(`versitygw ${exited}\n${output}`);
     }
     try {
