@@ -1,0 +1,12 @@
+{
+  "name": "grovestore",
+  "description": "Agent skills for GroveStore",
+  "owner": { "name": "Clockgrove" },
+  "plugins": [
+    {
+      "name": "grovestore",
+      "source": "./",
+      "description": "Store and read files by hash, write a store adapter, and keep Git LFS media in your own store."
+    }
+  ]
+}

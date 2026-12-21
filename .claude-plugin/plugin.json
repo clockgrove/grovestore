@@ -1,0 +1,9 @@
+{
+  "name": "grovestore",
+  "description": "Skills for @clockgrove/grovestore: store and read files by hash, write a store adapter, and keep Git LFS media in your own bucket or folder.",
+  "author": { "name": "Clockgrove" },
+  "homepage": "https://github.com/clockgrove/grovestore",
+  "repository": "https://github.com/clockgrove/grovestore",
+  "license": "MIT",
+  "keywords": ["storage", "s3", "r2", "azure", "gcs", "git-lfs"]
+}

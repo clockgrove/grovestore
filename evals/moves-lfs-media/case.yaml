@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: moves-lfs-media
+expected_outcome: |
+  Correct, ordered steps with grovestore lfs, and a workflow that reads from the bucket.
