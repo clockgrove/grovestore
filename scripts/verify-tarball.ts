@@ -15,7 +15,7 @@ export function isReleaseVersion(version: string): boolean {
   return /^[01]\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version);
 }
 
-/** Installs the tarball into a fresh project, checks how it resolves and runs the README's
+/** Installs the tarball into a fresh project, checks how it resolves, runs its command and the README's
  * `file://` quick start. Returns one line per passed check; throws on the first mismatch. */
 export async function verifyTarball(tarball: string): Promise<string[]> {
   const report: string[] = [];
@@ -62,6 +62,11 @@ export async function verifyTarball(tarball: string): Promise<string[]> {
       throw new Error(`version ${manifest.version} is not a stable 0.x or 1.x release`);
     }
     report.push(`public, version ${manifest.version}`);
+
+    const command = join("node_modules", ".bin", win ? "grovestore.cmd" : "grovestore");
+    const help = await run(command, ["--help"], { cwd: project, shell: win, timeout: 60_000 });
+    if (!help.stdout.startsWith("usage:")) throw new Error("the grovestore command does not run");
+    report.push("runs the grovestore command");
 
     const readme = await readFile(join(installed, "README.md"), "utf8");
     const code = extractBlocks("README.md", readme)
