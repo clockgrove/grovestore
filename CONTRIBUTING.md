@@ -1,6 +1,6 @@
 # Contributing to GroveStore
 
-GroveStore does not accept pull requests from outside contributors. Issues are welcome, and so are private security reports ([SECURITY.md](SECURITY.md)).
+Issues and pull requests are welcome, and so are private security reports ([SECURITY.md](SECURITY.md)). Open an issue before a large change, so we can agree on it first.
 
 Follow semantic versioning. Only a major release may break the public API. Keep minor and patch releases backward compatible.
 
