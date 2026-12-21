@@ -77,7 +77,7 @@ What `openBlobStore` and `StoreRegistry.open` return. Every hash is 64 lowercase
 | `remove?(hash)`                     | `true` when a blob was removed, `false` when there was none                                                                         | `invalid_input`, `forbidden`, `unavailable`                                                                                                                                                                                         |
 | `share?(hash, { expiresInS })`      | a `SharedLink`: a URL another party can read the blob from until it expires                                                         | `invalid_input` for a bad hash or an `expiresInS` that is not a positive integer or exceeds the store's `maxExpiresInS`; `not_found`, `unauthenticated`, `expired`, `forbidden`, `unavailable`                                      |
 
-A store that uses credentials (`az`, `gs` or `s3`) can also fail any call with `unauthenticated`, `expired` or `credential_failed` when its key is rejected, lapses or cannot be renewed, and with any `StoreError` a credential source raises.
+A store that uses credentials (`az`, `gs` or `s3`) can also fail any call with `unauthenticated`, `expired` or `credential_failed` when its credential is rejected, lapses or cannot be renewed, and with any `StoreError` a credential source raises.
 
 `list`, `remove` and `share` exist only when the adapter offers them. Check for the specific method before calling. The operations in `describe()` report permissions for groups of methods.
 
@@ -110,7 +110,7 @@ interface StoreDescription {
   scheme: string; // "file", "https", "s3", ...
   identity: string; // who the store acts as: "anonymous", an OS user, an access key id or caller ARN
   expiresAt?: Date; // credential expiry when reported
-  auth: AuthKind; // "none" | "local" | "bearer" | "basic" | "key" | "keys" | "sas"
+  auth: AuthKind; // "none" | "local" | "bearer" | "basic" | "key" | "keys" | "sas" | "profile" | "identity"
   operations: Record<StoreOperation, OperationReport>; // { state, learnedBy, maxExpiresInS? } for each operation
   versioning?: Versioning; // "on" | "off" | "unknown", when the adapter reports it
 }
@@ -193,7 +193,7 @@ interface CredentialSource {
 interface CredentialRequest {
   scheme: string;
   uri: string; // without credentials
-  accepts: CredentialKind[]; // "bearer" | "basic" | "key" | "keys" | "sas", in the adapter's order of preference
+  accepts: CredentialKind[]; // "bearer" | "basic" | "key" | "keys" | "sas" | "profile" | "identity", in the adapter's order of preference
   operations: StoreOperation[]; // what the adapter will use the credential for
 }
 
@@ -209,6 +209,17 @@ type CredentialAnswer =
       kind: "basic";
       username: string;
       password: string;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "profile";
+      profile: string;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "identity";
       identity?: string;
       operations?: StoreOperation[];
     }

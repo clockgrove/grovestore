@@ -114,9 +114,9 @@ and a `learnedBy` that says how the state is known:
 
 The store keeps what it learns. A call that succeeds marks its operation `allowed`; one that fails `forbidden` marks it `denied`. The latest thing learned wins over the adapter's own report. `put`, `putStream` and `putFile` count as `put`; `get`, `getStream` and `getFile` count as `get`.
 
-The description also carries `uri`, `scheme`, `identity`, `auth` (`none`, `local`, `bearer`, `basic`, `key`, `keys` or `sas`) and, when the adapter knows, `versioning` (`on`, `off` or `unknown`: whether the store keeps old versions of an object).
+The description also carries `uri`, `scheme`, `identity`, `auth` (`none`, `local`, `bearer`, `basic`, `key`, `keys`, `sas`, `profile` or `identity`) and, when the adapter knows, `versioning` (`on`, `off` or `unknown`: whether the store keeps old versions of an object).
 
-Azure and GCS report the `identity` supplied by the credential source. If omitted, Azure reports the account name for `keys` or the string `sas` for a SAS token. GCS defaults to the service account email. Other adapters can report the OS user, an access key id, a caller ARN or `anonymous`.
+Azure and GCS report the `identity` supplied by the credential source. If omitted, Azure reports the account name for `keys` or the string `sas` for a SAS token. For `keys`, GCS defaults to the service account email. Other adapters can report the OS user, an access key id, a caller ARN or `anonymous`.
 
 ## Errors
 
@@ -153,7 +153,7 @@ try {
 
 ## Credential sources
 
-A store that needs a secret asks your credential sources for one. The adapter never reads environment variables or files on its own, so you decide where secrets live: the environment, a secret manager, a token you mint per request.
+A store asks your credential sources how to authenticate. A source can supply credentials directly or select a vendor SDK to resolve them. Only a `profile` or `identity` answer opts in to SDK credential discovery.
 
 A source is a `name` and a `resolve(request)` function:
 
@@ -164,6 +164,8 @@ A source is a `name` and a `resolve(request)` function:
   - `{ kind: "keys", accountKey, expiresAt?, identity?, operations? }` for Azure
   - `{ kind: "keys", projectId, clientEmail, privateKey, expiresAt?, identity?, operations? }` for GCS
   - `{ kind: "sas", token, expiresAt?, identity?, operations? }` for Azure
+  - `{ kind: "profile", profile, identity?, operations? }` for S3
+  - `{ kind: "identity", identity?, operations? }` for S3, Azure or GCS
   - `{ kind: "key", id, secret, sessionToken?, expiresAt?, identity?, operations? }`
 
 Sources are asked in the order you list them, and the first answer wins.
@@ -172,6 +174,23 @@ Sources are asked in the order you list them, and the first answer wins.
 - A `StoreError` a source throws reaches the caller unchanged; throw one of kind `unauthenticated`, `forbidden` or `credential_failed` to stop the search.
 - Anything else a source throws becomes `credential_failed`, naming the source, with the thrown value as `cause`.
 - `operations` in an answer tells `describe()` which operations the credential permits (see [Scoped keys](recipes.md#show-what-a-scoped-key-permits)).
-- `expiresAt` gives the credential expiry. Reopen an `az` or `gs` store with a fresh credential when its credential expires. The `s3` adapter asks its sources for a fresh key once the held one lapses.
+- `expiresAt` gives the credential expiry. Reopen an `az` or `gs` store with a fresh credential when its `keys` or `sas` answer expires. The `s3` adapter asks its sources for a fresh key once the held one lapses.
 
 What no answer means is up to the adapter. `az`, `gs` and `s3` fail `unauthenticated` when they open; `https` never asks and never sends a credential; `file` never asks.
+
+### Profiles and platform identities
+
+Install the [storage SDK](adapters.md) for your store and the additional optional peer below. GroveStore loads the extra package only for these answers. A missing package fails `unsupported` with its name, pinned version and install command.
+
+| Scheme | What to return from `resolve` | SDK credential source | Additional install |
+| --- | --- | --- | --- |
+| `s3` | `{ kind: "profile", profile: "development" }` | Named AWS profile, such as a signed-in IAM Identity Center profile | `npm install --save-exact @aws-sdk/credential-provider-node@3.973.2` |
+| `s3` | `{ kind: "identity" }` | AWS default credential provider chain | `npm install --save-exact @aws-sdk/credential-provider-node@3.973.2` |
+| `az` | `{ kind: "identity" }` | Azure `DefaultAzureCredential` | `npm install --save-exact @azure/identity@4.14.1` |
+| `gs` | `{ kind: "identity" }` | Google Application Default Credentials | `npm install --save-exact google-auth-library@11.4.1` |
+
+Return these answers only for stores you trust to use the selected identity. The SDK can consult local settings, environment variables or the platform's identity service. For a named profile, replace `development` with the name you signed in to.
+
+`describe()` reports the answer's `kind` as `auth`, a public identity label and the SDK's expiry as an `expiresAt` Date when available. The description omits the token. Supply a non-secret `identity` label if you need a stable display name. Otherwise the label can be a caller ARN, profile name, access key ID, client ID, service account email or the provider's name.
+
+If the service reports expiry during `put(bytes)`, the adapter can renew the credential through the SDK and retry the same bytes once. If renewal fails or the new credential also expires, `expired` explains how to restore the credential. For example, sign in again to the named AWS profile or restore the platform identity. An already consumed `putStream` body cannot be replayed. To retry that upload, open a new stream.
