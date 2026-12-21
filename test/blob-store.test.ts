@@ -47,7 +47,11 @@ function memBackend(options: MemOptions = {}): StoreBackend {
       yield* data.keys();
     };
     backend.remove = async (hash) => data.delete(hash);
-    backend.share = async (hash, o) => `mem://share/${hash}?e=${o.expiresInSeconds ?? 0}`;
+    backend.share = async (hash, o) => ({
+      url: `mem://share/${hash}?e=${o.expiresInS}`,
+      expiresAt: new Date(0),
+      expiresInS: o.expiresInS,
+    });
   }
   return backend;
 }
@@ -86,7 +90,7 @@ describe("blob store", () => {
       await rejectsKind(store.get(bad), "invalid_input");
       await rejectsKind(store.has(bad), "invalid_input");
       await rejectsKind(store.remove?.(bad) as Promise<unknown>, "invalid_input");
-      await rejectsKind(store.share?.(bad) as Promise<unknown>, "invalid_input");
+      await rejectsKind(store.share?.(bad, { expiresInS: 5 }) as Promise<unknown>, "invalid_input");
     }
   });
 
@@ -154,7 +158,7 @@ describe("blob store", () => {
     const listed: string[] = [];
     for await (const h of full.list?.() ?? []) listed.push(h);
     assert.deepEqual(listed, [hash]);
-    assert.equal(await full.share?.(hash, { expiresInSeconds: 5 }), `mem://share/${hash}?e=5`);
+    assert.equal((await full.share?.(hash, { expiresInS: 5 }))?.url, `mem://share/${hash}?e=5`);
     assert.equal(await full.remove?.(hash), true);
     assert.equal(await full.remove?.(hash), false);
   });
@@ -184,6 +188,42 @@ describe("blob store", () => {
     assert.deepEqual(d.operations.put, { state: "unsupported", learnedBy: "adapter" });
     assert.deepEqual(d.operations.has, { state: "unknown", learnedBy: "adapter" });
     assert.deepEqual(d.operations.share, { state: "unknown", learnedBy: "adapter" });
+  });
+
+  it("validates share options and the backend's longest link before the backend runs", async () => {
+    let calls = 0;
+    const link = { url: "https://links.test/x", expiresAt: new Date(1), expiresInS: 60 };
+    const adapter: StoreAdapter = {
+      scheme: "mem",
+      open: () => ({
+        ...memBackend(),
+        shareMaxExpiresInS: 3600,
+        async share() {
+          calls++;
+          return link;
+        },
+      }),
+    };
+    const store = await registryWith(adapter).open("mem://x");
+    const hash = sha(bytesOf("a"));
+    assert.deepEqual((await store.describe()).operations.share, {
+      state: "unknown",
+      learnedBy: "adapter",
+      maxExpiresInS: 3600,
+    });
+    for (const bad of [3601, 0, -1, 1.5]) {
+      await rejectsKind(
+        store.share?.(hash, { expiresInS: bad }) as Promise<unknown>,
+        "invalid_input",
+      );
+    }
+    await rejectsKind(store.share?.(hash, undefined as never) as Promise<unknown>, "invalid_input");
+    assert.equal(calls, 0);
+    assert.equal(await store.share?.(hash, { expiresInS: 60 }), link);
+    assert.equal(calls, 1);
+    const after = (await store.describe()).operations.share;
+    assert.equal(after.state, "allowed");
+    assert.equal(after.maxExpiresInS, 3600);
   });
 
   it("describes missing optional operations as unsupported", async () => {

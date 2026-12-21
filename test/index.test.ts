@@ -14,6 +14,7 @@ import type {
   OperationReport,
   OperationState,
   PutStreamOptions,
+  SharedLink,
   ShareOptions,
   StoreAdapter,
   StoreBackend,
