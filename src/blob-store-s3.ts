@@ -35,7 +35,11 @@ type KeyAnswer = Extract<CredentialAnswer, { kind: "key" }>;
 
 type Federated = Extract<CredentialAnswer, { kind: "profile" | "identity" }>;
 
-type RefreshOptions = { forceRefresh?: boolean; rejectedAccessKeyId?: string };
+type IniProvider = ReturnType<typeof import("@aws-sdk/credential-provider-ini").fromIni>;
+type RefreshOptions = Parameters<IniProvider>[0] & {
+  forceRefresh?: boolean;
+  rejectedAccessKeyId?: string;
+};
 
 async function loadProvider(answer: Federated) {
   const named = answer.kind === "profile";
