@@ -13,12 +13,25 @@ export async function gsStub(t: TestContext, prefix = "pre") {
   const objects = new Set<string>();
   const sessions = new Map<string, { hash: string; size: number; crc: CRC32C }>();
   const stats = { received: 0, sent: 0, writes: 0, status: 0, reason: "", signed: 0 };
+  const adc = { exchanges: 0, reject: false, expire: false, renewed: 0 };
   async function respond(req: IncomingMessage, res: ServerResponse) {
     const { pathname, searchParams } = new URL(req.url ?? "", endpoint);
     function fail(code: number, reason = stats.reason) {
       const errors = reason ? [{ reason }] : [];
       res.writeHead(code, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: { code, errors, message: "GCS stub error" } }));
+    }
+    if (pathname === "/token") {
+      adc.exchanges++;
+      if (adc.reject) return fail(400);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          access_token: "fixture-" + adc.exchanges,
+          expires_in: 3600 * adc.exchanges,
+          token_type: "Bearer",
+        }),
+      );
     }
     if (!req.headers.authorization?.startsWith("Bearer ")) return fail(401, "required");
     stats.signed++;
@@ -55,6 +68,11 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         res.end();
         return;
       }
+      if (adc.expire) {
+        adc.expire = false;
+        return fail(401, "authError");
+      }
+      if (req.headers.authorization === "Bearer fixture-2") adc.renewed++;
       if (objects.has(session.hash)) return fail(412, "conditionNotMet");
       await rename(path, join(dir, session.hash));
       objects.add(session.hash);
@@ -96,6 +114,8 @@ export async function gsStub(t: TestContext, prefix = "pre") {
   return {
     stats,
     adapter,
+    adc,
+    endpoint,
     async place(hash: string, bytes: Uint8Array) {
       await writeFile(join(dir, hash), bytes);
       objects.add(hash);
