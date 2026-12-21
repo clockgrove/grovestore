@@ -54,7 +54,7 @@ describe("file blob store", () => {
     const hash = await store.put(bytes);
     const info = await stat(join(dir, "sha256", hash), { bigint: true });
     const modifiedAt = Number(info.mtimeMs);
-    const [entry] = await Array.fromAsync(store.listEntries());
+    const { value: entry } = await store.listEntries()[Symbol.asyncIterator]().next();
     assert.equal(entry?.hash, hash);
     assert.equal(entry?.identity.modifiedAt, modifiedAt);
     assert.ok(entry?.identity.generation);
