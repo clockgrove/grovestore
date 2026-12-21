@@ -952,6 +952,32 @@ test("S3 uses only the named profile and explains how to restore a lost profile"
   assert.equal(stub.calls("PutObject").length, 2);
 });
 
+test("S3 says so when no AWS credential or no such profile is found", async (t) => {
+  const dir = await tempDir("s3-none");
+  const env = process.env;
+  process.env = {
+    ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("AWS_"))),
+    AWS_SHARED_CREDENTIALS_FILE: join(dir, "credentials"),
+    AWS_CONFIG_FILE: join(dir, "config"),
+    AWS_EC2_METADATA_DISABLED: "true",
+  };
+  t.after(async () => {
+    process.env = env;
+    await cleanup(dir);
+  });
+  for (const [answer, message] of [
+    [{ kind: "identity" }, /^No AWS credential was found/],
+    [{ kind: "profile", profile: "absent" }, /^The AWS profile "absent" does not exist/],
+  ] as const) {
+    const error = await failure(
+      open("r2", { source: { name: "aws", resolve: async () => answer } }),
+    );
+    assert.equal(error.kind, "unauthenticated");
+    assert.match(error.message, message);
+    assert.equal(error.details.operation, "open");
+  }
+});
+
 test("S3 renews a rejected AWS login session before its local refresh window", async (t) => {
   const dir = await tempDir("s3-login");
   const env = process.env;
