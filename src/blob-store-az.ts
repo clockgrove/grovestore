@@ -6,17 +6,19 @@ import { collect, StoreError } from "./blob-store.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
-async function loadSdk<T>(peer: SdkPackage, load: () => Promise<T>) {
-  try {
-    return await load();
-  } catch (cause) {
+/**
+ * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
+ * the package is optional.
+ */
+function missing(peer: SdkPackage) {
+  return (cause: unknown): never => {
     const { name, version } = peer;
     const install = installCommand([peer]);
     throw new StoreError("unsupported", `The az store needs ${name}@${version}. Run ${install}`, {
       details: { packages: [{ name, version }], install },
       cause,
     });
-  }
+  };
 }
 
 function parseUri(uri: URL) {
@@ -50,7 +52,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
     scheme: "az",
     async open(uri, context) {
       const { account, container, prefix } = parseUri(uri);
-      const sdk = await loadSdk(SDK_PACKAGES.az.base[0], () => import("@azure/storage-blob"));
+      const sdk = await import("@azure/storage-blob").catch(missing(SDK_PACKAGES.az.base[0]));
       const store = uri.href;
       const accepts: ("accountKey" | "sas" | "identity")[] = ["accountKey", "sas", "identity"];
       const answer = await context.credential({ accepts, operations: ["get", "has", "put"] });
@@ -96,9 +98,8 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
           throw fail("expired", operation);
       };
       async function identityClient(operation: string) {
-        const { DefaultAzureCredential } = await loadSdk(
-          SDK_PACKAGES.az.identity,
-          () => import("@azure/identity"),
+        const { DefaultAzureCredential } = await import("@azure/identity").catch(
+          missing(SDK_PACKAGES.az.identity),
         );
         try {
           const provider = new DefaultAzureCredential();

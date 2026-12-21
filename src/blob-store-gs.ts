@@ -14,10 +14,12 @@ import {
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
-async function loadSdk<T>(peer: SdkPackage, load: () => Promise<T>) {
-  try {
-    return await load();
-  } catch (cause) {
+/**
+ * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
+ * the package is optional.
+ */
+function missing(peer: SdkPackage) {
+  return (cause: unknown): never => {
     const { name, version } = peer;
     const install = installCommand([peer]);
     const code = (cause as NodeJS.ErrnoException)?.code;
@@ -30,7 +32,7 @@ async function loadSdk<T>(peer: SdkPackage, load: () => Promise<T>) {
         cause,
       },
     );
-  }
+  };
 }
 
 function parsePrefix(uri: URL) {
@@ -85,9 +87,8 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
     async open(uri, context) {
       const prefix = parsePrefix(uri);
       const store = uri.href;
-      const { Storage } = await loadSdk(
-        SDK_PACKAGES.gs.base[0],
-        () => import("@google-cloud/storage"),
+      const { Storage } = await import("@google-cloud/storage").catch(
+        missing(SDK_PACKAGES.gs.base[0]),
       );
       const answer = await context.credential({
         accepts: ["serviceAccount", "identity"],
@@ -149,9 +150,8 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         );
       }
       async function resolveIdentity(operation: "open" | "put") {
-        const { GoogleAuth } = await loadSdk(
-          SDK_PACKAGES.gs.identity,
-          () => import("google-auth-library"),
+        const { GoogleAuth } = await import("google-auth-library").catch(
+          missing(SDK_PACKAGES.gs.identity),
         );
         try {
           // The SDK can refresh ADC between the resumable session POST and any PUT.
