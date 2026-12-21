@@ -5,9 +5,9 @@
 [![Node](https://img.shields.io/node/v/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Store files once and get back exactly the bytes you stored, from a local folder, Azure Blob Storage, a Google Cloud Storage, AWS S3 or Cloudflare R2 bucket, or any HTTPS host, through one API.**
+**Use one API to store files in a local folder, Azure Blob Storage, Google Cloud Storage, AWS S3 or Cloudflare R2 and to read verified bytes from any of them or an HTTPS host.**
 
-GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, bucket stores hand out time-limited share links, and every failure is a typed error you can branch on.
+GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, S3 and R2 stores hand out time-limited share links, and every failure is a typed error you can branch on.
 
 ## Quick start
 
@@ -37,15 +37,15 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 
 ## Stores
 
-| URI                               | Backend                  | Operations                                | Auth                         |
-| --------------------------------- | ------------------------ | ----------------------------------------- | ---------------------------- |
-| `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)        |
-| `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one      |
-| `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity` |
-| `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity` |
-| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has`                         | `keys`, `sas`, `identity`    |
-| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has`                         | `keys`, `identity`           |
-| your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks       |
+| URI                               | Backend                  | Operations                                | Auth                            |
+| --------------------------------- | ------------------------ | ----------------------------------------- | ------------------------------- |
+| `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)           |
+| `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one         |
+| `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
+| `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
+| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has`                         | `accountKey`, `sas`, `identity` |
+| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has`                         | `serviceAccount`, `identity`    |
+| your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks          |
 
 Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL reads back through `https://`. URI forms and each adapter's exact behavior: [docs/adapters.md](docs/adapters.md).
 
@@ -69,10 +69,10 @@ Every store has the same methods. Reads work on every store; writes work on ever
 
 ### Move from a folder to a bucket
 
-Install the AWS SDK at the exact version GroveStore is built against:
+Install the AWS SDK packages in the ranges listed by `SDK_PACKAGES.s3.base`. These ranges let you take compatible SDK updates without waiting for a GroveStore release.
 
 ```sh
-npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0 @aws-sdk/s3-request-presigner@3.1194.0
+npm install @aws-sdk/client-s3@^3.1194.0 @aws-sdk/lib-storage@^3.1194.0 @aws-sdk/s3-request-presigner@^3.1194.0
 ```
 
 Then open an `s3://` URI. This program stores a recording in a Cloudflare R2 bucket and shares it for an hour. Save it as `bucket.mts` and run `node bucket.mts` with `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` set:
@@ -167,7 +167,11 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 
 - A `file` store touches only its folder.
 - An `https` store sends requests to the URI's host and follows its redirects (to a CDN, say).
-- An `s3` store sends requests only to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller. A share link is signed locally.
+- An `s3` store sends object requests to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller. A share link is signed locally.
+- An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`.
+- A `gs` store sends object requests to the named bucket through the Google Cloud Storage API.
+
+For authentication, cloud SDKs may contact identity services to obtain or refresh credentials. With a [profile or platform identity](docs/concepts.md#profiles-and-platform-identities), they can also read local settings and environment variables.
 
 ## Requirements
 
@@ -187,7 +191,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 
 ## Status
 
-GroveStore 0.3.0 is 0.x: a minor release may change the API, a patch release does not.
+Before 1.0, minor releases may change the API. From 1.0.0 onward, GroveStore follows semantic versioning. A major release may break the public API. Minor and patch releases preserve compatibility.
 
 ## License
 

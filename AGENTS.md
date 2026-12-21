@@ -20,7 +20,7 @@ Content-addressed storage for Node.js: one store API over a local folder (`file`
 
 - GroveStore serves any app. Code, tests and docs never name a caller.
 - Its vocabulary is stores, blobs, hashes, adapters and credential sources, with no domain words.
-- A vendor SDK is an optional peer dependency, pinned exactly, imported only when a store of its scheme opens. The default install carries no vendor SDK and no native build.
+- A vendor SDK is an optional peer dependency, with a caret range from its exact devDependency, imported only when a store of its scheme opens. The default install carries no vendor SDK and no native build.
 - Docs code blocks are `ts` programs or `sh` lines of `npm install`. A `console.log(` line ending in `// text` states its output; the docs test checks it.
 - Every issue goes through `pendulum file-issue` with a native type and one priority label; every pull request closes one (`Fixes #N`).
 - Docs state what holds now.

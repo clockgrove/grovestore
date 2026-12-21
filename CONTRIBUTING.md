@@ -1,6 +1,8 @@
 # Contributing to GroveStore
 
-GroveStore does not accept pull requests from outside contributors before 1.0, because the API still changes between minor releases. Issues are welcome, and so are private security reports ([SECURITY.md](SECURITY.md)).
+GroveStore does not accept pull requests from outside contributors before 1.0. Issues are welcome, and so are private security reports ([SECURITY.md](SECURITY.md)).
+
+Before 1.0, minor releases may change the API. From 1.0.0 onward, follow semantic versioning. Only a major release may break the public API. Keep minor and patch releases backward compatible.
 
 GroveStore is licensed under the [MIT License](LICENSE). Contributions are accepted under the MIT License: by opening a pull request you agree that your contribution is licensed under it, and you confirm that you have the right to license it so.
 

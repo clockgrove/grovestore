@@ -47,22 +47,22 @@ Any static host or CDN that serves the `<base>/sha256/<hash>` layout works, incl
 
 Both adapters support `put`, `get` and `has`, including streaming and file transfers. They publish at `<prefix>/sha256/<hash>` with a create-only condition, so even concurrent writes leave an existing object untouched. Omit the prefix to use `sha256/<hash>`. Leave credentials, query strings and fragments out of the URI.
 
-| Store                          | Install                                                | Credential source answer                                                                                                                         |
-| ------------------------------ | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `az://account/container/media` | `npm install --save-exact @azure/storage-blob@12.34.0` | `{ kind: "keys", accountKey }` with the base64 account key, or `{ kind: "sas", token }` with the SAS query string, with or without a leading `?` |
-| `gs://my-bucket/media`         | `npm install --save-exact @google-cloud/storage@9.1.0` | `{ kind: "keys", projectId, clientEmail, privateKey }` from the service account's `project_id`, `client_email` and PEM `private_key`             |
+| Store                          | Install                                    | Credential source answer                                                                                                                               |
+| ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `az://account/container/media` | `npm install @azure/storage-blob@^12.34.0` | `{ kind: "accountKey", accountKey }` with the base64 account key, or `{ kind: "sas", token }` with the SAS query string, with or without a leading `?` |
+| `gs://my-bucket/media`         | `npm install @google-cloud/storage@^9.1.0` | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }` from the service account's `project_id`, `client_email` and PEM `private_key`         |
 
 Both schemes also accept `{ kind: "identity" }`. See [Profiles and platform identities](concepts.md#profiles-and-platform-identities) for the additional SDK package, identity label and renewal behavior.
 
 Opening the store loads only its SDKs. A missing SDK fails `unsupported` with `details.packages` and `details.install`. Supply a [credential source](concepts.md#credential-sources) when opening. No answer fails `unauthenticated` and a wrong kind fails `credential_failed`. Both name the accepted kinds.
 
-For `keys` and `sas`, `describe()` reports the supplied identity, defaulting to the Azure account name, `sas` or the service account email. It includes `expiresAt` as a Date when known. For SAS this is the earlier of the token's `se` and the source's `expiresAt` when both are given. Reopen with a fresh credential after expiry.
+For `accountKey`, `sas` and `serviceAccount`, `describe()` reports the supplied identity, defaulting to the Azure account name, `sas` or the service account email. It includes `expiresAt` as a Date when known. For SAS this is the earlier of the token's `se` and the source's `expiresAt` when both are given. Reopen with a fresh credential after expiry.
 
 ## s3: AWS S3 and Cloudflare R2
 
 `s3://my-bucket/media?region=us-east-1` keeps each blob as the object `media/sha256/<hash>` in `my-bucket`. With no prefix (`s3://my-bucket`), the key is `sha256/<hash>`.
 
-The adapter is built in. Its SDK is an optional peer dependency, imported only when an `s3` store opens. Install it with `npm install --save-exact @aws-sdk/client-s3@3.1194.0 @aws-sdk/lib-storage@3.1194.0 @aws-sdk/s3-request-presigner@3.1194.0`. Without it, opening an `s3` store fails `unsupported`. The error's `details.packages` lists each package's `name` and `version`, and `details.install` holds that command. The constants `S3_SDK_PACKAGES` and `S3_SDK_VERSION` carry the same values.
+The adapter is built in. Its SDK is an optional peer dependency, imported only when an `s3` store opens. Install it with `npm install @aws-sdk/client-s3@^3.1194.0 @aws-sdk/lib-storage@^3.1194.0 @aws-sdk/s3-request-presigner@^3.1194.0`. Without it, opening an `s3` store fails `unsupported`. The error's `details.packages` lists each package's `name` and `version`, and `details.install` holds that command. The `SDK_PACKAGES.s3.base` array lists those names and version ranges.
 
 ### URI options
 

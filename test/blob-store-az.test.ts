@@ -14,7 +14,7 @@ import { CEILING, measureRoundTrip, SIZES } from "./helpers/memory.ts";
 
 const uri = "az://account/container/pre";
 const key: CredentialAnswer = {
-  kind: "keys",
+  kind: "accountKey",
   accountKey: Buffer.alloc(32, 42).toString("base64"),
   identity: "alice",
 };
@@ -47,6 +47,7 @@ test("az passes the store suite over the Azure SDK transport", async (t) => {
 test("az commits only absent keys and leaves an existing object untouched", async (t) => {
   const stub = await azStub(t);
   const store = await open(stub);
+  assert.equal((await store.describe()).auth, "accountKey");
   const bytes = Uint8Array.of(1, 2, 3);
   const hash = await store.put(bytes);
   assert.equal(await store.put(bytes), hash);
@@ -114,7 +115,7 @@ test("az distinguishes missing, forbidden, expired and absent credentials by ope
     assert.equal(error.details.store, uri);
     assert.equal(error.details.operation, operation);
     assert.equal(error.details.identity, identity);
-    if (kind === "unauthenticated") assert.match(error.message, /keys, sas/);
+    if (kind === "unauthenticated") assert.match(error.message, /accountKey, sas/);
     return true;
   };
   await assert.rejects(
@@ -123,7 +124,7 @@ test("az distinguishes missing, forbidden, expired and absent credentials by ope
   );
   await assert.rejects(open(stub, { kind: "bearer", token: "other" }), {
     kind: "credential_failed",
-    message: /keys, sas/,
+    message: /accountKey, sas/,
   });
   await assert.rejects(
     open(stub, { kind: "sas", token: "sig=test&se=2001-01-01", identity: "bob" }),
@@ -144,11 +145,11 @@ test("az round-trips a blob larger than the memory ceiling", async (t) => {
   assert.ok(peak < CEILING);
 });
 
-test("az loads the identity peer only on demand and names its pinned install when missing", async (t) => {
+test("az loads the identity peer only on demand and names its install command when missing", async (t) => {
   const stub = await azStub(t);
   const name = "@azure/identity";
-  const version = "4.14.1";
-  const install = `npm install --save-exact ${name}@${version}`;
+  const version = "^4.14.1";
+  const install = `npm install ${name}@${version}`;
   const hooks = registerHooks({
     resolve(specifier, context, next) {
       if (specifier === name) throw new Error("Missing peer");

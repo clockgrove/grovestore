@@ -4,8 +4,8 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 
 const providers = [
-  { scheme: "az", uri: "az://account/container", name: "@azure/storage-blob", version: "12.34.0" },
-  { scheme: "gs", uri: "gs://my-bucket", name: "@google-cloud/storage", version: "9.1.0" },
+  { scheme: "az", uri: "az://account/container", name: "@azure/storage-blob", version: "^12.34.0" },
+  { scheme: "gs", uri: "gs://my-bucket", name: "@google-cloud/storage", version: "^9.1.0" },
 ];
 
 for (const { scheme, uri, name, version } of providers) {
@@ -45,7 +45,7 @@ for (const { scheme, uri, name, version } of providers) {
     assert.deepEqual(result.before, []);
     assert.deepEqual(result.resolved, [name]);
     assert.equal(result.kind, "unsupported");
-    const install = `npm install --save-exact ${name}@${version}`;
+    const install = `npm install ${name}@${version}`;
     assert.deepEqual(result.details, { packages: [{ name, version }], install });
     assert.ok(result.message.includes(install));
   });

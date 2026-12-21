@@ -12,11 +12,14 @@ import {
   type StreamSource,
 } from "./blob-store.ts";
 
-async function loadSdk<T>(name: string, version: string, load: () => Promise<T>) {
-  const install = `npm install --save-exact ${name}@${version}`;
+import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
+
+async function loadSdk<T>(peer: SdkPackage, load: () => Promise<T>) {
   try {
     return await load();
   } catch (cause) {
+    const { name, version } = peer;
+    const install = installCommand([peer]);
     const code = (cause as NodeJS.ErrnoException)?.code;
     if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
     throw new StoreError(
@@ -83,40 +86,39 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
       const prefix = parsePrefix(uri);
       const store = uri.href;
       const { Storage } = await loadSdk(
-        "@google-cloud/storage",
-        "9.1.0",
+        SDK_PACKAGES.gs.base[0],
         () => import("@google-cloud/storage"),
       );
       const answer = await context.credential({
-        accepts: ["keys", "identity"],
+        accepts: ["serviceAccount", "identity"],
         operations: ["put", "get", "has"],
       });
       if (
         !answer ||
         (answer.kind !== "identity" &&
-          (answer.kind !== "keys" ||
-            !("clientEmail" in answer) ||
+          (answer.kind !== "serviceAccount" ||
             !answer.projectId ||
             !answer.clientEmail ||
             !answer.privateKey))
       ) {
         throw new StoreError(
           answer ? "credential_failed" : "unauthenticated",
-          `The gs store ${store} needs a service account with projectId, clientEmail and privateKey or platform identity; accepted kinds: keys, identity`,
+          `The gs store ${store} needs a service account with projectId, clientEmail and privateKey or platform identity; accepted kinds: serviceAccount, identity`,
           {
             details: {
               store,
               operation: "open",
               identity: answer?.identity ?? "anonymous",
-              accepts: ["keys", "identity"],
+              accepts: ["serviceAccount", "identity"],
             },
           },
         );
       }
       const label = answer.identity;
       let identity =
-        label ?? (answer.kind === "keys" ? answer.clientEmail : "Application Default Credentials");
-      const expiresAt = answer.kind === "keys" ? answer.expiresAt : undefined;
+        label ??
+        (answer.kind === "serviceAccount" ? answer.clientEmail : "Application Default Credentials");
+      const expiresAt = answer.kind === "serviceAccount" ? answer.expiresAt : undefined;
       function checkExpiry(operation: StoreOperation | "open") {
         if (expiresAt && expiresAt.getTime() <= Date.now()) {
           throw new StoreError(
@@ -148,8 +150,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
       }
       async function resolveIdentity(operation: "open" | "put") {
         const { GoogleAuth } = await loadSdk(
-          "google-auth-library",
-          "11.4.1",
+          SDK_PACKAGES.gs.identity,
           () => import("google-auth-library"),
         );
         try {
@@ -181,17 +182,22 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           throw identityFailure(operation);
         }
       }
-      function withKeys(keys: { projectId: string; clientEmail: string; privateKey: string }) {
+      function withServiceAccount(account: {
+        projectId: string;
+        clientEmail: string;
+        privateKey: string;
+      }) {
         const storage = new Storage({
           ...options,
-          projectId: keys.projectId,
-          credentials: { client_email: keys.clientEmail, private_key: keys.privateKey },
+          projectId: account.projectId,
+          credentials: { client_email: account.clientEmail, private_key: account.privateKey },
         });
         // A local emulator can authenticate signed requests without a Google token exchange.
         if (apiEndpoint) storage.storageTransport.authClient.useJWTAccessWithScope = true;
         return { bucket: storage.bucket(uri.host), client: undefined };
       }
-      let session = answer.kind === "identity" ? await resolveIdentity("open") : withKeys(answer);
+      let session =
+        answer.kind === "identity" ? await resolveIdentity("open") : withServiceAccount(answer);
       function file(hash: string, operation: StoreOperation) {
         checkExpiry(operation);
         return session.bucket.file(prefix + hash);

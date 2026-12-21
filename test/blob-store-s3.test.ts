@@ -889,8 +889,8 @@ for (const profile of PROFILES) {
 
 test("S3 requests the optional peer only for its selected AWS credential source", async () => {
   for (const [answer, name, version] of [
-    [{ kind: "profile", profile: "media" }, "@aws-sdk/credential-provider-ini", "3.974.2"],
-    [{ kind: "identity" }, "@aws-sdk/credential-provider-node", "3.973.2"],
+    [{ kind: "profile", profile: "media" }, "@aws-sdk/credential-provider-ini", "^3.974.2"],
+    [{ kind: "identity" }, "@aws-sdk/credential-provider-node", "^3.973.2"],
   ] as const) {
     const hooks = registerHooks({
       resolve(specifier, context, next) {
@@ -906,7 +906,7 @@ test("S3 requests the optional peer only for its selected AWS credential source"
         open("aws", { source: { name: "aws", resolve: async () => answer } }),
       );
       assert.equal(error.kind, "unsupported");
-      const install = `npm install --save-exact ${name}@${version}`;
+      const install = `npm install ${name}@${version}`;
       assert.deepEqual(error.details, { packages: [{ name, version }], install });
       assert.ok(error.message.includes(install));
     } finally {
