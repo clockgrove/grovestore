@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { CredentialAnswer } from "../src/blob-store.ts";
 import { openBlobStore, StoreError } from "../src/blob-store.ts";
@@ -139,4 +142,82 @@ test("az round-trips a blob larger than the memory ceiling", async (t) => {
   assert.ok(SIZES[0] > CEILING);
   const { peak } = await measureRoundTrip(store, SIZES[0], dir);
   assert.ok(peak < CEILING);
+});
+
+test("az loads the identity peer only on demand and names its pinned install when missing", async (t) => {
+  const stub = await azStub(t);
+  const name = "@azure/identity";
+  const version = "4.14.1";
+  const install = `npm install --save-exact ${name}@${version}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === name) throw new Error("Missing peer");
+      return next(specifier, context);
+    },
+  });
+  try {
+    await open(stub);
+    await assert.rejects(open(stub, { kind: "identity" }), {
+      kind: "unsupported",
+      details: { packages: [{ name, version }], install },
+      message: `The az store needs ${name}@${version}. Run ${install}`,
+    });
+  } finally {
+    hooks.deregister();
+  }
+});
+
+test("az DefaultAzureCredential renews a rejected block commit once and describes the renewed identity", async (t) => {
+  const stub = await azStub(t);
+  const dir = await tempDir("az-cli");
+  const previous = process.env;
+  process.env = {
+    ...previous,
+    PATH: dir,
+    AZURE_TOKEN_CREDENTIALS: "AzureCliCredential",
+  };
+  t.after(async () => {
+    process.env = previous;
+    await cleanup(dir);
+  });
+  // The real Azure CLI credential reads a local stand-in for az account get-access-token.
+  const expires = Math.floor(Date.now() / 1000) + 3600;
+  await writeFile(
+    join(dir, "az"),
+    `#!/bin/sh
+[ "$1 $2" = "account get-access-token" ] || exit 1
+if [ -e "$0.renewed" ]; then
+  echo '{"accessToken":"second","expires_on":${expires + 3600}}'
+else
+  : > "$0.renewed"
+  echo '{"accessToken":"first","expires_on":${expires}}'
+fi
+`,
+    { mode: 0o755 },
+  );
+  const store = await open(stub, { kind: "identity", identity: "workload" });
+  assert.deepEqual((await store.describe()).expiresAt, new Date(expires * 1000));
+  const attempts: string[] = [];
+  stub.state.onCommit = (auth) => attempts.push(auth) === 1;
+  const bytes = Uint8Array.of(1, 2, 3);
+  const hash = await store.put(bytes);
+  assert.deepEqual(attempts, ["Bearer first", "Bearer second"]);
+  assert.equal(stub.state.received, 2 * bytes.length);
+  assert.equal(stub.state.commits, 1);
+  assert.deepEqual([...(await store.get(hash))], [...bytes]);
+  const description = await store.describe();
+  assert.equal(description.auth, "identity");
+  assert.equal(description.identity, "workload");
+  assert.deepEqual(description.expiresAt, new Date((expires + 3600) * 1000));
+  assert.doesNotMatch(JSON.stringify(description), /first|second/);
+  stub.state.onCommit = (auth) => {
+    attempts.push(auth);
+    return true;
+  };
+  await assert.rejects(store.put(Uint8Array.of(4)), { kind: "expired", message: /az login/ });
+  assert.equal(attempts.length, 4);
+  await writeFile(join(dir, "az"), "#!/bin/sh\nexit 1\n");
+  await assert.rejects(store.put(Uint8Array.of(5)), { kind: "expired", message: /az login/ });
+  assert.equal(attempts.length, 5);
+  assert.equal(stub.state.commits, 1);
 });

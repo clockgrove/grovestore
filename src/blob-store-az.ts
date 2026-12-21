@@ -1,15 +1,13 @@
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
-import type { StoreAdapter, StoreErrorKind } from "./blob-store.ts";
+import type { StoreAdapter, StoreErrorKind, StreamSource } from "./blob-store.ts";
 import { collect, StoreError } from "./blob-store.ts";
 
-async function loadSdk() {
+async function loadSdk<T>(name: string, version: string, load: () => Promise<T>) {
   try {
-    return await import("@azure/storage-blob");
+    return await load();
   } catch (cause) {
-    const name = "@azure/storage-blob";
-    const version = "12.34.0";
     const install = `npm install --save-exact ${name}@${version}`;
     throw new StoreError("unsupported", `The az store needs ${name}@${version}. Run ${install}`, {
       details: { packages: [{ name, version }], install },
@@ -49,14 +47,18 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
     scheme: "az",
     async open(uri, context) {
       const { account, container, prefix } = parseUri(uri);
-      const sdk = await loadSdk();
+      const sdk = await loadSdk(
+        "@azure/storage-blob",
+        "12.34.0",
+        () => import("@azure/storage-blob"),
+      );
       const store = uri.href;
-      const accepts: ("keys" | "sas")[] = ["keys", "sas"];
+      const accepts: ("keys" | "sas" | "identity")[] = ["keys", "sas", "identity"];
       const answer = await context.credential({ accepts, operations: ["get", "has", "put"] });
       if (!answer) {
         throw new StoreError(
           "unauthenticated",
-          `The az store ${store} needs a credential; accepted kinds: keys, sas`,
+          `The az store ${store} needs a credential; accepted kinds: ${accepts.join(", ")}`,
           {
             details: { store, operation: "open", identity: "anonymous", accepts },
           },
@@ -65,7 +67,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
       const invalid = () =>
         new StoreError(
           "credential_failed",
-          "An az store accepts keys with accountKey or sas with a token",
+          "An az store accepts keys with accountKey or sas with a token, or identity",
           {
             details: {
               store,
@@ -76,39 +78,93 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
           },
         );
       const url = new URL(`https://${account}.blob.core.windows.net/${container}`);
-      let credential: InstanceType<
-        typeof sdk.StorageSharedKeyCredential | typeof sdk.AnonymousCredential
-      >;
+      const federated = answer.kind === "identity";
+      const identity =
+        answer.identity ??
+        (federated
+          ? process.env.AZURE_CLIENT_ID || "DefaultAzureCredential"
+          : answer.kind === "keys"
+            ? account
+            : "sas");
+      const fail = (kind: StoreErrorKind, operation: string, status?: number, code?: string) => {
+        const hint =
+          federated && kind === "expired"
+            ? ". Restore the Azure platform identity or sign in again with az login"
+            : "";
+        return new StoreError(kind, `${kind} (${operation} on ${store} as ${identity})${hint}`, {
+          details: { store, operation, identity, status, code },
+        });
+      };
       let expiry = "expiresAt" in answer ? answer.expiresAt?.getTime() : undefined;
-      if (answer.kind === "keys" && "accountKey" in answer && answer.accountKey) {
-        credential = new sdk.StorageSharedKeyCredential(account, answer.accountKey);
+      const checkExpiry = (operation: string) => {
+        if (!federated && expiry !== undefined && expiry <= Date.now())
+          throw fail("expired", operation);
+      };
+      async function identityClient(operation: string) {
+        const { DefaultAzureCredential } = await loadSdk(
+          "@azure/identity",
+          "4.14.1",
+          () => import("@azure/identity"),
+        );
+        try {
+          const provider = new DefaultAzureCredential();
+          let first: Awaited<ReturnType<typeof provider.getToken>> | undefined =
+            await provider.getToken(sdk.StorageOAuthScopes);
+          expiry = first.expiresOnTimestamp;
+          if (expiry <= Date.now()) throw fail("expired", operation);
+          const credential: Pick<typeof provider, "getToken"> = {
+            async getToken(scopes, options) {
+              try {
+                // Seed the SDK pipeline with the token resolved for describe, then honor its refresh requests.
+                const token =
+                  first && first.expiresOnTimestamp > Date.now() && !options?.claims
+                    ? first
+                    : await provider.getToken(scopes, options);
+                first = undefined;
+                expiry = token.expiresOnTimestamp;
+                if (expiry <= Date.now()) throw fail("expired", "credentials");
+                return token;
+              } catch {
+                throw fail("expired", "credentials");
+              }
+            },
+          };
+          return new sdk.ContainerClient(url.href, credential, { httpClient });
+        } catch (error) {
+          if (error instanceof StoreError) throw error;
+          throw fail(operation === "open" ? "credential_failed" : "expired", operation);
+        }
+      }
+      let client: InstanceType<typeof sdk.ContainerClient>;
+      if (federated) {
+        client = await identityClient("open");
+      } else if (answer.kind === "keys" && "accountKey" in answer && answer.accountKey) {
+        client = new sdk.ContainerClient(
+          url.href,
+          new sdk.StorageSharedKeyCredential(account, answer.accountKey),
+          { httpClient },
+        );
       } else if (answer.kind === "sas" && answer.token) {
         url.search = answer.token;
         if (!url.searchParams.get("sig")) throw invalid();
         const se = url.searchParams.get("se");
         if (se !== null) expiry = Math.min(expiry ?? Infinity, Date.parse(se));
-        credential = new sdk.AnonymousCredential();
+        client = new sdk.ContainerClient(url.href, new sdk.AnonymousCredential(), { httpClient });
       } else {
         throw invalid();
       }
       if (expiry !== undefined && !Number.isFinite(expiry)) throw invalid();
-      const identity = answer.identity ?? (answer.kind === "keys" ? account : "sas");
-      const fail = (kind: StoreErrorKind, operation: string, status?: number, code?: string) =>
-        new StoreError(kind, `${kind} (${operation} on ${store} as ${identity})`, {
-          details: { store, operation, identity, status, code },
-        });
-      const checkExpiry = (operation: string) => {
-        if (expiry !== undefined && expiry <= Date.now()) throw fail("expired", operation);
-      };
       checkExpiry("open");
-      const client = new sdk.ContainerClient(url.href, credential, { httpClient });
       const blob = (hash: string) => client.getBlockBlobClient(`${prefix}/${hash}`);
       async function run<T>(operation: string, call: () => Promise<T>): Promise<T> {
         checkExpiry(operation);
         try {
           return await call();
         } catch (error) {
-          if (error instanceof StoreError) throw error;
+          if (error instanceof StoreError) {
+            if (federated && error.kind === "expired") throw fail("expired", operation);
+            throw error;
+          }
           if (!sdk.isRestError(error)) throw fail("unavailable", operation);
           const { statusCode: status, code } = error;
           checkExpiry(operation);
@@ -132,6 +188,26 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
             strategy: { highWaterMark: 1 },
           }) as ReadableStream<Uint8Array>;
         });
+      const putStream = (hash: string, source: StreamSource) =>
+        run("put", async () => {
+          const body = Readable.fromWeb(source() as NodeWebStream<Uint8Array>);
+          try {
+            // The SDK stages private blocks and commits the block list only after clean EOF.
+            await blob(hash).uploadStream(body, 4 * 1024 * 1024, 2, {
+              conditions: { ifNoneMatch: "*" },
+            });
+          } catch (error) {
+            if (
+              sdk.isRestError(error) &&
+              ((error.statusCode === 412 && error.code === "ConditionNotMet") ||
+                (error.statusCode === 409 && error.code === "BlobAlreadyExists"))
+            )
+              return;
+            throw error;
+          } finally {
+            body.destroy();
+          }
+        });
       return {
         async describe() {
           return {
@@ -145,26 +221,20 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
         async get(hash) {
           return collect(await getStream(hash));
         },
-        putStream: (hash, source) =>
-          run("put", async () => {
-            const body = Readable.fromWeb(source() as NodeWebStream<Uint8Array>);
-            try {
-              // The SDK stages private blocks and commits the block list only after clean EOF.
-              await blob(hash).uploadStream(body, 4 * 1024 * 1024, 2, {
-                conditions: { ifNoneMatch: "*" },
-              });
-            } catch (error) {
-              if (
-                sdk.isRestError(error) &&
-                ((error.statusCode === 412 && error.code === "ConditionNotMet") ||
-                  (error.statusCode === 409 && error.code === "BlobAlreadyExists"))
-              )
-                return;
-              throw error;
-            } finally {
-              body.destroy();
+        putStream,
+        put: federated
+          ? async (hash, bytes) => {
+              const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
+              try {
+                await putStream(hash, source);
+              } catch (error) {
+                if (!(error instanceof StoreError) || error.kind !== "expired") throw error;
+                // Replace the pipeline too: its cached bearer token was rejected before local expiry.
+                client = await identityClient("put");
+                await putStream(hash, source);
+              }
             }
-          }),
+          : undefined,
       };
     },
   };

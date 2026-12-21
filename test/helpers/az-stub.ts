@@ -17,6 +17,7 @@ export async function azStub(t: TestContext) {
     sent: 0,
     commits: 0,
     forbidden: false,
+    onCommit: undefined as ((authorization: string) => boolean) | undefined,
     auth: "",
     sig: "",
     condition: "",
@@ -63,6 +64,7 @@ export async function azStub(t: TestContext) {
           staged.set(url.searchParams.get("blockid") ?? "", await save(data));
           state.received += data.length;
         } else {
+          if (state.onCommit?.(state.auth)) return fail(401, "ExpiredAuthenticationToken");
           state.condition = headers.get("if-none-match") ?? "";
           if (blocks && state.condition === "*") return fail(412, "ConditionNotMet");
           const committed: Block[] = [];
