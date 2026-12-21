@@ -72,9 +72,17 @@ console.log(failed.length, report.passed); // 0 true
 | `remove(hash)`                               | `true` when removed, `false` when there was none.                                                      |
 | `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.            |
 
-`removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp.
+`removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter.
 
 The store validates hashes, computes them on `put`, verifies every read and strips credentials from URIs. Do not repeat that work.
+
+Details that are easy to miss:
+
+- **URIs.** A custom scheme is parsed as a generic URL: `uri.pathname` stays percent-encoded, and `?` or `#` ends the path. For a file path use `fileURLToPath("file://" + uri.pathname)`. Refuse a query, fragment or login the adapter does not use, with `invalid_input`.
+- **A store that does not exist yet.** Read it as empty and create nothing. Create it on the first write, as `file` does.
+- **Connections.** Stores have no `close()`. Open a connection per call, or share a pool that does not keep the process alive.
+- **Listing.** Callers delete blobs while they iterate. Read a page, release the cursor or lock, then yield.
+- **`describe()`.** An operation you leave out is reported as `unknown` until a call shows more, which is fine.
 
 ## 2. Stream when blobs can be large
 
@@ -95,6 +103,7 @@ Callers branch on `kind`, so the mapping is part of the interface. Throw `StoreE
 | a lapsed token                  | `expired`         |
 | logged in but refused           | `forbidden`       |
 | a bad URI                       | `invalid_input`   |
+| a blob over the size limit      | `invalid_input`   |
 | timeout, 5xx, connection failed | `unavailable`     |
 
 Keep secrets and signed URLs out of `message` and `details`.
@@ -109,20 +118,22 @@ Keep secrets and signed URLs out of `message` and `details`.
 
 Run `runStoreSuite` in the project's own tests, as above, against an empty store it may write to. It needs no test framework. Assert `report.passed`, and print the failed checks' `name` and `error` when it is false.
 
-Read `report.skipped` as well, since a skipped check proves nothing. Pass `place`, which writes raw bytes under a hash past the store; without it the suite cannot plant wrong bytes to see them caught, and cannot seed a read-only store. Pass `credentialSources` or `fetch` when the adapter needs them.
+Read `report.skipped` as well, since a skipped check proves nothing. Pass `place`, which writes raw bytes under a hash past the store; without it the suite cannot plant wrong bytes to see them caught, and cannot seed a read-only store. With `removeIf`, `place` must overwrite an existing blob and change its write time, `etag` or `generation` even when the bytes are the same: the suite expects `removeIf` to answer `changed` after it. Pass `credentialSources` or `fetch` when the adapter needs them.
 
 If a check fails, fix the adapter:
 
-| Failing check     | Usual cause                                                                |
-| ----------------- | -------------------------------------------------------------------------- |
-| `absent`          | `get` returned empty bytes or threw a plain error for a missing blob       |
-| `round trip`      | empty blobs mishandled, or a second `put` of the same bytes fails          |
-| `stream mismatch` | bytes were visible under the key before the stream ended                   |
-| `list`            | names other than hashes, or only the first page                            |
-| `describe`        | a method exists that `operations` reports as `unsupported`, or the reverse |
+| Failing check               | Usual cause                                                                            |
+| --------------------------- | -------------------------------------------------------------------------------------- |
+| `absent`                    | `get` returned empty bytes or threw a plain error for a missing blob                   |
+| `round trip`                | empty blobs mishandled, or a second `put` of the same bytes fails                      |
+| `stream mismatch`           | bytes were visible under the key before the stream ended                               |
+| `remove`                    | `remove` is not `false` the second time, or `place` left the blob's identity as it was |
+| `wrong bytes`, `get stream` | `get` and `getStream` read a cached copy instead of what `place` wrote                 |
+| `list`                      | names other than hashes, or only the first page                                        |
+| `describe`                  | a method exists that `operations` reports as `unsupported`, or the reverse             |
 
 ## Register it
 
 Pass it per store with `openBlobStore(uri, { adapters: [myAdapter] })`, or once with `new StoreRegistry().registerAdapter(myAdapter)`. An adapter with a built-in's scheme replaces it.
 
-The full type shapes are in the installed `dist/index.d.ts` and the [adapters page](https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#write-your-own-adapter).
+The full type shapes are in the installed `dist/blob-store.d.ts` and the [adapters page](https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#write-your-own-adapter).

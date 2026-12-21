@@ -8,7 +8,7 @@ license: MIT
 
 `openBlobStore(uri)` returns a store. The URI picks the backend; the methods are the same on each. A blob's key is the SHA-256 of its bytes, and every read is checked against it.
 
-GroveStore needs Node 26 or later and ESM. The installed type declarations (`node_modules/@clockgrove/grovestore/dist/index.d.ts`) are the authority on signatures for the version in use.
+GroveStore needs Node 26 or later and ESM. The installed type declarations (`dist/index.d.ts` in the package, and `dist/blob-store.d.ts`, which it exports from) are the authority on signatures for the version in use.
 
 ```sh
 npm install @clockgrove/grovestore
@@ -55,9 +55,71 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 
 `az`, `gs`, `s3` and `file` stores take writes. An `https` store is read only.
 
-Streams are web `ReadableStream`s. Convert at the edges with `Readable.toWeb` and `Readable.fromWeb` from `node:stream`.
+Streams are web `ReadableStream`s. `pipeline` from `node:stream/promises` takes one directly as a source. For a Node stream going into `putStream`, use `Readable.toWeb` from `node:stream`. `Readable.fromWeb` may need a cast to the `ReadableStream` type of `node:stream/web` when the DOM types are loaded.
 
 `getStream` can only tell that bytes are wrong at the end, so it errors there instead of closing. Anything written from it is good only after a clean end. Move bytes with `pipeline` from `node:stream/promises`, which passes the error on and destroys the destination, rather than reading chunks and ignoring the failure.
+
+## Accept uploads and serve them over HTTP
+
+A request body has no known hash, so it goes through a temporary file:
+
+```ts
+import { randomUUID } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { rm, stat } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { pathToFileURL } from "node:url";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore(pathToFileURL("media").href);
+
+async function save(req: IncomingMessage) {
+  const temp = join(tmpdir(), `upload-${randomUUID()}`);
+  try {
+    await pipeline(req, createWriteStream(temp, { flags: "wx" }));
+    const { size } = await stat(temp);
+    return { hash: await store.putFile(temp), size }; // save both with the file name
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
+
+async function send(record: { hash: string; size: number }, res: ServerResponse) {
+  const body = await store.getStream(record.hash); // before any header, so a failure can be a 404
+  res.setHeader("Content-Length", record.size);
+  res.setHeader("Content-Type", "application/octet-stream");
+  res.setHeader("Content-Disposition", "attachment");
+  await pipeline(body, res);
+}
+
+const server = createServer(async (req, res) => {
+  try {
+    if (req.method === "POST") res.end(JSON.stringify(await save(req)));
+    else await send({ hash: String(req.url).slice(1), size: 5 }, res);
+  } catch (error) {
+    if (res.headersSent) return res.destroy();
+    res.statusCode = isStoreError(error) && error.kind === "not_found" ? 404 : 500;
+    res.end();
+  }
+});
+await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+const answer = await fetch(base, { method: "POST", body: "hello" });
+const saved = (await answer.json()) as { hash: string; size: number };
+console.log(saved.size); // 5
+console.log(await (await fetch(`${base}/${saved.hash}`)).text()); // hello
+console.log((await fetch(`${base}/${"0".repeat(64)}`)).status); // 404
+server.close();
+```
+
+- The temporary folder needs disk space for every upload in progress. `/tmp` is memory on some systems; `TMPDIR` moves it. Limit the upload size, which GroveStore does not do.
+- Send the saved size as `Content-Length`. The store holds back the last chunk until the hash checks out, so a damaged blob then reaches the client as a broken download, not a complete one.
+- Serve files from untrusted users as attachments, as here, so that an HTML or SVG file does not run on your site.
 
 ## Check for optional methods
 
@@ -105,7 +167,9 @@ A `putStream` body is read once. To retry, open a new stream.
 
 ## Delete safely
 
-Check that no record still uses the hash, then call `remove`. For a cleanup job that sweeps unreferenced blobs, an upload can land between the listing and the delete. Use the guarded pair, which keeps a blob written after the cutoff:
+Delete the record first, then check that no other record uses the hash, then call `remove`. An upload of the same bytes whose record is not saved yet is invisible to that check. Where that can happen, hold one lock around "store the bytes and save the record" and the same lock around the delete, or leave deletion to a cleanup job.
+
+In a cleanup job that sweeps unreferenced blobs, an upload can land between the listing and the delete. Use the guarded pair, which keeps a blob written after the cutoff:
 
 ```ts
 import { pathToFileURL } from "node:url";
@@ -127,7 +191,7 @@ for await (const { hash } of store.listEntries()) {
 console.log(await store.has(kept)); // true
 ```
 
-Storing bytes the store already holds does not refresh their write time. If an app can reuse an old orphan, record the reference first and check it again just before `removeIf`.
+Storing bytes the store already holds does not refresh their write time. So an upload can reuse an old orphan just before the sweep deletes it. Use the same lock there, or save the record before the upload is stored.
 
 ## Test code that uses a store
 

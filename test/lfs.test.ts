@@ -204,6 +204,34 @@ test("a forbidden download says so and a missing one says not_found", async () =
   }
 });
 
+test("a download only reads, so a read-only key is enough", async () => {
+  const { work } = await pushed();
+  const body = randomBytes(1000);
+  const oid = sha256(body);
+  const seen: string[] = [];
+  const server = createServer((request, response) => {
+    seen.push(`${request.method} ${request.url?.split("?")[0]}`);
+    response.writeHead(200, { "content-length": body.length }).end(body);
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  try {
+    const port = (server.address() as AddressInfo).port;
+    const uri = `s3://bucket/media?endpoint=http://127.0.0.1:${port}&forcePathStyle=true`;
+    const requests = [
+      { event: "init", operation: "download" },
+      { event: "download", oid, size: body.length },
+      { event: "terminate" },
+    ];
+    const done = (await converse(uri, requests, work, keys)).at(-1);
+    assert.equal(done?.error, undefined);
+    assert.deepEqual(await readFile(String(done?.path)), body);
+    assert.deepEqual(seen, [`GET /bucket/media/sha256/${oid}`]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
 test("a read-only store refuses new media with its own error in the push output", async () => {
   const { work } = await pushed();
   // Nothing listens on this port: the store refuses the write before any request.

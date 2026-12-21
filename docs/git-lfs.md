@@ -17,12 +17,14 @@ A cloud store also needs its SDK packages, installed the same way. The [adapters
 
 In a repository you already have, run `grovestore lfs setup <store-uri>`. Then `git push` sends each new LFS object to the store.
 
-To move media that is already on the host, use a mirror clone. `git lfs push --all` sends the media of local branches and tags only, and in a mirror every branch is local:
+To move media that is already on the host, use a bare clone. `git lfs push --all` sends the media of local branches and tags only, and in a bare clone every branch is local. (A `--mirror` clone also brings pull request refs, whose media `push` then leaves out.)
 
-1. `git clone --mirror <repository-url>` and `cd` into it
+1. `git clone --bare <repository-url>` and `cd` into it
 2. `git lfs fetch --all`
 3. `grovestore lfs setup <store-uri>`
 4. `git lfs push --all origin`
+
+To check the copy, make a second bare clone, run setup in it before anything else, then `git lfs fetch --all`. It fails if the store lacks an object. Media that only a deleted branch or a fork's pull request uses is not copied.
 
 Every new clone needs setup too, because Git never copies these settings from a remote. Set up before the first checkout, so that no download goes to the host:
 
@@ -61,7 +63,7 @@ The agent reads credentials from its environment each time Git LFS starts it. No
 | `gs`            | the platform identity, which includes a key file named by `GOOGLE_APPLICATION_CREDENTIALS`                                                       |
 | `file`, `https` | nothing                                                                                                                                          |
 
-For Cloudflare R2, put the R2 access key in the two `AWS_` variables. A profile and a platform identity each need one more SDK package: see [Profiles and platform identities](concepts.md#profiles-and-platform-identities).
+For Cloudflare R2, put the R2 access key in the two `AWS_` variables, and unset an `AWS_SESSION_TOKEN` left from another account. A profile and a platform identity each need one more SDK package: see [Profiles and platform identities](concepts.md#profiles-and-platform-identities).
 
 ## Use it in CI
 

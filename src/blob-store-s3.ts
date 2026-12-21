@@ -35,6 +35,16 @@ type RefreshOptions = Parameters<IniProvider>[0] & {
   rejectedAccessKeyId?: string;
 };
 
+/** True when the SDK looked everywhere and found nothing, as opposed to a credential that lapsed. */
+function foundNoCredential(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /^Could not (load credentials from any providers|resolve credentials using profile)/.test(
+      error.message,
+    )
+  );
+}
+
 async function loadProvider(answer: Federated) {
   const named = answer.kind === "profile";
   if (named && !answer.profile?.trim()) {
@@ -312,8 +322,17 @@ async function openBackend(
           expiresAt: key.expiration,
         };
       }
-    } catch {
-      // Provider diagnostics can contain private sign-in information.
+    } catch (error) {
+      // Provider diagnostics can contain private sign-in information, so none is passed on.
+      if (operation === "open" && foundNoCredential(error)) {
+        const where =
+          initial.kind === "profile"
+            ? `The AWS profile "${initial.profile}" does not exist or holds no credential`
+            : "No AWS credential was found in the environment, the shared AWS files or the platform";
+        throw new StoreError("unauthenticated", `${where} (open on ${shown})`, {
+          details: { store: shown, operation, identity: label ?? "AWS platform identity" },
+        });
+      }
     }
     throw expired(operation, label ?? "AWS platform identity");
   }

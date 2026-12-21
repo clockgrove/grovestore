@@ -21,20 +21,25 @@ Tell the user what the move costs, because it affects everyone on the repository
 ## Set up
 
 1. Check the versions: `node --version` (26 or later) and `git lfs version`. Run `git lfs install` if Git LFS is new on the machine.
-2. Install `@clockgrove/grovestore` globally with npm. For a cloud store, install its SDK globally too. `setup` prints the `npm install` command for what is missing; add `--global` to it.
+2. Install `@clockgrove/grovestore` globally with npm. For a cloud store, install its SDK globally too. `setup` prints the `npm install` command for what is missing; add `--global` to it. For S3 and R2 that is `npm install @aws-sdk/client-s3@^3.1194.0 @aws-sdk/lib-storage@^3.1194.0 @aws-sdk/s3-request-presigner@^3.1194.0`, with `--global`.
 3. Provide credentials in the environment, as [below](#credentials).
 4. Take the case that fits:
 
-**A repository that already has media on the host.** One person copies it once, from a mirror clone. `git lfs push --all` sends the media of local branches and tags only, so an ordinary clone silently leaves out branches nobody checked out there. Order matters too: once setup is done, Git LFS no longer reads from the host.
+**A repository that already has media on the host.** One person copies it once, from a bare clone, where every branch is local. `git lfs push --all` sends the media of local branches and tags only, so an ordinary clone silently leaves out branches nobody checked out there. A `--mirror` clone also fetches pull request refs, whose media the push leaves out. Order matters too: once setup is done, Git LFS no longer reads from the host.
 
 1. Ask the team to push their work and pause. Media pushed to the host during the copy would be missed.
-2. `git clone --mirror <repository-url>` and `cd` into it
+2. `git clone --bare <repository-url>` and `cd` into it
 3. `git lfs fetch --all`
 4. `grovestore lfs setup '<store-uri>'`
 5. `git lfs push --all origin`
-6. Verify from a second clone, switch CI, then have everyone run setup in their clones.
+6. Check the copy: in a second, empty bare clone run setup, then `git lfs fetch --all`. It fails if the store lacks an object.
+7. Switch CI, then have everyone run setup in their clones.
 
-Leave the host's copy in place until everyone has switched. It is the way back.
+Tell the user what this leaves:
+
+- Media that only a deleted branch or a fork's pull request uses is not copied.
+- Old branches keep their old CI workflow, which goes on using the host's bandwidth.
+- The host bills for its copy until it is removed there. Keep it until everyone has switched. Media pushed after the move is only in the store, so going back means the steps under [Verify](#verify).
 
 **A new clone.** Skip the first checkout so that nothing is requested from the host.
 
@@ -44,7 +49,7 @@ Leave the host's copy in place until everyone has switched. It is the way back.
 
 **A clone that shows pointer files.** Run setup, then `git lfs pull`.
 
-Quote the URI: an unquoted `&` or `?` is special to the shell. Common forms:
+Quote the URI: an unquoted `&` or `?` is special to the shell. Use double quotes in instructions that Windows users follow, since `cmd.exe` does not know single ones. Common forms:
 
 - `file:///srv/media`, or `file:///C:/media` on Windows
 - `s3://my-bucket/media?region=us-east-1`
@@ -58,7 +63,7 @@ Never put a key or token in the URI. It is saved in Git config, so setup refuses
 
 A successful push is not proof. Make a second clone with the steps above, then run `git lfs fsck` and open a media file. To confirm which store a clone uses, run `git config --local --get-regexp '^lfs\.'`.
 
-Undo with `grovestore lfs remove`, which deletes only the three settings that setup printed. If the media has to go back to the host, do it in a mirror clone: setup, `git lfs fetch --all`, `grovestore lfs remove`, then `git lfs push --all origin`.
+Undo with `grovestore lfs remove`, which deletes only the three settings that setup printed. If the media has to go back to the host, do it in a bare clone: setup, `git lfs fetch --all`, `grovestore lfs remove`, then `git lfs push --all origin`.
 
 ## Credentials
 
@@ -71,7 +76,7 @@ Git LFS starts the agent, which reads the environment of the `git` command that 
 | `gs`            | Application Default Credentials, which include the key file named by `GOOGLE_APPLICATION_CREDENTIALS`                                     |
 | `file`, `https` | nothing                                                                                                                                   |
 
-For R2, put the R2 key in the two `AWS_` variables. Everything except keys and SAS tokens needs one more package, and the error names it.
+For R2, put the R2 key in the two `AWS_` variables, and unset an `AWS_SESSION_TOKEN` left from another account: it would be sent too. Everything except keys and SAS tokens needs one more package, and the error names it.
 
 ## CI
 
@@ -85,7 +90,7 @@ Git LFS prints the store's error kind beside the object's hash.
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `not_found`       | The object was never pushed to this store. In a clone that has it, run setup and `git lfs push --all origin`.                        |
 | `forbidden`       | The key cannot read or write the object. Fix its permissions. An S3 key without list permission also gets this for a missing object. |
-| `unauthenticated` | The variables are not set in the shell, IDE or job that ran Git.                                                                     |
+| `unauthenticated` | The variables are not set in the shell, IDE or job that ran Git. Version 1.1.0 calls this `expired` for S3 and R2.                   |
 | `hash_mismatch`   | The stored object is damaged. Remove it from the store and push it again from a good clone. Do not work around the check.            |
 | `unsupported`     | A read-only store on push, or a missing SDK package: install the one named, with `--global`.                                         |
 
