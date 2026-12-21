@@ -13,7 +13,13 @@ export async function gsStub(t: TestContext, prefix = "pre") {
   const objects = new Set<string>();
   const sessions = new Map<string, { hash: string; size: number; crc: CRC32C }>();
   const stats = { received: 0, sent: 0, writes: 0, status: 0, reason: "", signed: 0 };
-  const adc = { exchanges: 0, reject: false, expire: false, renewed: 0 };
+  const adc = {
+    exchanges: 0,
+    reject: false,
+    expire: false,
+    renewed: 0,
+    onSession: undefined as (() => void) | undefined,
+  };
   async function respond(req: IncomingMessage, res: ServerResponse) {
     const { pathname, searchParams } = new URL(req.url ?? "", endpoint);
     function fail(code: number, reason = stats.reason) {
@@ -49,6 +55,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         return fail(400);
       const path = "/session-" + sessions.size;
       sessions.set(path, { hash, size: 0, crc: new CRC32C() });
+      adc.onSession?.();
       res.writeHead(200, { Location: endpoint + path });
       res.end();
       return;

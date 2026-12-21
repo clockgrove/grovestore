@@ -1,7 +1,9 @@
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeStream } from "node:stream/web";
+import type { gaxios } from "google-auth-library";
 import {
+  bytesStream,
   collect,
   type StoreAdapter,
   type StoreErrorKind,
@@ -134,8 +136,9 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
       };
       const restore =
         "Restore Google Application Default Credentials or run gcloud auth application-default login";
+      class IdentityFailure extends StoreError {}
       function identityFailure(operation: "open" | "put") {
-        return new StoreError(
+        return new IdentityFailure(
           operation === "open" ? "credential_failed" : "expired",
           `Google identity unavailable for ${store}. ${restore}`,
           {
@@ -150,7 +153,21 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           () => import("google-auth-library"),
         );
         try {
-          const authClient = new GoogleAuth({
+          // The SDK can refresh ADC between the resumable session POST and any PUT.
+          // Separate that failure from a storage error with the same HTTP status.
+          class UploadAuth extends GoogleAuth {
+            override async request<T>(opts: gaxios.GaxiosOptions) {
+              if (opts.method === "POST" || opts.method === "PUT") {
+                try {
+                  if (!(await this.getAccessToken())) throw new Error();
+                } catch {
+                  throw identityFailure("put");
+                }
+              }
+              return super.request<T>(opts);
+            }
+          }
+          const authClient = new UploadAuth({
             scopes: ["https://www.googleapis.com/auth/devstorage.read_write"],
           });
           const client = await authClient.getClient();
@@ -245,23 +262,16 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         }
       }
       async function put(hash: string, bytes: Uint8Array) {
-        const source = () =>
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              if (bytes.length) controller.enqueue(bytes);
-              controller.close();
-            },
-          });
-        // Let ADC refresh proactively before the storage transport can wrap a failed exchange.
-        try {
-          if (!(await session.client?.getAccessToken())?.token) throw new Error();
-        } catch {
-          throw identityFailure("put");
-        }
+        const source = () => bytesStream(bytes);
         try {
           return await upload(hash, source);
         } catch (error) {
-          if (!(error instanceof StoreError) || error.kind !== "expired") throw error;
+          if (
+            error instanceof IdentityFailure ||
+            !(error instanceof StoreError) ||
+            error.kind !== "expired"
+          )
+            throw error;
         }
         session = await resolveIdentity("put");
         await upload(hash, source);

@@ -327,7 +327,7 @@ const publicUri = (uri: URL): string => {
   return copy.href;
 };
 
-const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
+export const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
   new ReadableStream<Uint8Array>({
     start(controller) {
       if (bytes.length > 0) controller.enqueue(bytes);

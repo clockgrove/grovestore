@@ -274,3 +274,21 @@ test("gs reports expired if the SDK cannot refresh ADC just before put", async (
   assert.equal(adc.exchanges, 2);
   assert.equal(stats.signed, 0);
 });
+
+test("gs reports expired if ADC refresh fails after resumable session creation", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const { store, adc, stats } = await openFederated(t, "workload");
+  adc.onSession = () => {
+    t.mock.timers.setTime(now + 3599000);
+    adc.reject = true;
+  };
+  await assert.rejects(store.put(new Uint8Array([8])), {
+    kind: "expired",
+    message: /gcloud auth application-default login/,
+    details: { store: uri, operation: "put", identity: "workload" },
+  });
+  assert.equal(adc.exchanges, 2);
+  assert.equal(stats.signed, 1);
+  assert.equal(stats.writes, 0);
+});
