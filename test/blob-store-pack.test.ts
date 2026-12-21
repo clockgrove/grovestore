@@ -48,9 +48,13 @@ test("the packed package has only optional exact-pinned vendor peers, no runtime
     );
     const peers = {
       "@aws-sdk/client-s3": "3.1194.0",
+      "@aws-sdk/credential-provider-ini": "3.974.2",
+      "@aws-sdk/credential-provider-node": "3.973.2",
       "@aws-sdk/lib-storage": "3.1194.0",
       "@aws-sdk/s3-request-presigner": "3.1194.0",
+      "@azure/identity": "4.14.1",
       "@azure/storage-blob": "12.34.0",
+      "google-auth-library": "11.4.1",
       "@google-cloud/storage": "9.1.0",
     };
     assert.deepEqual(manifest.peerDependencies, peers);
@@ -114,11 +118,11 @@ test("a default install of the packed package contains no AWS, Azure or Google C
 
     const modules = join(project, "node_modules");
     assert.ok(existsSync(join(modules, "@clockgrove", "grovestore", "package.json")));
-    const scopes = ["@aws-sdk", "@azure", "@google-cloud"];
-    for (const scope of scopes) assert.equal(existsSync(join(modules, scope)), false);
+    const vendors = ["@aws-sdk", "@azure", "@google-cloud", "google-auth-library"];
+    for (const vendor of vendors) assert.equal(existsSync(join(modules, vendor)), false);
     assert.deepEqual(
       (await installedNames(modules)).filter(
-        (name) => scopes.includes(name) || name.startsWith("client-s3"),
+        (name) => vendors.includes(name) || name.startsWith("client-s3"),
       ),
       [],
     );

@@ -37,15 +37,15 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 
 ## Stores
 
-| URI                               | Backend                  | Operations                                | Auth                      |
-| --------------------------------- | ------------------------ | ----------------------------------------- | ------------------------- |
-| `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)     |
-| `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one   |
-| `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key` (credential source) |
-| `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key` (credential source) |
-| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has`                         | `keys` or `sas`           |
-| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has`                         | `keys`                    |
-| your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks    |
+| URI                               | Backend                  | Operations                                | Auth                         |
+| --------------------------------- | ------------------------ | ----------------------------------------- | ---------------------------- |
+| `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)        |
+| `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one      |
+| `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity` |
+| `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity` |
+| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has`                         | `keys`, `sas`, `identity`    |
+| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has`                         | `keys`, `identity`           |
+| your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks       |
 
 Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL reads back through `https://`. URI forms and each adapter's exact behavior: [docs/adapters.md](docs/adapters.md).
 
@@ -116,7 +116,7 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 ### Keep secrets out of your code
 
-The adapter never reads environment variables or files on its own. It asks your credential sources, in the order you list them, when it needs a key, and asks again when the key expires. So the secret can come from the environment, a secret manager or a token you mint per request. The bucket example above shows one source. See [Credential sources](docs/concepts.md#credential-sources).
+GroveStore asks your credential sources in order. The bucket example above supplies a key. To use a signed-in AWS profile, return `{ kind: "profile", profile: "development" }` from your source. For the platform identity on S3, Azure or Google Cloud, return `{ kind: "identity" }`. The vendor SDK resolves and renews the credential. See [Profiles and platform identities](docs/concepts.md#profiles-and-platform-identities) for the extra SDK package to install.
 
 ### List and remove
 

@@ -56,7 +56,7 @@ export interface OperationReport {
   /** Only on `share`: the longest link, in seconds, the store can sign. */
   maxExpiresInS?: number;
 }
-export type CredentialKind = "bearer" | "basic" | "key" | "keys" | "sas";
+export type CredentialKind = "bearer" | "basic" | "key" | "keys" | "sas" | "profile" | "identity";
 export type AuthKind = "none" | "local" | CredentialKind;
 
 export type Versioning = "on" | "off" | "unknown";
@@ -208,6 +208,17 @@ export interface CredentialRequest {
 }
 export type CredentialAnswer =
   | {
+      kind: "profile";
+      profile: string;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "identity";
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
       kind: "bearer";
       token: string;
       identity?: string;
@@ -316,7 +327,7 @@ const publicUri = (uri: URL): string => {
   return copy.href;
 };
 
-const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
+export const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
   new ReadableStream<Uint8Array>({
     start(controller) {
       if (bytes.length > 0) controller.enqueue(bytes);

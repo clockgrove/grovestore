@@ -50,9 +50,13 @@ test("the SDK version in the adapter is the pinned version of all three peers", 
   );
   assert.deepEqual(manifest.peerDependencies, {
     "@aws-sdk/client-s3": S3_SDK_VERSION,
+    "@aws-sdk/credential-provider-ini": "3.974.2",
+    "@aws-sdk/credential-provider-node": "3.973.2",
     "@aws-sdk/lib-storage": S3_SDK_VERSION,
     "@aws-sdk/s3-request-presigner": S3_SDK_VERSION,
+    "@azure/identity": "4.14.1",
     "@azure/storage-blob": "12.34.0",
+    "google-auth-library": "11.4.1",
     "@google-cloud/storage": "9.1.0",
   });
 });

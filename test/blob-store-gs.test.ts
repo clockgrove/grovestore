@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { test } from "node:test";
+import { writeFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
 import { type CredentialAnswer, openBlobStore, StoreError } from "../src/blob-store.ts";
 import { gsAdapter } from "../src/blob-store-gs.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
@@ -75,7 +78,12 @@ test("gs propagates organization policy failures on upload", async (t) => {
 test("gs refuses missing or unsupported auth and reports the credential identity", async () => {
   await assert.rejects(openBlobStore(uri, { adapters: [gsAdapter] }), {
     kind: "unauthenticated",
-    details: { store: uri, operation: "open", identity: "anonymous", accepts: ["keys"] },
+    details: {
+      store: uri,
+      operation: "open",
+      identity: "anonymous",
+      accepts: ["keys", "identity"],
+    },
   });
   await assert.rejects(
     openBlobStore(uri, {
@@ -162,4 +170,125 @@ test("gs transfers a blob larger than the memory ceiling in both directions", as
   assert.ok(SIZES[0] > CEILING);
   const { peak } = await measureRoundTrip(store, SIZES[0], dir);
   assert.ok(peak < CEILING, `memory peaked at ${peak} bytes, ceiling ${CEILING}`);
+});
+
+test("gs reports the exact missing identity peer and install command", async (t) => {
+  const name = "google-auth-library";
+  const version = "11.4.1";
+  const install = `npm install --save-exact ${name}@${version}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === name && context.parentURL?.endsWith("/blob-store-gs.ts")) {
+        throw Object.assign(new Error("Cannot find package"), { code: "ERR_MODULE_NOT_FOUND" });
+      }
+      return next(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  await assert.rejects(openBlobStore(uri, { credentialSources: [source({ kind: "identity" })] }), {
+    kind: "unsupported",
+    message: `A gs store needs ${name} ${version}; install it with: ${install}`,
+    details: { packages: [{ name, version }], install },
+  });
+});
+
+async function openFederated(t: TestContext, identity?: string) {
+  const { adapter, adc, endpoint, stats } = await gsStub(t);
+  const dir = await tempDir("gs-adc");
+  const file = join(dir, "credentials.json");
+  const subject = join(dir, "subject");
+  await writeFile(subject, "fixture-subject");
+  await writeFile(
+    file,
+    JSON.stringify({
+      type: "external_account",
+      audience:
+        "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider",
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+      token_url: endpoint + "/token",
+      credential_source: { file: subject },
+    }),
+  );
+  const saved = process.env;
+  process.env = {
+    ...saved,
+    GOOGLE_APPLICATION_CREDENTIALS: file,
+    GOOGLE_CLOUD_PROJECT: "gs-tests",
+  };
+  t.after(async () => {
+    process.env = saved;
+    await cleanup(dir);
+  });
+  const store = await openBlobStore(uri, {
+    adapters: [adapter],
+    credentialSources: [source({ kind: "identity", identity })],
+  });
+  return { store, adc, stats };
+}
+
+test("gs exchanges ADC again after expiry during put and describes only the renewed identity", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const { store, adc, stats } = await openFederated(t);
+  assert.deepEqual((await store.describe()).expiresAt, new Date(now + 3600000));
+  adc.expire = true;
+  const bytes = new Uint8Array([1, 2, 3]);
+  const hash = await store.put(bytes);
+  assert.equal(hash, sha256Hex(bytes));
+  assert.deepEqual(await store.get(hash), bytes);
+  assert.equal(stats.received, 2 * bytes.length);
+  assert.equal(stats.writes, 1);
+  assert.equal(adc.exchanges, 2);
+  assert.equal(adc.renewed, 1);
+  const description = await store.describe();
+  assert.equal(description.auth, "identity");
+  assert.equal(description.identity, "Application Default Credentials");
+  assert.deepEqual(description.expiresAt, new Date(now + 7200000));
+  assert.doesNotMatch(JSON.stringify(description), /fixture-|access_token/);
+});
+
+test("gs reports expired with ADC renewal guidance if a new exchange fails", async (t) => {
+  const { store, adc, stats } = await openFederated(t, "workload");
+  adc.expire = true;
+  adc.reject = true;
+  await assert.rejects(store.put(new Uint8Array([4, 5, 6])), {
+    kind: "expired",
+    message: /gcloud auth application-default login/,
+    details: { store: uri, operation: "put", identity: "workload" },
+  });
+  assert.equal(adc.exchanges, 2);
+  assert.equal(stats.writes, 0);
+});
+
+test("gs reports expired if the SDK cannot refresh ADC just before put", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const { store, adc, stats } = await openFederated(t, "workload");
+  t.mock.timers.setTime(now + 3599000);
+  adc.reject = true;
+  await assert.rejects(store.put(new Uint8Array([7])), {
+    kind: "expired",
+    message: /gcloud auth application-default login/,
+    details: { store: uri, operation: "put", identity: "workload" },
+  });
+  assert.equal(adc.exchanges, 2);
+  assert.equal(stats.signed, 0);
+});
+
+test("gs reports expired if ADC refresh fails after resumable session creation", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const { store, adc, stats } = await openFederated(t, "workload");
+  adc.onSession = () => {
+    t.mock.timers.setTime(now + 3599000);
+    adc.reject = true;
+  };
+  await assert.rejects(store.put(new Uint8Array([8])), {
+    kind: "expired",
+    message: /gcloud auth application-default login/,
+    details: { store: uri, operation: "put", identity: "workload" },
+  });
+  assert.equal(adc.exchanges, 2);
+  assert.equal(stats.signed, 1);
+  assert.equal(stats.writes, 0);
 });

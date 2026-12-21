@@ -3,6 +3,7 @@ import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type {
   AdapterContext,
   CredentialAnswer,
+  CredentialKind,
   StoreAdapter,
   StoreBackend,
   StoreErrorKind,
@@ -31,6 +32,45 @@ type StorageModule = typeof import("@aws-sdk/lib-storage");
 type PresignerModule = typeof import("@aws-sdk/s3-request-presigner");
 type Client = import("@aws-sdk/client-s3").S3Client;
 type KeyAnswer = Extract<CredentialAnswer, { kind: "key" }>;
+
+type Federated = Extract<CredentialAnswer, { kind: "profile" | "identity" }>;
+
+type IniProvider = ReturnType<typeof import("@aws-sdk/credential-provider-ini").fromIni>;
+type RefreshOptions = Parameters<IniProvider>[0] & {
+  forceRefresh?: boolean;
+  rejectedAccessKeyId?: string;
+};
+
+async function loadProvider(answer: Federated) {
+  const named = answer.kind === "profile";
+  if (named && !answer.profile?.trim()) {
+    throw new StoreError("credential_failed", "An AWS profile needs a name");
+  }
+  try {
+    if (named) {
+      // A named profile must not fall through to the instance role when it is missing.
+      const { fromIni } = await import("@aws-sdk/credential-provider-ini");
+      return (options?: RefreshOptions) =>
+        fromIni({ profile: answer.profile, ignoreCache: true })(options);
+    }
+    const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
+    return (options?: RefreshOptions) => defaultProvider({ ignoreCache: true })(options);
+  } catch (cause) {
+    const code = (cause as { code?: string } | null)?.code;
+    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
+    const name = named ? "@aws-sdk/credential-provider-ini" : "@aws-sdk/credential-provider-node";
+    const version = named ? "3.974.2" : "3.973.2";
+    const install = `npm install --save-exact ${name}@${version}`;
+    throw new StoreError(
+      "unsupported",
+      `An s3 ${answer.kind} needs ${name} ${version}; install with: ${install}`,
+      {
+        details: { packages: [{ name, version }], install },
+        cause,
+      },
+    );
+  }
+}
 
 interface Sdk {
   s3: ClientModule;
@@ -230,20 +270,20 @@ async function openBackend(
   requestHandler: unknown,
 ): Promise<StoreBackend> {
   const { bucket, prefix, shown } = config;
-  const request = { accepts: ["key" as const], operations: OPERATIONS };
-
-  const ask = async (operation: string): Promise<KeyAnswer> => {
-    const answer = await context.credential(request);
-    if (answer === undefined) {
+  const accepts: CredentialKind[] = ["key", "profile", "identity"];
+  const ask = async (operation: string) => {
+    const answer = await context.credential({ accepts, operations: OPERATIONS });
+    if (!answer) {
       throw new StoreError(
         "unauthenticated",
-        `The s3 store ${shown} needs a credential; accepted kinds: key`,
-        { details: { store: shown, operation, identity: "anonymous", accepts: ["key"] } },
+        `The s3 store ${shown} needs a credential; accepted kinds: ${accepts.join(", ")}`,
+        { details: { store: shown, operation, identity: "anonymous", accepts } },
       );
     }
+    if (answer.kind === "profile" || answer.kind === "identity") return answer;
     if (answer.kind !== "key") {
-      throw new StoreError("credential_failed", "An s3 store accepts credentials of kind key", {
-        details: { store: shown, operation, accepts: ["key"], kind: answer.kind },
+      throw new StoreError("credential_failed", `An s3 store accepts ${accepts.join(", ")}`, {
+        details: { store: shown, operation, accepts, kind: answer.kind },
       });
     }
     if (answer.expiresAt !== undefined && answer.expiresAt.getTime() <= Date.now()) {
@@ -254,10 +294,48 @@ async function openBackend(
     return answer;
   };
 
-  let current = await ask("open");
-  const credentials = async () => {
-    if (current.expiresAt !== undefined && current.expiresAt.getTime() <= Date.now()) {
-      current = await ask("credentials");
+  const initial = await ask("open");
+  const federated = initial.kind !== "key" ? initial : undefined;
+  const provider = federated && (await loadProvider(federated));
+  const guidance =
+    initial.kind === "profile"
+      ? `Sign in again to AWS profile "${initial.profile}".`
+      : "Restore the AWS platform identity credentials.";
+  const label = federated?.identity ?? (initial.kind === "profile" ? initial.profile : undefined);
+  const expired = (operation: string, identity: string, details?: Record<string, unknown>) =>
+    new StoreError("expired", `${expiredMessage(shown, operation, identity)}. ${guidance}`, {
+      details: { ...details, store: shown, operation, identity },
+    });
+  async function resolveKey(operation: string, options?: RefreshOptions): Promise<KeyAnswer> {
+    if (!provider) {
+      const next = await ask(operation);
+      if (next.kind !== "key")
+        throw new StoreError("credential_failed", "Expected a replacement key");
+      return next;
+    }
+    try {
+      const key = await provider(options);
+      if (!key.expiration || key.expiration.getTime() > Date.now()) {
+        return {
+          kind: "key",
+          id: key.accessKeyId,
+          secret: key.secretAccessKey,
+          sessionToken: key.sessionToken,
+          expiresAt: key.expiration,
+        };
+      }
+    } catch {
+      // Provider diagnostics can contain private sign-in information.
+    }
+    throw expired(operation, label ?? "AWS platform identity");
+  }
+  let current = initial.kind === "key" ? initial : await resolveKey("open");
+  const credentials = async (options?: RefreshOptions) => {
+    if (
+      (provider && options?.forceRefresh) ||
+      (current.expiresAt !== undefined && current.expiresAt.getTime() <= Date.now())
+    ) {
+      current = await resolveKey("credentials", options);
     }
     return {
       accessKeyId: current.id,
@@ -300,8 +378,13 @@ async function openBackend(
 
   const keyOf = (hash: string) => (prefix === "" ? `sha256/${hash}` : `${prefix}/sha256/${hash}`);
   const listPrefix = prefix === "" ? "sha256/" : `${prefix}/sha256/`;
-  const fail = (error: unknown, operation: string, mayBeAbsent = false) =>
-    mapError(error, { store: shown, operation, identity: current.id, mayBeAbsent });
+  const fail = (error: unknown, operation: string, mayBeAbsent = false) => {
+    const identity = label ?? current.id;
+    const mapped = mapError(error, { store: shown, operation, identity, mayBeAbsent });
+    return provider && mapped.kind === "expired"
+      ? expired(operation, identity, mapped.details)
+      : mapped;
+  };
 
   /** The stored object's size, or undefined when it is absent or the HEAD fails. */
   async function storedSize(key: string): Promise<number | undefined> {
@@ -327,7 +410,7 @@ async function openBackend(
         return;
       } catch (error) {
         body.destroy();
-        if (error instanceof StoreError) throw error;
+        if (error instanceof StoreError) throw fail(error, "put");
         const status = statusOf(error);
         // A server may answer 412 before it reads the body and close the socket, and the client may see the
         // reset (ECONNRESET, EPIPE) and never the 412: a write that got no answer succeeded if the object is there.
@@ -503,17 +586,19 @@ async function openBackend(
   return {
     shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
     async describe() {
-      let identity = current.id;
-      if (!hasEndpoint) {
+      if (provider) await credentials();
+      let identity = label ?? current.id;
+      if (!hasEndpoint && !federated?.identity) {
         try {
           identity = (await callerArn()) ?? identity;
         } catch {
-          identity = current.id;
+          identity = label ?? current.id;
         }
       }
       return {
         identity,
-        auth: "key",
+        auth: initial.kind,
+        expiresAt: federated ? current.expiresAt : undefined,
         versioning: await versioning(),
       };
     },
@@ -523,11 +608,26 @@ async function openBackend(
     getStream,
     has: (hash) => exists(hash, "has"),
     async put(hash, bytes) {
-      await upload(
-        hash,
-        () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream(),
-        bytes.byteLength,
-      );
+      const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
+      try {
+        await upload(hash, source, bytes.byteLength);
+      } catch (error) {
+        if (
+          !provider ||
+          !(error instanceof StoreError) ||
+          error.kind !== "expired" ||
+          !error.details.code
+        )
+          throw error;
+        // Refresh the SDK signer's memoized credentials before replaying the conditional upload.
+        try {
+          const refresh = { forceRefresh: true, rejectedAccessKeyId: current.id };
+          await client.config.credentials(refresh);
+        } catch (cause) {
+          throw fail(cause, "put");
+        }
+        await upload(hash, source, bytes.byteLength);
+      }
     },
     putStream: (hash, source, { size }) => upload(hash, source, size),
     async *list() {
