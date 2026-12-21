@@ -37,15 +37,15 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 
 ## Stores
 
-| URI                               | Backend                  | Operations                                | Auth                      |
-| --------------------------------- | ------------------------ | ----------------------------------------- | ------------------------- |
-| `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)     |
-| `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one   |
+| URI                               | Backend                  | Operations                                | Auth                         |
+| --------------------------------- | ------------------------ | ----------------------------------------- | ---------------------------- |
+| `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)        |
+| `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one      |
 | `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity` |
 | `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity` |
-| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has`                         | `keys`, `sas`, `identity`   |
-| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has`                         | `keys`, `identity`          |
-| your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks    |
+| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has`                         | `keys`, `sas`, `identity`    |
+| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has`                         | `keys`, `identity`           |
+| your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks       |
 
 Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL reads back through `https://`. URI forms and each adapter's exact behavior: [docs/adapters.md](docs/adapters.md).
 

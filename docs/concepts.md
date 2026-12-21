@@ -182,12 +182,12 @@ What no answer means is up to the adapter. `az`, `gs` and `s3` fail `unauthentic
 
 Install the [storage SDK](adapters.md) for your store and the additional optional peer below. GroveStore loads the extra package only for these answers. A missing package fails `unsupported` with its name, pinned version and install command.
 
-| Scheme | What to return from `resolve` | SDK credential source | Additional install |
-| --- | --- | --- | --- |
-| `s3` | `{ kind: "profile", profile: "development" }` | Named AWS profile, such as a signed-in IAM Identity Center profile | `npm install --save-exact @aws-sdk/credential-provider-ini@3.974.2` |
-| `s3` | `{ kind: "identity" }` | AWS default credential provider chain | `npm install --save-exact @aws-sdk/credential-provider-node@3.973.2` |
-| `az` | `{ kind: "identity" }` | Azure `DefaultAzureCredential` | `npm install --save-exact @azure/identity@4.14.1` |
-| `gs` | `{ kind: "identity" }` | Google Application Default Credentials | `npm install --save-exact google-auth-library@11.4.1` |
+| Scheme | What to return from `resolve`                 | SDK credential source                                              | Additional install                                                   |
+| ------ | --------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `s3`   | `{ kind: "profile", profile: "development" }` | Named AWS profile, such as a signed-in IAM Identity Center profile | `npm install --save-exact @aws-sdk/credential-provider-ini@3.974.2`  |
+| `s3`   | `{ kind: "identity" }`                        | AWS default credential provider chain                              | `npm install --save-exact @aws-sdk/credential-provider-node@3.973.2` |
+| `az`   | `{ kind: "identity" }`                        | Azure `DefaultAzureCredential`                                     | `npm install --save-exact @azure/identity@4.14.1`                    |
+| `gs`   | `{ kind: "identity" }`                        | Google Application Default Credentials                             | `npm install --save-exact google-auth-library@11.4.1`                |
 
 Return these answers only for stores you trust to use the selected identity. The SDK can consult local settings, environment variables or the platform's identity service. For a named profile, replace `development` with the name you signed in to.
 
