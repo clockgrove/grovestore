@@ -47,10 +47,10 @@ Any static host or CDN that serves the `<base>/sha256/<hash>` layout works, incl
 
 Both adapters support `put`, `get` and `has`, including streaming and file transfers. They publish at `<prefix>/sha256/<hash>` with a create-only condition, so even concurrent writes leave an existing object untouched. Omit the prefix to use `sha256/<hash>`. Leave credentials, query strings and fragments out of the URI.
 
-| Store                          | Install                                                | Credential source answer                                                                                                                               |
-| ------------------------------ | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `az://account/container/media` | `npm install @azure/storage-blob@^12.34.0`             | `{ kind: "accountKey", accountKey }` with the base64 account key, or `{ kind: "sas", token }` with the SAS query string, with or without a leading `?` |
-| `gs://my-bucket/media`         | `npm install @google-cloud/storage@^9.1.0`             | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }` from the service account's `project_id`, `client_email` and PEM `private_key`         |
+| Store                          | Install                                    | Credential source answer                                                                                                                               |
+| ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `az://account/container/media` | `npm install @azure/storage-blob@^12.34.0` | `{ kind: "accountKey", accountKey }` with the base64 account key, or `{ kind: "sas", token }` with the SAS query string, with or without a leading `?` |
+| `gs://my-bucket/media`         | `npm install @google-cloud/storage@^9.1.0` | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }` from the service account's `project_id`, `client_email` and PEM `private_key`         |
 
 Both schemes also accept `{ kind: "identity" }`. See [Profiles and platform identities](concepts.md#profiles-and-platform-identities) for the additional SDK package, identity label and renewal behavior.
 

@@ -17,23 +17,23 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 
 ## Exports
 
-| Export              | Kind     | What it is                                                                        |
-| ------------------- | -------- | --------------------------------------------------------------------------------- |
-| `openBlobStore`     | function | Opens a store by URI with the built-in adapters plus any you pass                 |
-| `StoreRegistry`     | class    | A reusable set of adapters and credential sources that opens stores               |
-| `StoreError`        | class    | The error every store call throws                                                 |
-| `isStoreError`      | function | `true` when a value is a `StoreError`                                             |
-| `STORE_ERROR_KINDS` | constant | Every `StoreErrorKind`, in a fixed order                                          |
-| `STORE_OPERATIONS`  | constant | `["put", "get", "has", "list", "remove", "share"]`                                |
-| `fileAdapter`       | adapter  | The built-in `file` adapter                                                       |
-| `httpsAdapter`      | adapter  | The built-in `https` adapter                                                      |
-| `azAdapter`         | adapter  | The built-in `az` adapter                                                         |
-| `gsAdapter`         | adapter  | The built-in `gs` adapter                                                         |
-| `s3Adapter`         | adapter  | The built-in `s3` adapter                                                         |
-| `createS3Adapter`   | function | Builds an `s3` adapter with a custom SDK request handler                          |
-| `SDK_PACKAGES`     | constant | Optional SDK packages and version ranges by scheme and credential kind            |
-| `runStoreSuite`     | function | Runs the conformance checks against an adapter                                    |
-| `withStoreFaults`   | function | Wraps an adapter so chosen calls fail with a chosen error kind                    |
+| Export              | Kind     | What it is                                                             |
+| ------------------- | -------- | ---------------------------------------------------------------------- |
+| `openBlobStore`     | function | Opens a store by URI with the built-in adapters plus any you pass      |
+| `StoreRegistry`     | class    | A reusable set of adapters and credential sources that opens stores    |
+| `StoreError`        | class    | The error every store call throws                                      |
+| `isStoreError`      | function | `true` when a value is a `StoreError`                                  |
+| `STORE_ERROR_KINDS` | constant | Every `StoreErrorKind`, in a fixed order                               |
+| `STORE_OPERATIONS`  | constant | `["put", "get", "has", "list", "remove", "share"]`                     |
+| `fileAdapter`       | adapter  | The built-in `file` adapter                                            |
+| `httpsAdapter`      | adapter  | The built-in `https` adapter                                           |
+| `azAdapter`         | adapter  | The built-in `az` adapter                                              |
+| `gsAdapter`         | adapter  | The built-in `gs` adapter                                              |
+| `s3Adapter`         | adapter  | The built-in `s3` adapter                                              |
+| `createS3Adapter`   | function | Builds an `s3` adapter with a custom SDK request handler               |
+| `SDK_PACKAGES`      | constant | Optional SDK packages and version ranges by scheme and credential kind |
+| `runStoreSuite`     | function | Runs the conformance checks against an adapter                         |
+| `withStoreFaults`   | function | Wraps an adapter so chosen calls fail with a chosen error kind         |
 
 Types: `AdapterContext`, `AuthKind`, `BlobStore`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutStreamOptions`, `RemoveCondition`, `RemoveResult`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `Versioning`, `WriteIdentity`.
 
