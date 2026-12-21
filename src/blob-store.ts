@@ -423,8 +423,8 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         put: backend.put !== undefined || backend.putStream !== undefined,
         get: true,
         has: true,
-        list: backend.list !== undefined,
-        remove: backend.remove !== undefined,
+        list: backend.list !== undefined || backend.listEntries !== undefined,
+        remove: backend.remove !== undefined || backend.removeIf !== undefined,
         share: backend.share !== undefined,
       };
       const operations = {} as Record<StoreOperation, OperationReport>;
@@ -588,10 +588,18 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
     store.removeIf = async (hash, condition) => {
       checkHash(hash);
       const guard = checkedCondition(condition);
-      const result = await guarded(() => removeIf.call(backend, hash, guard));
-      // A kept result may have required only read access.
-      if (result.status === "removed") learned.remove = { state: "allowed", learnedBy: "probe" };
-      return result;
+      try {
+        const result = await guarded(() => removeIf.call(backend, hash, guard));
+        // A kept result may have required only read access.
+        if (result.status === "removed") learned.remove = { state: "allowed", learnedBy: "probe" };
+        return result;
+      } catch (error) {
+        if (error instanceof StoreError && error.kind === "forbidden") {
+          const operation = error.details.operation === "list" ? "list" : "remove";
+          learned[operation] = { state: "denied", learnedBy: "probe" };
+        }
+        throw error;
+      }
     };
   }
   if (remove) {
