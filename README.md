@@ -136,6 +136,10 @@ if (store.list && store.remove) {
 }
 ```
 
+### Keep Git LFS media in your own store
+
+The package's `grovestore` command makes any store the home of a Git repository's LFS media, such as a bucket or a shared folder. `grovestore lfs setup <store-uri>` turns it on for one clone, and `git push` and `git lfs pull` then work as before. See [Git LFS](docs/git-lfs.md).
+
 ### Know what the caller may do
 
 `describe()` reports who the store acts as and whether each operation is `allowed`, `denied`, `unsupported` or `unknown`, so an app can hide an upload button the caller cannot use. The store updates the report from what each call shows. See [describe()](docs/concepts.md#describe-what-this-store-lets-you-do).
@@ -186,6 +190,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 | [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, `describe()`, errors and credential sources            |
 | [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling |
 | [Adapters](docs/adapters.md)       | all five built-in adapters in detail; write your own adapter and prove it                                           |
+| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                           |
 | [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
 | [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |
 

@@ -147,7 +147,7 @@ test("the packed tarball installs into a scratch project, resolves to built Java
     const report = await verifyTarball(tarball);
     assert.match(
       report.join("\n"),
-      /^installs offline\nresolves to dist\/index\.js\ntypes dist\/index\.d\.ts\npublic, version [01]\.\d+\.\d+\nquick start: 3 lines as the README says$/,
+      /^installs offline\nresolves to dist\/index\.js\ntypes dist\/index\.d\.ts\npublic, version [01]\.\d+\.\d+\nruns the grovestore command\nquick start: 3 lines as the README says$/,
     );
   } finally {
     await cleanup(dir);

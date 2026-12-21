@@ -4,9 +4,9 @@ Content-addressed storage for Node.js: one store API over a local folder (`file`
 
 ## Layout
 
-- `src/`: the package. `blob-store.ts` holds the store, registry and types; one file per adapter; `blob-store-suite.ts` holds `runStoreSuite` and `withStoreFaults`.
+- `src/`: the package. `blob-store.ts` holds the store, registry and types; one file per adapter; `blob-store-suite.ts` holds `runStoreSuite` and `withStoreFaults`; `cli.ts` is the `grovestore` command over `lfs-agent.ts` and `lfs-setup.ts`.
 - `test/`: Node test runner tests. `docs-snippets.test.ts` runs every code block in `README.md` and `docs/`.
-- `docs/`: `concepts.md`, `recipes.md`, `adapters.md`, `reference.md`.
+- `docs/`: `concepts.md`, `recipes.md`, `adapters.md`, `git-lfs.md`, `reference.md`.
 - `examples/blob-store/`: a sample app that uses only the published package.
 
 ## Commands
