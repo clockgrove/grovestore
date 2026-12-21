@@ -25,7 +25,7 @@ Every new clone needs setup too, because Git never copies these settings from a 
 
 In a clone that holds pointer files already, run setup and then `git lfs pull`.
 
-A store URI has the same form as everywhere else ([Stores](../README.md#stores)), such as `file:///srv/media` or `s3://my-bucket/media?region=us-east-1`. Quote a URI that holds `?` or `&` in your shell. Objects are at `<base>/sha256/<hash>`, so a store the library writes and one Git LFS writes are the same thing.
+A store URI has the same form as everywhere else ([Stores](../README.md#stores)), such as `file:///srv/media` (`file:///C:/media` on Windows) or `s3://my-bucket/media?region=us-east-1`. Quote a URI that holds `?` or `&` in your shell. Objects are at `<base>/sha256/<hash>`, so a store the library writes and one Git LFS writes are the same thing.
 
 ## Commands
 

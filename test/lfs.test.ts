@@ -320,7 +320,7 @@ test("a wrong command prints the usage, and setup outside a repository fails", a
     assert.equal(code, 2);
     assert.match(stderr, /^usage:/);
   }
-  const { code, stderr } = await grove(root, "lfs", "setup", "file:///srv/media");
+  const { code, stderr } = await grove(root, "lfs", "setup", pathToFileURL(root).href);
   assert.equal(code, 1);
   assert.match(stderr, /not a git repository/);
 });
