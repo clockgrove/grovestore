@@ -46,7 +46,11 @@ test("the packed package has only optional exact-pinned vendor peers, no runtime
       dependencyKeys.filter((key) => key in manifest),
       [],
     );
-    const peers = { "@aws-sdk/client-s3": "3.1194.0", "@aws-sdk/lib-storage": "3.1194.0" };
+    const peers = {
+      "@aws-sdk/client-s3": "3.1194.0",
+      "@aws-sdk/lib-storage": "3.1194.0",
+      "@aws-sdk/s3-request-presigner": "3.1194.0",
+    };
     assert.deepEqual(manifest.peerDependencies, peers);
     assert.deepEqual(
       manifest.peerDependenciesMeta,
