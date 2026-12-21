@@ -56,7 +56,7 @@ export interface OperationReport {
   /** Only on `share`: the longest link, in seconds, the store can sign. */
   maxExpiresInS?: number;
 }
-export type CredentialKind = "bearer" | "basic" | "key" | "keys" | "sas";
+export type CredentialKind = "bearer" | "basic" | "key" | "keys" | "sas" | "profile" | "identity";
 export type AuthKind = "none" | "local" | CredentialKind;
 
 export type Versioning = "on" | "off" | "unknown";
@@ -207,6 +207,17 @@ export interface CredentialRequest {
   operations: StoreOperation[];
 }
 export type CredentialAnswer =
+  | {
+      kind: "profile";
+      profile: string;
+      identity?: string;
+      operations?: StoreOperation[];
+    }
+  | {
+      kind: "identity";
+      identity?: string;
+      operations?: StoreOperation[];
+    }
   | {
       kind: "bearer";
       token: string;
