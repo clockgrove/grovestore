@@ -10,6 +10,7 @@ import {
   type CallOptions,
   isStoreError,
   type OpenBlobStoreOptions,
+  sendReopenable,
   StoreRegistry as CoreStoreRegistry,
   type StoreAdapter,
   type StoreBackend,
@@ -199,11 +200,14 @@ function extendStore(base: core.BlobStore, backend: StoreBackend | undefined): B
       });
       handle = undefined;
       const hash = digest.digest("hex");
-      // Sent through putStream under the stream's hash and size, so bytes that differ from them fail hash_mismatch.
-      await store.putStream(
+      // Sent under the stream's hash and size, so bytes that differ from them fail hash_mismatch;
+      // each call to the source reopens the file, so a backend can restart the write.
+      await sendReopenable(
+        store,
         hash,
-        Readable.toWeb(createReadStream(temp)) as ReadableStream<Uint8Array>,
-        signal ? { size: count, signal } : { size: count },
+        () => Readable.toWeb(createReadStream(temp)) as ReadableStream<Uint8Array>,
+        count,
+        signal,
       );
       return { hash, size: count };
     } catch (error) {

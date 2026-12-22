@@ -841,6 +841,28 @@ function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
 
 type Learned = Partial<Record<StoreOperation, OperationReport>>;
 
+type Sender = (
+  hash: string,
+  open: StreamSource,
+  size: number,
+  signal: AbortSignal | undefined,
+) => Promise<void>;
+
+const senders = new WeakMap<object, Sender>();
+
+/** Internal, not exported by the package: sends the bytes `open` reads, each time the backend asks for them, verified against hash and size. */
+export async function sendReopenable(
+  store: object,
+  hash: string,
+  open: StreamSource,
+  size: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const sender = senders.get(store);
+  if (!sender) throw new TypeError("The store was not opened by a StoreRegistry");
+  await sender(hash, open, size, signal);
+}
+
 export function tooLarge(hash: string, max: number): StoreError {
   return new StoreError(
     "unsupported",
@@ -1388,6 +1410,9 @@ function wrapBackendAsStore(
       );
     };
   }
+  senders.set(store, (hash, open, size, signal) =>
+    send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal),
+  );
   return store;
 }
 

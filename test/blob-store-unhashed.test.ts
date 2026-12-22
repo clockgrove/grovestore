@@ -460,4 +460,39 @@ describe("putStreamUnhashed", () => {
       kindOf("unsupported"),
     );
   });
+
+  it("a backend that reads the source twice restarts the write from the start", async () => {
+    const stored = new Map<string, Uint8Array>();
+    let calls = 0;
+    const adapter: StoreAdapter = {
+      scheme: "twice",
+      open: () => ({
+        describe: async () => ({ identity: "twice", auth: "none" }),
+        get: async (hash) => {
+          const bytes = stored.get(hash);
+          if (!bytes) throw new StoreError("not_found", "absent");
+          return bytes;
+        },
+        has: async (hash) => stored.has(hash),
+        putStream: async (hash, source) => {
+          calls++;
+          // The first attempt reads part of the stream and gives up, as s3 does after a 409.
+          const first = source().getReader();
+          await first.read();
+          await first.cancel();
+          const chunks: Uint8Array[] = [];
+          for await (const chunk of source()) chunks.push(chunk);
+          stored.set(hash, Buffer.concat(chunks));
+        },
+      }),
+    };
+    const store = await new StoreRegistry({ builtIns: false })
+      .registerAdapter(adapter)
+      .open("twice://x");
+    const bytes = data(100_000);
+    const result = await store.putStreamUnhashed(chunked(bytes, 1000), { tempDir: await fresh() });
+    assert.deepEqual(result, { hash: sha(bytes), size: bytes.length });
+    assert.equal(calls, 1);
+    assert.deepEqual(new Uint8Array(stored.get(sha(bytes)) ?? []), bytes);
+  });
 });
