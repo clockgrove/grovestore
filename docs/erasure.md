@@ -156,15 +156,15 @@ console.log(await store.has(entry.hash)); // false
 
 Each cell is one of: guaranteed, needs a bucket setting, cannot be guaranteed, or n/a (the store has no such feature). "Plain erase" is a bucket with no versioning, soft delete, lock or retention.
 
-| Store                       | Plain erase (hash, id, share link) | Old versions       | Soft delete        | Object lock or retention | Unused upload link | Share links given out | Shared bytes | Fresh file, put in flight |
-| --------------------------- | ---------------------------------- | ------------------ | ------------------ | ------------------------ | ------------------ | --------------------- | ------------ | ------------------------- |
-| `memory`                    | guaranteed                         | n/a                | n/a                | n/a                      | n/a                | n/a                   | guaranteed   | guaranteed                |
-| `file`                      | guaranteed                         | n/a                | n/a                | n/a                      | n/a                | n/a                   | guaranteed   | guaranteed                |
-| S3                          | guaranteed                         | needs a bucket setting | n/a            | cannot be guaranteed     | cannot be guaranteed | guaranteed        | guaranteed   | guaranteed                |
-| R2 over S3                  | guaranteed                         | n/a                | n/a                | cannot be guaranteed     | cannot be guaranteed | guaranteed        | guaranteed   | guaranteed                |
-| Workers binding (`r2`)      | guaranteed (by hash)               | n/a                | n/a                | cannot be guaranteed     | n/a                | n/a                   | n/a          | n/a                       |
-| Azure                       | guaranteed                         | needs a bucket setting | needs a bucket setting | cannot be guaranteed | n/a                | guaranteed            | guaranteed   | guaranteed                |
-| Google Cloud Storage        | guaranteed                         | needs a bucket setting | needs a bucket setting | cannot be guaranteed | n/a                | guaranteed            | guaranteed   | guaranteed                |
+| Store                  | Plain erase (hash, id, share link) | Old versions           | Soft delete            | Object lock or retention | Unused upload link   | Share links given out | Shared bytes | Fresh file, put in flight |
+| ---------------------- | ---------------------------------- | ---------------------- | ---------------------- | ------------------------ | -------------------- | --------------------- | ------------ | ------------------------- |
+| `memory`               | guaranteed                         | n/a                    | n/a                    | n/a                      | n/a                  | n/a                   | guaranteed   | guaranteed                |
+| `file`                 | guaranteed                         | n/a                    | n/a                    | n/a                      | n/a                  | n/a                   | guaranteed   | guaranteed                |
+| S3                     | guaranteed                         | needs a bucket setting | n/a                    | cannot be guaranteed     | cannot be guaranteed | guaranteed            | guaranteed   | guaranteed                |
+| R2 over S3             | guaranteed                         | n/a                    | n/a                    | cannot be guaranteed     | cannot be guaranteed | guaranteed            | guaranteed   | guaranteed                |
+| Workers binding (`r2`) | guaranteed (by hash)               | n/a                    | n/a                    | cannot be guaranteed     | n/a                  | n/a                   | n/a          | n/a                       |
+| Azure                  | guaranteed                         | needs a bucket setting | needs a bucket setting | cannot be guaranteed     | n/a                  | guaranteed            | guaranteed   | guaranteed                |
+| Google Cloud Storage   | guaranteed                         | needs a bucket setting | needs a bucket setting | cannot be guaranteed     | n/a                  | guaranteed            | guaranteed   | guaranteed                |
 
 A `file` store keeps what the operating system keeps: backups, snapshots and disk recovery are outside GroveStore. A share link is refused once the blob is gone. GroveStore cannot purge a CDN, a browser cache or a reader's copy ([step 8](#steps)). The Workers binding has no records, so `openFiles` fails `unsupported` there. Erase by hash with `store.remove` or `store.removeIf`, and the shared-bytes and fresh-file steps are yours to keep. An unused upload link on S3 or R2 is closed only by the wait in step 6 or by rotating the key that signed it.
 

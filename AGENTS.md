@@ -6,7 +6,7 @@ Content-addressed storage for Node.js: one store API over a local folder (`file`
 
 - `src/`: the package. `blob-store.ts` holds the store, registry and types; `blob-store-files.ts` holds `openFiles`, named files over a backend's records; one file per adapter; `blob-store-suite.ts` holds `runStoreSuite` and `withStoreFaults`; `agent-tools.ts` is the SDK-neutral tool core and each `agent-tools-*.ts` is one agent SDK entry point (`ai-sdk`, `openai-agents`, `claude-agent-sdk`); `cli.ts` is the `grovestore` command over `lfs-agent.ts` and `lfs-setup.ts`.
 - `test/`: Node test runner tests. `docs-snippets.test.ts` runs every code block in `README.md`, `docs/` and `skills/`.
-- `docs/`: `concepts.md`, `recipes.md`, `adapters.md`, `git-lfs.md`, `reference.md`.
+- `docs/`: `concepts.md`, `recipes.md`, `adapters.md`, `erasure.md`, `git-lfs.md`, `reference.md`.
 - `skills/`: agent skills for apps that use the package, one folder each; `.claude-plugin/` makes the repository a Claude Code plugin that carries them. `evals/` holds the tasks that test them (`claude plugin eval .`).
 - `examples/blob-store/`: a sample app that uses only the published package.
 
