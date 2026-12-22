@@ -4,7 +4,9 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 
 - [Copy every blob to another store](#copy-every-blob-to-another-store)
 - [Sweep blobs no record uses](#sweep-blobs-no-record-uses)
+- [Fall back to a copy](#fall-back-to-a-copy)
 - [Read through a local cache](#read-through-a-local-cache)
+- [Keep large blobs in another store](#keep-large-blobs-in-another-store)
 - [Accept an upload that names its hash](#accept-an-upload-that-names-its-hash)
 - [Pass a blob between tools](#pass-a-blob-between-tools)
 - [Read from a CDN](#read-from-a-cdn)
@@ -117,36 +119,82 @@ console.log(await store.has(kept)); // true
 
 A failed removal comes back as a result with `ok: false` and does not stop the sweep; pass `stopOnError: true` to stop at the first one. To cap a sweep's time, pass `signal: AbortSignal.timeout(ms)`.
 
-## Read through a local cache
+## Fall back to a copy
 
-Serve reads from a local folder and fall back to a remote store on `not_found`, filling the cache as you go. A cached blob never goes stale, because its hash names its bytes. If the disk damages one, the read fails `hash_mismatch`; treat that as a miss too, and storing the blob again repairs it.
+Read from a main store and, when it lacks a blob or cannot be reached, from a copy. A read is checked against its hash in every store, so a damaged copy is skipped and never served. With the default `write: "all"` a write goes to both stores and fails when one fails; `write: "first"` writes to the main store, then tries the copy and ignores its failure. [Copy every blob to another store](#copy-every-blob-to-another-store) fills a copy that is behind. Entries are listed from the main store: a copy can lag, so a list from it could miss new blobs or show removed ones ([why](concepts.md#listing)).
 
 ```ts
 import { pathToFileURL } from "node:url";
-import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
-import type { BlobStore } from "@clockgrove/grovestore";
+import { createFallbackAdapter, openBlobStore } from "@clockgrove/grovestore";
 
-async function getCached(cache: BlobStore, origin: BlobStore, hash: string): Promise<Uint8Array> {
-  try {
-    return await cache.get(hash);
-  } catch (error) {
-    if (!isStoreError(error) || !["not_found", "hash_mismatch"].includes(error.kind)) throw error;
-  }
-  const bytes = await origin.get(hash);
-  await cache.put(bytes);
-  return bytes;
-}
+const main = await openBlobStore(pathToFileURL("main").href);
+const copy = await openBlobStore(pathToFileURL("copy").href);
+const older = await copy.put("only in the copy");
+
+const adapter = createFallbackAdapter({ stores: [main, copy], write: "first" });
+const store = await openBlobStore("fallback:", { adapters: [adapter] });
+
+console.log(await main.has(older)); // false
+console.log(new TextDecoder().decode(await store.get(older))); // only in the copy
+
+const fresh = await store.put("new");
+console.log(await main.has(fresh)); // true
+console.log(await copy.has(fresh)); // true
+```
+
+## Read through a local cache
+
+Keep recent blobs from an origin in a local folder, within a size limit. A read of a blob the cache lacks reads the origin and keeps the blob; the next read comes from the folder. Past `maxBytes` the least recently used blobs are removed. A cached blob never goes stale, because its hash names its bytes; a damaged one fails its check and is read from the origin again. Listing, writes and removals go to the origin, because the folder holds only some blobs.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { createCacheAdapter, openBlobStore } from "@clockgrove/grovestore";
 
 const origin = await openBlobStore(pathToFileURL("origin").href);
 const cache = await openBlobStore(pathToFileURL("cache").href);
 const hash = await origin.put("hello");
 
+const adapter = createCacheAdapter({ origin, cache, maxBytes: 10_000_000 });
+const store = await openBlobStore("cache:", { adapters: [adapter] });
+
 console.log(await cache.has(hash)); // false
-console.log(new TextDecoder().decode(await getCached(cache, origin, hash))); // hello
+console.log(new TextDecoder().decode(await store.get(hash))); // hello
 console.log(await cache.has(hash)); // true
 ```
 
 In production the origin is often an `https://` CDN or an `s3://` bucket; the code does not change.
+
+## Keep large blobs in another store
+
+Send small blobs to one store and large ones to another, such as a local folder and a bucket. `maxFirstBytes` sends a blob of at most that many bytes to the first store; `route` decides from the blob's hash and size instead (give one of the two). A read tries the first store, then the second. A listing merges both stores.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { createTieredAdapter, openBlobStore } from "@clockgrove/grovestore";
+
+const small = await openBlobStore(pathToFileURL("small").href);
+const large = await openBlobStore(pathToFileURL("large").href);
+
+const bySize = createTieredAdapter({ first: small, second: large, maxFirstBytes: 16 });
+const store = await openBlobStore("tiered:", { adapters: [bySize] });
+const little = await store.put("tiny");
+const big = await store.put("a blob of more than sixteen bytes");
+console.log(await small.has(little), await large.has(little)); // true false
+console.log(await small.has(big), await large.has(big)); // false true
+
+const byRule = createTieredAdapter({
+  first: small,
+  second: large,
+  route: ({ size }) => (size % 2 === 0 ? "first" : "second"),
+  scheme: "even",
+});
+const evenStore = await openBlobStore("even:", { adapters: [byRule] });
+console.log(await small.has(await evenStore.put("four"))); // true
+
+let count = 0;
+for await (const _hash of store.list()) count += 1;
+console.log(count); // 3
+```
 
 ## Accept an upload that names its hash
 

@@ -286,13 +286,17 @@ await store.get(hash).catch((error) => {
 });
 ```
 
+## Combine stores
+
+`createFallbackAdapter({ stores, write?, olderList? })`, `createCacheAdapter({ origin, cache?, maxBytes, maxBlobBytes? })` and `createTieredAdapter({ first, second, maxFirstBytes | route })` build a `StoreAdapter` over stores you opened. Pass it in `adapters` and open its scheme (`fallback:`, `cache:`, `tiered:`, or your `scheme`). A fallback store reads the next store when one lacks the blob, is unreachable or holds a damaged copy (`write: "all"` by default, or `"first"`); a cache store keeps recent origin blobs in a folder within `maxBytes`; a tiered store sends a blob to one of two stores by size or `route`. Every read is still hash-checked, so a damaged copy is skipped, never served. They offer no `share`, `uploadLink`, `removeIf` or `records`, so `openFiles` cannot use one. Entries are listed from the main store unless `olderList: true`: a copy can lag, so its list may miss new blobs or show removed ones, and a sweep or change pass built on it would remove blobs in use or skip new ones. A cache store always lists from its origin; a tiered store lists both stores merged. Details: [Combine stores](https://github.com/clockgrove/grovestore/blob/main/docs/concepts.md#combine-stores).
+
 ## Give an agent the store
 
 `@clockgrove/grovestore/ai-sdk`, `/openai-agents` and `/claude-agent-sdk` give an agent SDK tools over an open store. See [agent tools](references/agent-tools.md) for the three calls, the options, approval per SDK and the warning that stored content is untrusted input to a model.
 
 ## Go deeper
 
-- Worked programs (copy between stores, read-through cache, hashed uploads, CDN reads): [recipes](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md)
+- Worked programs (copy between stores, fallback to a copy, read-through cache, tiered stores, hashed uploads, CDN reads): [recipes](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md)
 - Observe every call: pass `observer` (on `openBlobStore` or `StoreRegistry`), a synchronous function told a `start` and an `end` event per call (`operation`, `scheme`, `hash`, `bytes`, `durationMs`, `outcome`, `errorKind`); events never hold URIs, credentials or bytes. See the recipes for OpenTelemetry spans and an audit log.
 - Every option and type: [API reference](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md)
 - A backend that is not built in: the `grovestore-adapter` skill

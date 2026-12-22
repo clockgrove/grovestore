@@ -557,7 +557,7 @@ declare function createTieredAdapter(options: TieredStoreOptions): StoreAdapter;
 declare const origin: BlobStore;
 ```
 
-Each builder throws `StoreError` of kind `invalid_input` for a bad option. A combined store offers no `removeIf`, `share`, `uploadLink`, resumable `putFile` or `records`, so `openFiles` cannot use one, and `describe()` reports `share` and `upload` as `unsupported`. It offers `getRangeUnverified`, `remove`, `list` and `listEntries` where its stores do (as each builder says). `describe()` joins the stores' identities with ` + `. A store that cannot describe itself counts as `unknown` for every operation.
+Each builder throws `StoreError` of kind `invalid_input` for a bad option. A combined store offers no `removeIf`, `share`, `uploadLink`, resumable `putFile` or `records`, so `openFiles` cannot use one, and `describe()` reports `share` and `upload` as `unsupported`. It offers `getRangeUnverified`, `remove`, `list` and `listEntries` where its stores do (as each builder says). `describe()` joins the stores' identities with `+`. A store that cannot describe itself counts as `unknown` for every operation.
 
 ### createFallbackAdapter
 
