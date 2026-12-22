@@ -75,6 +75,7 @@ test("the package entry exports the documented runtime values", async () => {
     "gsAdapter",
     "httpsAdapter",
     "isStoreError",
+    "memoryAdapter",
     "openBlobStore",
     "runStoreSuite",
     "s3Adapter",
