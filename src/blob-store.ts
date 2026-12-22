@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { open, rename, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -175,6 +176,20 @@ export interface RangeRead {
   start: number;
 }
 
+/** Options of putStreamUnhashed. */
+export interface PutUnhashedOptions extends CallOptions {
+  /** The most bytes the stream may carry; a longer stream fails invalid_input as soon as it passes the cap and nothing is stored. */
+  maxSize?: number;
+  /** The folder the bytes wait in until their hash is known; default os.tmpdir(). */
+  tempDir?: string;
+}
+
+/** What putStreamUnhashed stored. */
+export interface StoredBlob {
+  hash: string;
+  size: number;
+}
+
 /** What callers use. */
 export interface BlobStore {
   readonly uri: string;
@@ -190,6 +205,11 @@ export interface BlobStore {
     stream: ReadableStream<Uint8Array>,
     options: PutStreamOptions,
   ): Promise<string>;
+  /** Stores a stream whose hash and size are not known yet: the bytes wait in a temporary file in `tempDir` while they are hashed, then are sent as putFile sends; resolves the hash and size. Memory stays flat. A stream that breaks, passes `maxSize` or is aborted leaves nothing under a key, and the temporary file is removed in every outcome. */
+  putStreamUnhashed(
+    stream: ReadableStream<Uint8Array>,
+    options?: PutUnhashedOptions,
+  ): Promise<StoredBlob>;
   /** The stream errors hash_mismatch at its end when the bytes differ from `hash`. */
   getStream(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
   /** Reads only the bytes of the range; they are NOT checked against the hash (only a whole read can be).
@@ -655,6 +675,16 @@ function targetFailure(error: unknown, hash: string, path: string): StoreError {
   );
 }
 
+function tempFailure(error: unknown, tempDir: string): StoreError {
+  if (isStoreError(error)) return error;
+  const code = (error as NodeJS.ErrnoException).code;
+  return new StoreError(
+    PATH_CODES.includes(code ?? "") ? "invalid_input" : "unavailable",
+    "The temporary file cannot be written",
+    { details: { operation: "putStreamUnhashed", tempDir, code }, cause: error },
+  );
+}
+
 /** Drops the first `skip` bytes, stops after `length` more (then cancels the source), and wraps read errors. */
 function sliceStream(
   source: ReadableStream<Uint8Array>,
@@ -1004,6 +1034,99 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         signal,
       );
       return hash;
+    },
+    async putStreamUnhashed(stream, options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
+      const operation = "putStreamUnhashed";
+      if (!(stream instanceof ReadableStream)) {
+        throw new StoreError("invalid_input", "putStreamUnhashed takes a ReadableStream", {
+          details: { operation },
+        });
+      }
+      const maxSize = options?.maxSize;
+      if (maxSize !== undefined && !(Number.isSafeInteger(maxSize) && maxSize >= 0)) {
+        throw new StoreError(
+          "invalid_input",
+          "putStreamUnhashed takes a maxSize, a non-negative integer",
+          {
+            details: { operation, maxSize },
+          },
+        );
+      }
+      const tempDir = options?.tempDir;
+      if (tempDir !== undefined && (typeof tempDir !== "string" || tempDir === "")) {
+        throw new StoreError("invalid_input", "putStreamUnhashed takes a tempDir, a folder path", {
+          details: { operation, tempDir },
+        });
+      }
+      requireWrite();
+      const dir = tempDir ?? tmpdir();
+      const temp = join(dir, `.${randomUUID()}.tmp`);
+      let handle: Awaited<ReturnType<typeof open>> | undefined;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      try {
+        try {
+          handle = await open(temp, "wx");
+        } catch (error) {
+          throw tempFailure(error, dir);
+        }
+        const source = stream.getReader();
+        reader = source;
+        const digest = createHash("sha256");
+        let count = 0;
+        for (;;) {
+          let result: Awaited<ReturnType<typeof source.read>>;
+          try {
+            result = await raceAbort(signal, () => source.read());
+          } catch (error) {
+            throwIfAborted(signal);
+            throw sourceFailure(error, { operation });
+          }
+          if (result.done) break;
+          count += result.value.length;
+          if (maxSize !== undefined && count > maxSize) {
+            throw new StoreError("invalid_input", "The stream is longer than maxSize", {
+              details: { operation, maxSize },
+            });
+          }
+          digest.update(result.value);
+          try {
+            let written = 0;
+            while (written < result.value.length) {
+              written += (await handle.write(result.value, written)).bytesWritten;
+            }
+          } catch (error) {
+            throw tempFailure(error, dir);
+          }
+        }
+        await handle.close().catch((error) => {
+          throw tempFailure(error, dir);
+        });
+        handle = undefined;
+        const hash = digest.digest("hex");
+        await send(
+          hash,
+          () =>
+            verified(
+              Readable.toWeb(createReadStream(temp)) as ReadableStream<Uint8Array>,
+              hash,
+              count,
+              wrapBackend,
+              signal,
+            ),
+          count,
+          signal,
+        );
+        return { hash, size: count };
+      } catch (error) {
+        await reader?.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+        throwIfAborted(signal);
+        throw error;
+      } finally {
+        await handle?.close().catch(noop);
+        await rm(temp, { force: true }).catch(noop);
+      }
     },
     async getFile(hash, path, options) {
       const signal = options?.signal;
