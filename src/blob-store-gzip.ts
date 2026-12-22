@@ -8,8 +8,7 @@ import {
   type TempFile,
   sourceFailure,
   StoreError,
-  tempFailure,
-  tempFiles,
+  spoolStream,
   verified,
 } from "./blob-store-core.ts";
 
@@ -123,51 +122,8 @@ export async function putGzip(
       const blob = source;
       open = () => blob.stream() as Bytes;
     } else if (source instanceof ReadableStream) {
-      if (source.locked) {
-        throw new StoreError("invalid_input", "put takes a stream that is not locked", {
-          details: { operation: "put" },
-        });
-      }
-      const files = tempFiles("put");
-      const reader = source.getReader();
-      let dir = "";
-      try {
-        dir = files.dir(tempDir);
-        try {
-          temp = await files.create(dir);
-        } catch (error) {
-          throw tempFailure(error, dir);
-        }
-        let count = 0;
-        for (;;) {
-          signal?.throwIfAborted();
-          let result: Awaited<ReturnType<typeof reader.read>>;
-          try {
-            result = await reader.read();
-          } catch (error) {
-            signal?.throwIfAborted();
-            throw sourceFailure(error, { operation: "put" });
-          }
-          if (result.done) break;
-          count += result.value.length;
-          if (maxSize !== undefined && count > maxSize) {
-            throw new StoreError("invalid_input", "The source is longer than maxSize", {
-              details: { operation: "put", maxSize },
-            });
-          }
-          try {
-            await temp.write(result.value);
-          } catch (error) {
-            throw tempFailure(error, dir);
-          }
-        }
-        await temp.close().catch((error) => {
-          throw tempFailure(error, dir);
-        });
-      } catch (error) {
-        reader.cancel(error).catch(() => {});
-        throw error;
-      }
+      const spooled = await spoolStream(source, { operation: "put", tempDir, maxSize, signal });
+      temp = spooled.temp;
       const file = temp;
       open = () => file.read();
     } else {

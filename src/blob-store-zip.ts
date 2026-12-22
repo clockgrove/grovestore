@@ -322,7 +322,7 @@ export function writeZip(
         directorySize += record.bytes.length;
         yield record.bytes;
       }
-      const big = count > MAX16 || directoryOffset >= MAX32 || directorySize >= MAX32;
+      const big = count >= MAX16 || directoryOffset >= MAX32 || directorySize >= MAX32;
       const tail = new Uint8Array(big ? 56 + 20 + 22 : 22);
       const t = viewOf(tail);
       let at = 0;
@@ -436,10 +436,12 @@ export async function readZipDirectory(
   let count = tv.getUint16(eocd + 10, true);
   let directorySize = tv.getUint32(eocd + 12, true);
   let directoryOffset = tv.getUint32(eocd + 16, true);
-  if (count === MAX16 || directorySize === MAX32 || directoryOffset === MAX32) {
-    const locatorAt = eocd - 20;
-    if (locatorAt < 0 || tv.getUint32(locatorAt, true) !== SIG_LOCATOR64)
-      throw corrupt("ZIP64 locator is missing");
+  const locatorAt = eocd - 20;
+  const hasLocator = locatorAt >= 0 && tv.getUint32(locatorAt, true) === SIG_LOCATOR64;
+  // A count of exactly 65535 with no locator is a plain archive of that many entries.
+  const sizesMarked = directorySize === MAX32 || directoryOffset === MAX32;
+  if (sizesMarked && !hasLocator) throw corrupt("ZIP64 locator is missing");
+  if (hasLocator && (count === MAX16 || sizesMarked)) {
     const recordAt = safeNumber(tv.getBigUint64(locatorAt + 8, true));
     const record = await slice(source, recordAt, recordAt + 56);
     const rv = viewOf(record);

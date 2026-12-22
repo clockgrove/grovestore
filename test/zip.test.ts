@@ -231,6 +231,18 @@ test("zip: an abort errors the stream and a cancel cancels the open entry", asyn
   assert.ok(cancelled);
 });
 
+test("zip: exactly 65535 entries read back", async () => {
+  const total = 0xffff;
+  function* generate(): Generator<ZipSourceEntry> {
+    for (let i = 0; i < total; i++)
+      yield { path: `f${i}`, size: 0, open: async () => new Blob([]).stream() };
+  }
+  const blob = new Blob([await collect(writeZip(generate()))]);
+  const entries = await readZipDirectory(blob, { maxEntries: 100_000, maxBytes: 10 });
+  assert.equal(entries.length, total);
+  assert.equal(entries[total - 1]?.path, `f${total - 1}`);
+});
+
 test("zip: more than 65535 entries use the zip64 directory and read back", async () => {
   const total = 70_000;
   let pulled = 0;
