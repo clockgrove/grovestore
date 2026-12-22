@@ -98,9 +98,9 @@ The built-in stores answer from metadata and read nothing: `file` from the file'
 
 ### Guarded removal
 
-Check for both `store.listEntries` and `store.removeIf` before use. They share the `list` and `remove` operations in `describe()` and `withStoreFaults`. Either method in a group makes that operation supported. A guarded deletion that succeeds teaches `remove` as `allowed`, a forbidden deletion teaches `denied`, and a kept result leaves the learned permission unchanged. The file and S3 adapters offer both. HTTPS offers neither.
+Check for both `store.listEntries` and `store.removeIf` before use. They share the `list` and `remove` operations in `describe()` and `withStoreFaults`. Either method in a group makes that operation supported. A guarded deletion that succeeds teaches `remove` as `allowed`, a forbidden deletion teaches `denied`, and a kept result leaves the learned permission unchanged. The file, S3 and Azure adapters offer both. HTTPS offers neither.
 
-Each `StoreEntry` is `{ hash, identity, size? }`; `size` is the blob's length in bytes, given by the `file` and `s3` stores and optional for custom adapters. Its `WriteIdentity` has a finite `modifiedAt` number in Unix milliseconds and may include opaque `etag` and `generation` strings. Keep the complete identity with its hash. Listing observes individual writes and does not take a snapshot of the store.
+Each `StoreEntry` is `{ hash, identity, size? }`; `size` is the blob's length in bytes, given by the `file`, `s3` and `az` stores and optional for custom adapters. Its `WriteIdentity` has a finite `modifiedAt` number in Unix milliseconds and may include opaque `etag` and `generation` strings. Keep the complete identity with its hash. Listing observes individual writes and does not take a snapshot of the store.
 
 Pass exactly one `RemoveCondition` to `await store.removeIf(hash, condition)`:
 

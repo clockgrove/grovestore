@@ -1,6 +1,6 @@
 ---
 name: grovestore
-description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3 or R2 links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
+description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3 or R2 links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
 license: MIT
 ---
 
@@ -135,11 +135,12 @@ server.close();
 | ------------------- | ---------------------------------------- | ------- |
 | `file`              | yes                                      | no      |
 | `s3` (S3, R2)       | yes                                      | yes     |
-| `az`, `gs`, `https` | no                                       | no      |
+| `az`                | yes                                      | yes     |
+| `gs`, `https`       | no                                       | no      |
 
 When an app must work on stores without `share`, stream the blob through its own route instead.
 
-`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. The longest life is 604800 seconds. Use the returned `expiresAt`: a temporary credential can shorten the link.
+`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. The longest life is 604800 seconds. Use the returned `expiresAt`: a temporary credential can shorten the link. On `az` a SAS token cannot share (`forbidden`); an account key or an identity can. See [references/cloud-stores.md](references/cloud-stores.md).
 
 ## Cloud stores
 

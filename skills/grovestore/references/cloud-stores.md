@@ -68,6 +68,16 @@ Return `undefined` when a variable is missing. An answer with empty strings turn
 | `gs`   | a service account key                      | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }`                              |
 | `gs`   | Application Default Credentials            | `{ kind: "identity" }`, after `npm install google-auth-library@^11.4.1`                       |
 
+### Azure permissions
+
+| Credential   | `list`                                    | `remove`                                      | `share`                                                                                        |
+| ------------ | ----------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `accountKey` | allowed                                   | allowed                                       | signed locally; shortened to the answer's `expiresAt`                                          |
+| `sas`        | needs `l` in `sp`                         | needs `d` in `sp`                             | `forbidden`, `details.accepts: ["accountKey", "identity"]`                                     |
+| `identity`   | Storage Blob Data Reader                  | Storage Blob Data Contributor                 | needs `generateUserDelegationKey` (Storage Blob Delegator, or Data Reader, Contributor, Owner) |
+
+An `identity` link can read only what the identity can read, and it is not shortened when the token lapses. Reading needs `r` in a SAS and writing `c` or `w`.
+
 Prefer `identity` in production where the platform has one: there is no secret to store or rotate.
 
 Set `expiresAt` on a temporary `key`. The `s3` store then asks the source again once it lapses. After an `accountKey`, `sas` or `serviceAccount` answer expires, open the store again.
