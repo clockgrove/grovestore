@@ -70,9 +70,23 @@ export interface CallOptions {
 /** How long, in milliseconds, a request may send and receive no bytes before it fails when no `idleTimeoutMs` is given. */
 export const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
 
+/** Whether a browser shows the file in the page or saves it. */
+export type ShareDisposition = "inline" | "attachment";
+
 export interface ShareOptions extends CallOptions {
   /** How long the link should last, in seconds: a positive safe integer. */
   expiresInS: number;
+  /** The Content-Type the link answers with, e.g. `image/png`. */
+  contentType?: string;
+  /** The name a browser shows or saves the file under, sent in Content-Disposition. */
+  fileName?: string;
+  /** Whether the link shows the file inline or saves it as an attachment; `attachment` when only `fileName` is given. */
+  disposition?: ShareDisposition;
+}
+
+export interface BackendShareOptions extends ShareOptions {
+  /** The Content-Disposition value the store built from disposition and fileName; present only when either was given. */
+  contentDisposition?: string;
 }
 
 /** A time-limited link another party can read a blob from. */
@@ -239,9 +253,11 @@ export interface StoreBackend {
   listEntries?(options?: CallOptions): AsyncIterable<StoreEntry>;
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
   remove?(hash: string, options?: CallOptions): Promise<boolean>;
-  share?(hash: string, options: ShareOptions): Promise<SharedLink>;
+  share?(hash: string, options: BackendShareOptions): Promise<SharedLink>;
   /** The longest link, in seconds, the backend can sign. */
   shareMaxExpiresInS?: number;
+  /** Set when share signs contentType and contentDisposition into its links; without it the store refuses those options with unsupported. */
+  shareResponseHeaders?: boolean;
 }
 
 export interface CredentialRequest {
@@ -1423,6 +1439,7 @@ function wrapBackendAsStore(
           details: { operation: "share", expiresInS },
         });
       }
+      const response = checkShareResponseOptions(options, backend.shareResponseHeaders === true);
       const max = backend.shareMaxExpiresInS;
       if (max !== undefined && expiresInS > max) {
         throw new StoreError(
@@ -1433,8 +1450,9 @@ function wrapBackendAsStore(
           },
         );
       }
+      const forBackend: BackendShareOptions = { expiresInS, signal: options.signal, ...response };
       return raceAbort(options.signal, () =>
-        learn("share", () => guarded(() => share.call(backend, hash, options))),
+        learn("share", () => guarded(() => share.call(backend, hash, forBackend))),
       );
     };
   }
@@ -1442,6 +1460,83 @@ function wrapBackendAsStore(
     send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal),
   );
   return store;
+}
+
+const SHARE_OPTION_KEYS = new Set([
+  "expiresInS",
+  "signal",
+  "contentType",
+  "fileName",
+  "disposition",
+]);
+const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+const QUOTED = '"(?:[\\t\\x20\\x21\\x23-\\x5B\\x5D-\\x7E]|\\\\[\\t\\x20-\\x7E])*"';
+const MEDIA_TYPE = new RegExp(
+  `^${TOKEN}/${TOKEN}(?:[ \\t]*;[ \\t]*${TOKEN}=(?:${TOKEN}|${QUOTED}))*$`,
+);
+
+/** The Content-Disposition value for a link: the type, and a file name as an ASCII fallback plus an RFC 8187 form. */
+export function contentDispositionFor(
+  disposition: ShareDisposition | undefined,
+  fileName?: string,
+): string {
+  const type = disposition ?? "attachment";
+  if (fileName === undefined) return type;
+  let fallback = "";
+  for (const char of fileName) {
+    const code = char.codePointAt(0) as number;
+    fallback +=
+      code < 0x20 || code > 0x7e || char === '"' || char === "\\" || char === "%" ? "_" : char;
+  }
+  const ext = encodeURIComponent(fileName).replace(
+    /[!'()*]/g,
+    (c) => `%${(c.codePointAt(0) as number).toString(16).toUpperCase()}`,
+  );
+  return `${type}; filename="${fallback}"; filename*=UTF-8''${ext}`;
+}
+
+function checkShareResponseOptions(
+  options: ShareOptions,
+  supported: boolean,
+): Pick<BackendShareOptions, "contentType" | "fileName" | "disposition" | "contentDisposition"> {
+  const bad = (option: string, message: string) =>
+    new StoreError("invalid_input", message, { details: { operation: "share", option } });
+  for (const key of Object.keys(options)) {
+    if (!SHARE_OPTION_KEYS.has(key)) throw bad(key, `share takes no option ${key}`);
+  }
+  const { contentType, fileName, disposition } = options;
+  if (
+    contentType !== undefined &&
+    (typeof contentType !== "string" || !MEDIA_TYPE.test(contentType))
+  ) {
+    throw bad("contentType", "share takes contentType, a media type such as image/png");
+  }
+  if (
+    fileName !== undefined &&
+    (typeof fileName !== "string" || fileName === "" || !fileName.isWellFormed())
+  ) {
+    throw bad("fileName", "share takes fileName, a non-empty well-formed string");
+  }
+  if (disposition !== undefined && disposition !== "inline" && disposition !== "attachment") {
+    throw bad("disposition", 'share takes disposition "inline" or "attachment"');
+  }
+  const given = (["contentType", "fileName", "disposition"] as const).filter(
+    (key) => options[key] !== undefined,
+  );
+  if (given.length === 0) return {};
+  if (!supported) {
+    throw new StoreError("unsupported", `this store cannot set ${given[0]} on a shared link`, {
+      details: { operation: "share", option: given[0] },
+    });
+  }
+  return {
+    ...(contentType === undefined ? {} : { contentType }),
+    ...(fileName === undefined ? {} : { fileName }),
+    ...(disposition === undefined ? {} : { disposition }),
+    ...(fileName === undefined && disposition === undefined
+      ? {}
+      : { contentDisposition: contentDispositionFor(disposition, fileName) }),
+  };
 }
 
 /** Opens stores by URI through registered adapters; credential sources are asked in registration order. */
