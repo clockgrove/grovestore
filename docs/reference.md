@@ -16,6 +16,7 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 - [Credential types](#credential-types)
 - [Adapter types](#adapter-types)
 - [Built-in adapters](#built-in-adapters)
+- [Combined stores](#combined-stores)
 - [runStoreSuite](#runstoresuite)
 - [withStoreFaults](#withstorefaults)
 - [Versioning](#versioning)
@@ -48,10 +49,13 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 | `getFiles`                 | function | Writes many blobs to files with `getFile`                                                                      |
 | `hasMany`                  | function | Checks many hashes with `has`                                                                                  |
 | `removeMany`               | function | Removes many blobs with `remove` or `removeIf`                                                                 |
+| `createFallbackAdapter`    | function | Builds an adapter that reads from stores in order and writes to all or the first (`FallbackStoreOptions`)      |
+| `createCacheAdapter`       | function | Builds an adapter that keeps recent blobs of an origin store in a cache store (`CacheStoreOptions`)            |
+| `createTieredAdapter`      | function | Builds an adapter that sends each blob to one of two stores by size or rule (`TieredStoreOptions`)             |
 | `runStoreSuite`            | function | Runs the conformance checks against an adapter                                                                 |
 | `withStoreFaults`          | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                 |
 
-Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `BulkInputs`, `BulkOptions`, `BulkResult`, `BulkWorkOptions`, `ByteRange`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `EraseOptions`, `EraseResult`, `FaultCall`, `FileEntry`, `FilePutOptions`, `FileQuery`, `FileRef`, `FileStore`, `FileTarget`, `HashInput`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `OutgoingPart`, `PartUpload`, `ProgressCallback`, `PutFileOptions`, `PutFilesOptions`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `R2BucketBinding`, `RangeRead`, `ReadOptions`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveManyOptions`, `RemoveResult`, `RemoveTarget`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreCallEnd`, `StoreCallEvent`, `StoreCallOperation`, `StoreCallStart`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreObserver`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StoredPart`, `StreamSource`, `SweepFinding`, `SweepOptions`, `TransferProgress`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
+Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `BulkInputs`, `BulkOptions`, `BulkResult`, `BulkWorkOptions`, `ByteRange`, `CacheStoreOptions`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `EraseOptions`, `EraseResult`, `FallbackStoreOptions`, `FaultCall`, `FileEntry`, `FilePutOptions`, `FileQuery`, `FileRef`, `FileStore`, `FileTarget`, `HashInput`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `OutgoingPart`, `PartUpload`, `ProgressCallback`, `PutFileOptions`, `PutFilesOptions`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `R2BucketBinding`, `RangeRead`, `ReadOptions`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveManyOptions`, `RemoveResult`, `RemoveTarget`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreCallEnd`, `StoreCallEvent`, `StoreCallOperation`, `StoreCallStart`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreObserver`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StoredPart`, `StreamSource`, `SweepFinding`, `SweepOptions`, `TierChoice`, `TieredStoreOptions`, `TransferProgress`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
 
 For `s3`, `az` and `gs`, `SDK_PACKAGES[scheme].base` lists the packages needed to open a store. Each entry has a package `name` and a `version` expressed as a caret range. The `identity` property on each scheme and `SDK_PACKAGES.s3.profile` each give one additional package in the same format for that credential kind. See [storage SDK installs](adapters.md) and [credential SDK installs](concepts.md#profiles-and-platform-identities).
 
@@ -530,9 +534,71 @@ Adapters keep records through an optional `records` member of the backend, with 
 
 `@clockgrove/grovestore/core` is the entry for runtimes with no disk. Under the `workerd` condition, `@clockgrove/grovestore` resolves to it too, so Wrangler needs no alias. Node keeps the full entry. The core needs the Workers `nodejs_compat` flag, because it uses `node:crypto` for SHA-256. It never loads `node:fs` or `node:fs/promises`.
 
-It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `openFiles`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `DEFAULT_BULK_CONCURRENCY`, `runMany`, `putFiles`, `getFiles`, `hasMany`, `removeMany`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter`, `createR2Adapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
+It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `openFiles`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `DEFAULT_BULK_CONCURRENCY`, `runMany`, `putFiles`, `getFiles`, `hasMany`, `removeMany`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter`, `createR2Adapter`, `createFallbackAdapter`, `createCacheAdapter`, `createTieredAdapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
 
 `openBlobStore` and `new StoreRegistry()` register `https`, `memory` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`; an `r2` store needs `createR2Adapter(env.BUCKET)` there ([r2](adapters.md#r2-an-r2-binding-in-a-worker)). `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call; so `putFiles` and `getFiles` yield that error as each input's result. `put` of a stream fails `unsupported` too (see [Put sources](#put-sources)). `put` of any other source, `putStream`, `blob`, `readonly`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
+
+## Combined stores
+
+A combined store is a `StoreAdapter` built over `BlobStore`s your app has already opened. Pass it to `openBlobStore` in `adapters` and open its scheme; the URI path is ignored. When to combine stores: [Combine stores](concepts.md#combine-stores).
+
+```ts
+import type {
+  BlobStore,
+  CacheStoreOptions,
+  FallbackStoreOptions,
+  StoreAdapter,
+  TieredStoreOptions,
+} from "@clockgrove/grovestore";
+
+declare function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapter;
+declare function createCacheAdapter(options: CacheStoreOptions): StoreAdapter;
+declare function createTieredAdapter(options: TieredStoreOptions): StoreAdapter;
+declare const origin: BlobStore;
+```
+
+Each builder throws `StoreError` of kind `invalid_input` for a bad option. A combined store offers no `removeIf`, `share`, `uploadLink`, resumable `putFile` or `records`, so `openFiles` cannot use one, and `describe()` reports `share` and `upload` as `unsupported`. It offers `getRangeUnverified`, `remove`, `list` and `listEntries` where its stores do (as each builder says). `describe()` joins the stores' identities with ` + `. A store that cannot describe itself counts as `unknown` for every operation.
+
+### createFallbackAdapter
+
+`FallbackStoreOptions`:
+
+| Option      | Type               | Effect                                                                                                                                                                                       |
+| ----------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stores`    | `BlobStore[]`      | the stores to read from in order; the first is the main store; at least one                                                                                                                  |
+| `write`     | `"all" \| "first"` | `"all"` (default): a write goes to every store and fails when one fails; `"first"`: it goes to the first store, whose failure fails the call, then to the others, whose failures are ignored |
+| `olderList` | `boolean`          | when the main store's list is `unavailable`, list from the next store that answers; those entries may be older. Default `false`: the error is thrown                                         |
+| `scheme`    | `string`           | the scheme the adapter opens; default `"fallback"`                                                                                                                                           |
+
+A read (`get`, `stat`, `getStream`, `getRangeUnverified`) tries the stores in order and moves on after an error of kind `unavailable`, `not_found` or `hash_mismatch`; any other error is thrown. A stream moves on only when it fails before its first byte; after that the error reaches the reader. `has` is `true` when any store has the blob and throws only when no store answered. When every store fails, the call throws `not_found` if every store said `not_found`, and otherwise the first error of another kind. `remove` runs on every store that offers it and is `true` when any removed the blob. `list` and `listEntries` come from the first store, or with `olderList` from the next one that answers only when the failure is `unavailable` and nothing was yielded yet. `describe()` reports `get` and `has` as the most capable of the stores; `put` as the least capable with `write: "all"` and the first store's with `"first"`; `list` as the first store's, or with `olderList` the most capable; `remove` as the least capable; `auth` is the first store's.
+
+### createCacheAdapter
+
+`CacheStoreOptions`:
+
+| Option         | Type        | Effect                                                                                                                        |
+| -------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `origin`       | `BlobStore` | the store that holds every blob                                                                                               |
+| `cache`        | `BlobStore` | where recent blobs are kept, typically a `file:` folder; it must offer `listEntries` and `remove`. Default: a store in memory |
+| `maxBytes`     | `number`    | the most bytes the cache keeps, a positive safe integer                                                                       |
+| `maxBlobBytes` | `number`    | the largest blob the cache keeps, a positive safe integer at most `maxBytes`; default `maxBytes`                              |
+| `scheme`       | `string`    | the scheme the adapter opens; default `"cache"`                                                                               |
+
+A read serves a cached blob through the cache store's own check; otherwise it reads the origin and keeps the blob when it fits `maxBlobBytes`. Past `maxBytes` the least recently used blobs are removed from the cache; a read of a cached blob counts as a use. A cached copy that is damaged (`hash_mismatch`) or gone (`not_found`) is dropped and read from the origin again; an `unavailable` cache is skipped and the origin answers. A stream is kept only when it ends with the blob whole and within `maxBlobBytes`. On open, the cache's existing blobs are indexed by modified time and evicted down to `maxBytes`. `put`, `putStream`, `remove`, `list` and `listEntries` go to the origin (a `put` also fills the cache; `putStream` does not; `remove` also drops the cached copy), and the cache store offers `remove` and `list` only where the origin does. `describe()` reports `get` as the more capable of origin and cache, and `has`, `put`, `list`, `remove` and `auth` as the origin's; the identity is `<origin> + <cache>`.
+
+### createTieredAdapter
+
+`TieredStoreOptions` (give exactly one of `maxFirstBytes` and `route`):
+
+| Option          | Type                                                   | Effect                                                                                                   |
+| --------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `first`         | `BlobStore`                                            | the first store                                                                                          |
+| `second`        | `BlobStore`                                            | the second store                                                                                         |
+| `maxFirstBytes` | `number`                                               | a blob of at most this many bytes goes to `first`, a larger one to `second`; a non-negative safe integer |
+| `route`         | `(blob: { hash: string; size: number }) => TierChoice` | chooses the store for a blob; `TierChoice` is `"first" \| "second"`                                      |
+| `scheme`        | `string`                                               | the scheme the adapter opens; default `"tiered"`                                                         |
+
+A read tries `first`, then `second` only after `not_found`; any other error is thrown (a stream moves on only before its first byte). `has` is `true` when either has the blob. `remove` runs on both and is `true` when either removed it. `list`, `listEntries`, `remove` and `getRangeUnverified` exist only when both stores offer them; a listing merges both stores and yields each hash once. `describe()` reports `get` and `has` as the more capable of the two, and `put`, `list` and `remove` as the less capable; `auth` is the first store's.
 
 ## runStoreSuite
 
