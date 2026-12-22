@@ -5,7 +5,7 @@ import type {
   StoreAdapter,
   StoreBackend,
 } from "./blob-store.ts";
-import { StoreError } from "./blob-store.ts";
+import { StoreError, tooLarge } from "./blob-store.ts";
 
 const READ_ONLY = { state: "allowed", learnedBy: "adapter" } as const;
 
@@ -132,6 +132,12 @@ export const httpsAdapter: StoreAdapter = {
       },
       async getStream(hash, options) {
         const res = await open(hash, options);
+        const max = options?.maxBytes;
+        const length = res.headers.get("content-length");
+        if (max !== undefined && length !== null && /^\d+$/.test(length) && Number(length) > max) {
+          await res.body?.cancel();
+          throw tooLarge(hash, max);
+        }
         return res.body ?? new Blob([]).stream();
       },
       async getRange(hash, range: ByteRange, options) {
