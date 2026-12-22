@@ -1,4 +1,4 @@
-import type { AdapterContext, StoreAdapter, StoreBackend } from "./blob-store.ts";
+import type { AdapterContext, ByteRange, StoreAdapter, StoreBackend } from "./blob-store.ts";
 import { StoreError } from "./blob-store.ts";
 
 const READ_ONLY = { state: "allowed", learnedBy: "adapter" } as const;
@@ -43,11 +43,15 @@ export const httpsAdapter: StoreAdapter = {
     while (path.endsWith("/")) path = path.slice(0, -1);
     const base = `${uri.origin}${path}`;
 
-    async function request(method: "GET" | "HEAD", hash: string): Promise<Response> {
+    async function request(
+      method: "GET" | "HEAD",
+      hash: string,
+      headers: Record<string, string> = {},
+    ): Promise<Response> {
       const url = `${base}/sha256/${hash}`;
       let res: Response;
       try {
-        res = await context.fetch(url, { method, redirect: "follow", headers: {} });
+        res = await context.fetch(url, { method, redirect: "follow", headers });
       } catch (cause) {
         throw new StoreError("unavailable", "The store could not be reached", {
           details: { status: undefined, url },
@@ -81,6 +85,24 @@ export const httpsAdapter: StoreAdapter = {
       async getStream(hash) {
         const res = await open(hash);
         return res.body ?? new Blob([]).stream();
+      },
+      async getRange(hash, range: ByteRange) {
+        const last = range.length === undefined ? "" : range.offset + range.length - 1;
+        const res = await request("GET", hash, { Range: `bytes=${range.offset}-${last}` });
+        if (res.status === 416) {
+          await res.body?.cancel();
+          return { stream: new Blob([]).stream(), start: range.offset };
+        }
+        if (res.status === 200) return { stream: res.body ?? new Blob([]).stream(), start: 0 };
+        if (res.status !== 206) {
+          await res.body?.cancel();
+          throw failure(res.status, `${base}/sha256/${hash}`);
+        }
+        const first = /^bytes (\d+)-/.exec(res.headers.get("content-range") ?? "")?.[1];
+        return {
+          stream: res.body ?? new Blob([]).stream(),
+          start: first === undefined ? range.offset : Number(first),
+        };
       },
       async has(hash) {
         const res = await request("HEAD", hash);
