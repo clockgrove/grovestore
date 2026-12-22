@@ -1,6 +1,6 @@
 ---
 name: grovestore
-description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers, for stores that need no disk) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
+description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers, for stores that need no disk) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, agent tools for the AI SDK, OpenAI Agents SDK or Claude Agent SDK, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
 license: MIT
 ---
 
@@ -254,6 +254,10 @@ await store.get(hash).catch((error) => {
   console.log(isStoreError(error) && error.kind); // unavailable
 });
 ```
+
+## Give an agent the store
+
+`@clockgrove/grovestore/ai-sdk`, `/openai-agents` and `/claude-agent-sdk` give an agent SDK tools over an open store. See [agent tools](references/agent-tools.md) for the three calls, the options, approval per SDK and the warning that stored content is untrusted input to a model.
 
 ## Go deeper
 

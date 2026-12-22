@@ -13,6 +13,7 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 - [Read part of a blob](#read-part-of-a-blob)
 - [Put a deadline on a call](#put-a-deadline-on-a-call)
 - [Test your error handling](#test-your-error-handling)
+- [Give an agent a store](#give-an-agent-a-store)
 - [Check your own S3 endpoint](#check-your-own-s3-endpoint)
 
 ## Copy every blob to another store
@@ -686,6 +687,61 @@ try {
 ```
 
 `inject` receives `{ operation, hash? }`, where `operation` is `open`, `describe`, `put`, `get`, `has`, `list`, `remove`, `share` or `upload`, and returns an error kind or `undefined`. `put` covers `putStream` and `putFile`; `get` covers `getStream` and `getFile`.
+
+## Give an agent a store
+
+`aiSdkTools` gives the Vercel AI SDK tools over a store: read, range, check and list by default. Install the SDK first (see [Agent tools](reference.md#agent-tools)). This program scripts the model so it runs with no provider: it calls `read_blob` with a hash, then answers. A real app passes its provider's model in place of `MockLanguageModelV4`.
+
+```ts
+import { generateText, stepCountIs } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { openBlobStore } from "@clockgrove/grovestore";
+import { aiSdkTools } from "@clockgrove/grovestore/ai-sdk";
+
+const store = await openBlobStore("memory:");
+const hash = await store.put("hello grove");
+
+const usage = {
+  inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+  outputTokens: { total: 1, text: 1, reasoning: undefined },
+};
+const steps = [
+  {
+    content: [
+      {
+        type: "tool-call" as const,
+        toolCallId: "a",
+        toolName: "read_blob",
+        input: JSON.stringify({ hash }),
+      },
+    ],
+    finishReason: { unified: "tool-calls" as const, raw: undefined },
+    usage,
+    warnings: [],
+  },
+  {
+    content: [{ type: "text" as const, text: "The blob says hello grove." }],
+    finishReason: { unified: "stop" as const, raw: undefined },
+    usage,
+    warnings: [],
+  },
+];
+let next = 0;
+const model = new MockLanguageModelV4({ doGenerate: async () => steps[next++] ?? steps[1]! });
+
+const agent = aiSdkTools(store);
+console.log(Object.keys(agent.tools).join(" ")); // read_blob read_range check_blob list_blobs
+
+const result = await generateText({
+  model,
+  prompt: "What is in the blob?",
+  ...agent,
+  stopWhen: stepCountIs(3),
+});
+console.log(result.text); // The blob says hello grove.
+```
+
+The tools return a blob's text, or for binary a description with its type, size and hash. Content the model reads is untrusted: keep `put`, `share` and `remove` off, or set them to `"approval"`, wherever a blob's text could steer the agent.
 
 ## Check your own S3 endpoint
 

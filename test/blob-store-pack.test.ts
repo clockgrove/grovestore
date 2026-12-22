@@ -36,6 +36,7 @@ test("the packed package has only optional vendor peers with caret ranges, no ru
   try {
     const entries = await packedEntries(dir);
     const manifest = JSON.parse(entries.get("package/package.json")?.toString("utf8") ?? "") as {
+      exports?: Record<string, unknown>;
       peerDependencies?: Record<string, string>;
       peerDependenciesMeta?: Record<string, { optional?: boolean }>;
       scripts?: Record<string, string>;
@@ -57,6 +58,10 @@ test("the packed package has only optional vendor peers with caret ranges, no ru
       "@azure/storage-blob": "^12.34.0",
       "google-auth-library": "^11.4.1",
       "@google-cloud/storage": "^9.1.0",
+      ai: "^7.1.16",
+      "@openai/agents": "^0.24.0",
+      "@anthropic-ai/claude-agent-sdk": "^0.3.353",
+      zod: "^4.6.7",
     });
     assert.deepEqual(manifest.peerDependencies, sdkPeers);
     assert.deepEqual(
@@ -78,6 +83,13 @@ test("the packed package has only optional vendor peers with caret ranges, no ru
     assert.deepEqual(names.filter((name) => !name.startsWith("package/dist/")).sort(), fixed);
     assert.ok(names.includes("package/dist/index.js"));
     assert.ok(names.includes("package/dist/index.d.ts"));
+    const agentEntries = ["./ai-sdk", "./openai-agents", "./claude-agent-sdk"];
+    for (const entry of agentEntries) {
+      const target = manifest.exports?.[entry] as { types: string; default: string } | undefined;
+      assert.ok(target, `${entry} is not exported`);
+      for (const path of [target.types, target.default])
+        assert.ok(names.includes(`package/${path.replace(/^\.\//, "")}`), `${path} is not packed`);
+    }
   } finally {
     await cleanup(dir);
   }

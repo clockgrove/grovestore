@@ -26,7 +26,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { SDK_PACKAGES } from "../src/index.ts";
-import { installCommand } from "../src/sdk.ts";
+import { AGENT_SDK_PACKAGES, installCommand } from "../src/sdk.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball } from "./helpers/pack.ts";
 import {
@@ -55,6 +55,8 @@ const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
   name: string;
   version: string;
   peerDependencies: Record<string, string>;
+  devDependencies: Record<string, string>;
+  exports: Record<string, { default: string } | string>;
 };
 const tarballName = `${pkg.name.replace(/^@/, "").replace("/", "-")}-${pkg.version}.tgz`;
 
@@ -80,7 +82,35 @@ const sdkCommands = {
   "s3.identity": installCommand([s3.identity]),
   "az.identity": installCommand([az.identity]),
   "gs.identity": installCommand([gs.identity]),
+  "ai-sdk.base": installCommand(AGENT_SDK_PACKAGES["ai-sdk"]),
+  "openai-agents.base": installCommand(AGENT_SDK_PACKAGES["openai-agents"]),
+  "claude-agent-sdk.base": installCommand(AGENT_SDK_PACKAGES["claude-agent-sdk"]),
 };
+
+/** Each agent entry point's specifier and the source file behind its built file. */
+const entrySources = Object.entries(pkg.exports).flatMap(([subpath, target]) =>
+  typeof target === "object" && /^\.\/(ai-sdk|openai-agents|claude-agent-sdk)$/.test(subpath)
+    ? [
+        [
+          `${pkg.name}${subpath.slice(1)}`,
+          target.default.replace(/^\.\/dist\/(.*)\.js$/, "src/$1.ts"),
+        ],
+      ]
+    : [],
+);
+
+/** Rewrites imports the snippet cannot resolve from a temp folder: this package's agent entry
+ * points to src/, and a devDependency to where the checkout resolves it. */
+function rewriteImports(code: string): string {
+  const quoted = /\b(from\s*|import\s*\(\s*)"([^"]+)"/g;
+  return code.replace(quoted, (whole, lead: string, spec: string) => {
+    const entry = entrySources.find(([name]) => name === spec);
+    if (entry) return `${lead}${JSON.stringify(pathToFileURL(join(root, entry[1]!)).href)}`;
+    const name = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]!;
+    if (!Object.hasOwn(pkg.devDependencies, name)) return whole;
+    return `${lead}${JSON.stringify(import.meta.resolve(spec))}`;
+  });
+}
 
 async function runInstall(code: string): Promise<void> {
   const lines = code.split("\n").filter((line) => line.trim() !== "");
@@ -201,7 +231,7 @@ export const openBlobStore: typeof open = (uri, options = {}) => {
     await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");
     await writeFile(
       join(dir, "snippet.ts"),
-      code.replaceAll(`"${specifier}"`, `"./grovestore.ts"`),
+      rewriteImports(code.replaceAll(`"${specifier}"`, `"./grovestore.ts"`)),
     );
     return await run(process.execPath, ["snippet.ts"], { cwd: dir, timeout: 60_000, env });
   } finally {
@@ -248,7 +278,7 @@ test("inline SDK install commands match the optional packages for each adapter a
     for (const line of text.split("\n")) {
       for (const match of line.matchAll(/`(npm install [^`\n]+)`/g)) {
         const context = line.slice(0, match.index);
-        const scheme = context.match(/`(\w+)(?:`|:\/\/)/)?.[1];
+        const scheme = context.match(/`([\w-]+)(?:`|:\/\/)/)?.[1];
         assert.ok(scheme, line);
         const kind = context.match(/kind: "(\w+)"/)?.[1];
         const key = `${scheme}.${kind ?? "base"}`;
@@ -257,7 +287,9 @@ test("inline SDK install commands match the optional packages for each adapter a
       }
     }
   }
-  assert.deepEqual(commands, sdkCommands);
+  for (const [key, command] of Object.entries(commands))
+    assert.equal(command, sdkCommands[key as keyof typeof sdkCommands], key);
+  assert.deepEqual(Object.keys(commands).sort(), Object.keys(sdkCommands).sort());
 });
 
 const skillFiles = (await markdownFiles(join(root, "skills"))).sort();
