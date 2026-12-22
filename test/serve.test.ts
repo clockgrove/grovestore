@@ -300,6 +300,27 @@ describe("a refused caller", () => {
   });
 });
 
+describe("a compressed file", () => {
+  it("downloads as its original bytes, with the original's hash and size and no ranges", async () => {
+    const { files, handler } = await setup();
+    const text = "report line\n".repeat(250);
+    await files.put(text, { name: "a/report.txt", contentType: "text/plain", compress: true });
+    const entry = await files.latest("a/report.txt");
+    assert.equal(entry?.encoding, "gzip");
+    const response = await send(handler, "GET", "/a/report.txt", {
+      headers: { range: "bytes=0-9" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "text/plain");
+    assert.equal(response.headers.get("content-length"), String(text.length));
+    assert.equal(response.headers.get("accept-ranges"), "none");
+    assert.equal(response.headers.get("etag"), `"${sha(text)}"`);
+    assert.equal(await response.text(), text);
+    const head = await send(handler, "HEAD", "/a/report.txt");
+    assert.equal(head.headers.get("content-length"), String(text.length));
+  });
+});
+
 describe("a name outside the allowed prefix", () => {
   it("is refused for put, get, list and remove", async () => {
     const { files, handler } = await setup({ authorize: () => ({ prefix: "team/" }) });

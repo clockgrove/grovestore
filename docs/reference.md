@@ -623,15 +623,15 @@ Adapters keep records through an optional `records` member of the backend, with 
 
 A path under `basePath` is a name (files) or a hash (blobs), split on `/` and percent-decoded; a bad encoding fails 400 `bad_encoding`.
 
-| Request                      | Does                                                                                                                                                             | Success                                                 |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `GET <name>`, `HEAD <name>`  | Download; files read the newest entry of the name                                                                                                                | 200, 206 for a range, 304                               |
-| `GET <base>/?prefix=&limit=` | List files (`{ entries, truncated }`, entries are `FileEntry`) or hashes (`{ hash }`); `limit` is 1 to 1000, default 1000                                        | 200                                                     |
-| `PUT <name>`                 | Upload the body. A blob store needs `Content-Length` (else 411 `length_required`) and checks the hash in the path; files take `Content-Type` as the entry's type | 201 with the `FileEntry`, or `{ hash, size }` for blobs |
-| `DELETE <name>`              | Remove: `{ removed }`, the count of entries removed (files) or a boolean (blobs)                                                                                 | 200                                                     |
-| `POST <name>?upload`         | Start a direct upload ([below](#direct-uploads))                                                                                                                 | 200                                                     |
-| `POST <name>?complete`       | Finish a direct upload                                                                                                                                           | 201 (files) or 200 (blobs)                              |
-| `OPTIONS`                    | Answers 204 for a listed origin; otherwise 405                                                                                                                   | 204                                                     |
+| Request                      | Does                                                                                                                                                                    | Success                                                 |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `GET <name>`, `HEAD <name>`  | Download; files read the newest entry of the name. A compressed entry downloads as its original bytes, with the original's hash as `ETag` and its size, whole: no range | 200, 206 for a range, 304                               |
+| `GET <base>/?prefix=&limit=` | List files (`{ entries, truncated }`, entries are `FileEntry`) or hashes (`{ hash }`); `limit` is 1 to 1000, default 1000                                               | 200                                                     |
+| `PUT <name>`                 | Upload the body. A blob store needs `Content-Length` (else 411 `length_required`) and checks the hash in the path; files take `Content-Type` as the entry's type        | 201 with the `FileEntry`, or `{ hash, size }` for blobs |
+| `DELETE <name>`              | Remove: `{ removed }`, the count of entries removed (files) or a boolean (blobs)                                                                                        | 200                                                     |
+| `POST <name>?upload`         | Start a direct upload ([below](#direct-uploads))                                                                                                                        | 200                                                     |
+| `POST <name>?complete`       | Finish a direct upload                                                                                                                                                  | 201 (files) or 200 (blobs)                              |
+| `OPTIONS`                    | Answers 204 for a listed origin; otherwise 405                                                                                                                          | 204                                                     |
 
 Any other method or `POST` form fails 405 `method_not_allowed` with an `allow` header.
 

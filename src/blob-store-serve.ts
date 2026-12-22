@@ -8,7 +8,7 @@ import {
   type ShareDisposition,
   StoreError,
 } from "./blob-store-core.ts";
-import { type FileStore, filesInternals } from "./blob-store-files.ts";
+import { type FileEntry, type FileStore, filesInternals } from "./blob-store-files.ts";
 
 /** What a call does: download, list, upload or remove. */
 export type ServeOperation = "get" | "list" | "put" | "remove";
@@ -376,10 +376,16 @@ export function serveStore(
     let size: number;
     let contentType = "application/octet-stream";
     let fileName: string | undefined;
+    // A compressed entry is sent as its original bytes, read whole through the file store.
+    let packed: FileEntry | undefined;
     if (files) {
       const entry = await viaStore(() => fileStore.latest(name, { signal }));
       if (!entry) throw new StoreError("not_found", "No file has this name");
-      ({ hash, size } = entry);
+      if (entry.encoding !== undefined) {
+        packed = entry;
+        hash = entry.originalHash ?? entry.hash;
+        size = entry.originalSize ?? entry.size;
+      } else ({ hash, size } = entry);
       if (entry.contentType) contentType = entry.contentType;
       fileName = (entry.name ?? name).split("/").pop();
     } else {
@@ -389,7 +395,7 @@ export function serveStore(
     const etag = tag(hash);
     const headers: Record<string, string> = {
       etag,
-      "accept-ranges": "bytes",
+      "accept-ranges": packed ? "none" : "bytes",
       "cache-control": files ? "private, no-cache" : "private, max-age=31536000, immutable",
     };
     const noneMatch = request.headers.get("if-none-match");
@@ -411,6 +417,7 @@ export function serveStore(
     if (
       rangeHeader !== null &&
       (ifRange === null || ifRange.trim() === etag) &&
+      !packed &&
       store.getRangeUnverified
     ) {
       const range = parseRange(rangeHeader, size);
@@ -437,7 +444,9 @@ export function serveStore(
         });
       }
     }
-    const stream = await viaStore(() => store.getStream(hash, { signal }));
+    const stream = await viaStore(() =>
+      packed ? fileStore.read(packed, { signal }) : store.getStream(hash, { signal }),
+    );
     return new Response(stream, {
       status: 200,
       headers: { ...headers, "content-length": String(size) },
