@@ -1,6 +1,6 @@
 ---
 name: grovestore
-description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers, for stores that need no disk) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
+description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers, for stores that need no disk) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, agent tools for the AI SDK, OpenAI Agents SDK or Claude Agent SDK, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
 license: MIT
 ---
 
@@ -152,7 +152,7 @@ When an app must work on stores without `share`, stream the blob through its own
 
 ### Upload links
 
-`uploadLink(hash, { size, expiresInS })` on an `s3` store returns `{ url, method: "PUT", headers, expiresAt, expiresInS, limitedBy? }` so a browser uploads straight to the bucket. Send exactly `headers` with the body; its `Content-Length` must equal `size`. The link signs the size, no overwrite (`if-none-match: *`) and the SHA-256, but whether the service enforces them differs: AWS S3 does, R2 is expected to, Versity Gateway is tested, other S3-compatible services are unknown. So confirm before you use the blob: when the browser reports it finished, `await store.get(hash)` (or drain `getStream(hash)` for a large blob), and on `hash_mismatch` call `store.remove(hash)` to free the key. Keep your record pending until then. `stat` confirms presence and size, not bytes. The bucket's CORS must allow `PUT` with `if-none-match` and `x-amz-checksum-sha256`. `az` and `gs` have no `uploadLink` (`describe()` reports `upload` `unsupported`): a SAS cannot bind size or SHA-256, and Cloud Storage never checks SHA-256. Receive the bytes in your app and `putStream`, or use `s3`. With `conditionalWrites=false` an `s3` store has none either. Keep links out of logs.
+`uploadLink(hash, { size, expiresInS })` on an `s3` store returns `{ url, method: "PUT", headers, expiresAt, expiresInS, limitedBy? }` so a browser uploads straight to the bucket. Send exactly `headers` with the body; its `Content-Length` must equal `size`. The link signs the size, no overwrite (`if-none-match: *`) and the SHA-256, but whether the service enforces them differs: AWS S3 does, R2 is expected to, Versity Gateway is tested, other S3-compatible services are unknown. So confirm before you use the blob: when the browser reports it finished, `await store.get(hash)` (or drain `getStream(hash)` for a large blob), and on `hash_mismatch` call `store.remove(hash)` to free the key. Keep your record pending until then. `stat` confirms presence and size, not bytes. With `cacheControl=immutable`, `headers` also carries `cache-control`; it is not signed, so the blob gets it only if the page sends it. The bucket's CORS must allow `PUT` with `if-none-match` and `x-amz-checksum-sha256` (and `cache-control` with that option). `az` and `gs` have no `uploadLink` (`describe()` reports `upload` `unsupported`): a SAS cannot bind size or SHA-256, and Cloud Storage never checks SHA-256. Receive the bytes in your app and `putStream`, or use `s3`. With `conditionalWrites=false` an `s3` store has none either. Keep links out of logs.
 
 ## Workers and runtimes with no disk
 
@@ -192,6 +192,8 @@ Every failure is a `StoreError`, except an abort (see below). Branch on `error.k
 A `putStream` body is read once. To retry, open a new stream.
 
 ## Cancel and time out
+
+`put`, `putStream`, `putFile`, `getStream`, `getFile`, `blob(hash).stream()` and `blob(hash).file()` take `onProgress(progress)`, given `{ bytes, total?, skipped? }`. Calls come at most one per 100 ms plus the first and last; a successful call ends with `bytes` equal to `total`. `skipped: true` on a put's last call means the store held the blob already. Keep the callback quick: a callback that throws or rejects has its error dropped and is not called again for that call.
 
 Every method takes a trailing `{ signal }` (`putStream(hash, stream, { size, signal })`, `share(hash, { expiresInS, signal })`, `uploadLink(hash, { size, expiresInS, signal })`). Pass `AbortSignal.timeout(ms)` for a deadline, or an `AbortController`'s signal to cancel. An aborted call rejects with `signal.reason` as given, never a `StoreError`: tell them apart with `signal.aborted` or `isStoreError(error)`. An aborted write leaves nothing under the key; an aborted `getFile` leaves the target untouched; an aborted `getStream` or list ends with the reason. A request that moves no bytes for `idleTimeoutMs` (default `DEFAULT_IDLE_TIMEOUT_MS`, 30 s; set on `openBlobStore` or `StoreRegistry`) fails `unavailable` with `details.timeoutMs`. A transfer that keeps moving bytes is never cut off. `maxGetBytes` (on `openBlobStore` or `StoreRegistry`; a positive safe integer, default no limit) makes `get` fail `unsupported` with `details.operation`, `details.hash` and `details.maxGetBytes` for a larger blob; `getStream`, `getFile` and `getRangeUnverified` are not limited. An `https` store follows up to 20 redirects itself and only to `https` URLs; any other scheme fails `unavailable` with `details.status`, `details.url` and `details.location`. Blocking internal or private addresses stays the caller's job: pass a `fetch` that refuses them.
 
@@ -256,9 +258,14 @@ await store.get(hash).catch((error) => {
 });
 ```
 
+## Give an agent the store
+
+`@clockgrove/grovestore/ai-sdk`, `/openai-agents` and `/claude-agent-sdk` give an agent SDK tools over an open store. See [agent tools](references/agent-tools.md) for the three calls, the options, approval per SDK and the warning that stored content is untrusted input to a model.
+
 ## Go deeper
 
 - Worked programs (copy between stores, read-through cache, hashed uploads, CDN reads): [recipes](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md)
+- Observe every call: pass `observer` (on `openBlobStore` or `StoreRegistry`), a synchronous function told a `start` and an `end` event per call (`operation`, `scheme`, `hash`, `bytes`, `durationMs`, `outcome`, `errorKind`); events never hold URIs, credentials or bytes. See the recipes for OpenTelemetry spans and an audit log.
 - Every option and type: [API reference](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md)
 - A backend that is not built in: the `grovestore-adapter` skill
 - Git LFS media in a store: the `grovestore-git-lfs` skill

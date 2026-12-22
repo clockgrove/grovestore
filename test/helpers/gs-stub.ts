@@ -32,6 +32,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     contentType: string;
     storageClass: string;
     kmsKeyName?: string;
+    cacheControl?: string;
     metadata?: Record<string, string>;
   }
   const versions = new Map<string, Version>();
@@ -63,7 +64,10 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     onBeforeDelete: undefined as ((hash: string) => void | Promise<void>) | undefined,
   };
   const iamKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const sessions = new Map<string, { hash: string; size: number; crc: CRC32C }>();
+  const sessions = new Map<
+    string,
+    { hash: string; size: number; crc: CRC32C; cacheControl?: string }
+  >();
   const stats = {
     received: 0,
     sent: 0,
@@ -212,7 +216,11 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       )
         return fail(400);
       const path = "/session-" + sessions.size;
-      sessions.set(path, { hash, size: 0, crc: new CRC32C() });
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const raw = Buffer.concat(chunks).toString();
+      const { cacheControl } = raw ? JSON.parse(raw) : ({} as { cacheControl?: string });
+      sessions.set(path, { hash, size: 0, crc: new CRC32C(), cacheControl });
       stats.created++;
       adc.onSession?.();
       res.writeHead(200, { Location: endpoint + path });
@@ -241,7 +249,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       if (objects.has(session.hash)) return fail(412, "conditionNotMet");
       await rename(path, join(dir, session.hash));
       objects.add(session.hash);
-      touch(session.hash);
+      touch(session.hash, session.cacheControl ? { cacheControl: session.cacheControl } : {});
       stats.writes++;
       adc.onCommit?.();
       res.writeHead(200, { "Content-Type": "application/json" });

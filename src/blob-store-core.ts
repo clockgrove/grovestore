@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { httpsAdapter } from "./blob-store-https.ts";
+import { meterOf, observeStore } from "./blob-store-observe.ts";
 import { memoryAdapter } from "./blob-store-memory.ts";
 import { s3Adapter } from "./blob-store-s3.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
@@ -77,6 +78,22 @@ export interface CallOptions {
   signal?: AbortSignal;
 }
 
+/** How far a transfer has got. `total` is present where the size is known; `skipped` marks a put the store did not need because it already held the blob. */
+export interface TransferProgress {
+  bytes: number;
+  total?: number;
+  skipped?: true;
+}
+
+/** Called with the bytes moved so far; never receives a smaller count than an earlier call. An error it throws is ignored. */
+export type ProgressCallback = (progress: TransferProgress) => void;
+
+/** Options of a read that can report progress. */
+export interface ReadOptions extends CallOptions {
+  /** Called at most every 100 ms, plus a final call when the transfer succeeds; see the reference. */
+  onProgress?: ProgressCallback;
+}
+
 /** How long, in milliseconds, a request may send and receive no bytes before it fails when no `idleTimeoutMs` is given. */
 export const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
 
@@ -131,6 +148,8 @@ export interface UploadLink {
 export interface PutOptions extends CallOptions {
   /** When the store already holds the blob, make its write time current so a sweep with removeIf({ notWrittenAfter }) keeps it; off by default (on a versioned bucket it adds a version). */
   refresh?: boolean;
+  /** Called at most every 100 ms, plus a final call when the transfer succeeds; see the reference. */
+  onProgress?: ProgressCallback;
 }
 
 export interface PutStreamOptions extends PutOptions {
@@ -243,9 +262,9 @@ export interface BlobHandle {
   /** The whole blob as a Blob, after the hash check. */
   blob(options?: CallOptions): Promise<Blob>;
   /** The blob as a stream that errors hash_mismatch at its end when the bytes differ from the hash. */
-  stream(options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  stream(options?: ReadOptions): Promise<ReadableStream<Uint8Array>>;
   /** Writes the blob to a file, as `store.getFile` does. */
-  file(path: string, options?: CallOptions): Promise<void>;
+  file(path: string, options?: ReadOptions): Promise<void>;
   /** The blob's size and write time where the store keeps it; an absent blob fails not_found. */
   stat(options?: CallOptions): Promise<BlobStat>;
   /** Whether the blob is in the store. */
@@ -300,7 +319,7 @@ export interface BlobStore {
     options: PutStreamOptions,
   ): Promise<string>;
   /** The stream errors hash_mismatch at its end when the bytes differ from `hash`. */
-  getStream(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  getStream(hash: string, options?: ReadOptions): Promise<ReadableStream<Uint8Array>>;
   /** Reads only the bytes of the range; they are NOT checked against the hash (only a whole read can be).
    * A range running past the end yields the bytes up to the end; an offset at or past the end (any range of an
    * empty blob) yields an empty stream; an absent blob fails not_found before a stream is returned; a server
@@ -313,7 +332,7 @@ export interface BlobStore {
   /** Reads the file, stores it and returns its hash. */
   putFile(path: string, options?: PutOptions): Promise<string>;
   /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
-  getFile(hash: string, path: string, options?: CallOptions): Promise<void>;
+  getFile(hash: string, path: string, options?: ReadOptions): Promise<void>;
   list?(options?: ListOptions): AsyncIterable<string>;
   listEntries?(options?: ListOptions): AsyncIterable<StoreEntry>;
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
@@ -334,14 +353,17 @@ export interface StoreBackend {
   }>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
   has(hash: string, options?: CallOptions): Promise<boolean>;
-  put?(hash: string, bytes: Uint8Array, options?: PutOptions): Promise<void>;
+  /** Resolves "held" when the store already held the blob and this call sent and wrote none of its bytes (a write
+   * time refreshed in place still counts as held; a call that wrote the bytes again does not). An adapter that
+   * resolves nothing reports a plain transfer to `onProgress`. */
+  put?(hash: string, bytes: Uint8Array, options?: PutOptions): Promise<void | "held">;
   /** Answers from metadata, never reads the blob; throws not_found for an absent blob.
    * A backend without it gets stat from the registry, which reads the blob. */
   stat?(hash: string, options?: CallOptions): Promise<BlobStat>;
   /** The streams `source` returns are already verified by the registry: they error (hash_mismatch) at their end,
    * holding back their last chunk until the hash and size check out, so a write that ends cleanly is the right bytes.
    * The backend must make nothing visible under the key unless the stream ended cleanly. */
-  putStream?(hash: string, source: StreamSource, options: PutStreamOptions): Promise<void>;
+  putStream?(hash: string, source: StreamSource, options: PutStreamOptions): Promise<void | "held">;
   /** The registry verifies the hash at the end of the stream. */
   getStream?(
     hash: string,
@@ -459,6 +481,52 @@ export interface StoreAdapter {
   open(uri: URL, context: AdapterContext): StoreBackend | Promise<StoreBackend>;
 }
 
+/** The store method a call came through. */
+export type StoreCallOperation =
+  | "describe"
+  | "put"
+  | "putStream"
+  | "putFile"
+  | "get"
+  | "getStream"
+  | "getRangeUnverified"
+  | "getFile"
+  | "has"
+  | "stat"
+  | "list"
+  | "listEntries"
+  | "remove"
+  | "removeIf"
+  | "share"
+  | "uploadLink";
+
+/** Told when a call starts; `id` pairs it with its end. `hash` is the call's hash argument, when it has one. */
+export interface StoreCallStart {
+  readonly phase: "start";
+  readonly id: number;
+  readonly operation: StoreCallOperation;
+  readonly scheme: string;
+  readonly hash?: string;
+}
+
+/** Told when a call ends. `bytes` is what moved (0 for a failed call that is not a stream); a stream ends when it ends, fails or is cancelled, a listing when it completes, fails or is returned early. `errorKind` is set when a StoreError failed the call. */
+export interface StoreCallEnd {
+  readonly phase: "end";
+  readonly id: number;
+  readonly operation: StoreCallOperation;
+  readonly scheme: string;
+  readonly hash?: string;
+  readonly bytes: number;
+  readonly durationMs: number;
+  readonly outcome: "ok" | "failed" | "cancelled";
+  readonly errorKind?: StoreErrorKind;
+}
+
+export type StoreCallEvent = StoreCallStart | StoreCallEnd;
+
+/** Called synchronously for each event; it never receives a URI, credential, error or bytes. What it throws or returns is ignored. */
+export type StoreObserver = (event: StoreCallEvent) => void;
+
 export interface StoreRegistryOptions {
   builtIns?: boolean;
   fetch?: typeof fetch;
@@ -466,6 +534,8 @@ export interface StoreRegistryOptions {
   idleTimeoutMs?: number;
   /** The largest blob `get` reads into memory, a positive safe integer; default no limit. */
   maxGetBytes?: number;
+  /** Told when each store call starts and ends; see StoreObserver. */
+  observer?: StoreObserver;
 }
 
 export interface OpenBlobStoreOptions {
@@ -474,6 +544,7 @@ export interface OpenBlobStoreOptions {
   fetch?: typeof fetch;
   idleTimeoutMs?: number;
   maxGetBytes?: number;
+  observer?: StoreObserver;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -577,10 +648,7 @@ export const ABORT_SETTLE_MS = 1000;
 /** Waits for a write to settle: one the store committed anyway succeeds, any other failure of an aborted call is the
  * abort. After the abort the write gets ABORT_SETTLE_MS more (and a little slack) before the call rejects with the
  * reason, so a server that stopped answering cannot hold an aborted call open. */
-async function settleWrite(
-  signal: AbortSignal | undefined,
-  run: () => Promise<void>,
-): Promise<void> {
+async function settleWrite<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
   throwIfAborted(signal);
   if (!signal) return run();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -595,7 +663,7 @@ async function settleWrite(
   const running = run();
   running.catch(noop);
   try {
-    await Promise.race([running, late]);
+    return await Promise.race([running, late]);
   } catch (error) {
     throw signal.aborted ? signal.reason : error;
   } finally {
@@ -612,6 +680,16 @@ function checkIdleTimeout(ms: unknown): number {
     });
   }
   return ms;
+}
+
+function checkObserver(observer: unknown): StoreObserver | undefined {
+  if (observer === undefined) return undefined;
+  if (typeof observer !== "function") {
+    throw new StoreError("invalid_input", "observer is a function", {
+      details: { observer: typeof observer },
+    });
+  }
+  return observer as StoreObserver;
 }
 
 function checkMaxGetBytes(n: unknown): number | undefined {
@@ -787,8 +865,11 @@ export async function collect(
   return out;
 }
 
+const drained = new WeakSet<ReadableStream<Uint8Array>>();
+
 /** Reads a stream to its end, so a verified stream still reports bytes that differ. */
 export async function drain(stream: ReadableStream<Uint8Array>): Promise<void> {
+  drained.add(stream);
   const reader = stream.getReader();
   while (!(await reader.read()).done) {}
 }
@@ -834,6 +915,84 @@ function targetFailure(error: unknown, hash: string, path: string): StoreError {
     "The file cannot be written",
     { details: { operation: "getFile", hash, path, code }, cause: error },
   );
+}
+
+const PROGRESS_INTERVAL_MS = 100;
+
+interface Reporter {
+  update(bytes: number): void;
+  finish(bytes: number, total: number, skipped?: boolean): void;
+}
+
+/** Reports to `callback` at most every PROGRESS_INTERVAL_MS, never backwards, and stops after the callback fails. */
+function progressReporter(
+  callback: ProgressCallback | undefined,
+  total?: number,
+): Reporter | undefined {
+  if (callback === undefined) return undefined;
+  let alive = true;
+  let high = -1;
+  let last = 0;
+  const call = (bytes: number, known: number | undefined, skipped?: boolean) => {
+    if (!alive) return;
+    const progress: TransferProgress = { bytes };
+    if (known !== undefined) progress.total = known;
+    if (skipped) progress.skipped = true;
+    try {
+      const result: unknown = callback(progress);
+      if (result !== null && typeof result === "object" && "then" in result) {
+        Promise.resolve(result).catch(() => {
+          alive = false;
+        });
+      }
+    } catch {
+      alive = false;
+    }
+  };
+  return {
+    update(bytes) {
+      const now = Date.now();
+      const shown = total === undefined ? bytes : Math.min(bytes, total);
+      if (shown <= high || (high >= 0 && now - last < PROGRESS_INTERVAL_MS)) return;
+      high = shown;
+      last = now;
+      call(shown, total);
+    },
+    finish(bytes, known, skipped) {
+      high = Math.max(high, bytes);
+      call(bytes, known, skipped);
+    },
+  };
+}
+
+/** Passes the stream through unchanged, telling `onChunk` the bytes so far and `onDone` when it ends. */
+function countingStream(
+  source: ReadableStream<Uint8Array>,
+  onChunk: (bytes: number) => void,
+  onDone: (bytes: number) => void,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let count = 0;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let result: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        result = await reader.read();
+      } catch (error) {
+        controller.error(error);
+        return;
+      }
+      if (result.done) {
+        onDone(count);
+        controller.close();
+        return;
+      }
+      count += result.value.length;
+      onChunk(count);
+      controller.enqueue(result.value);
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
 }
 
 /** Drops the first `skip` bytes, stops after `length` more (then cancels the source), and wraps read errors. */
@@ -1065,6 +1224,7 @@ function wrapBackendAsStore(
   backend: StoreBackend,
   learned: Learned = {},
   maxGetBytes?: number,
+  observer?: StoreObserver,
 ): BlobStore {
   const scheme = uri.protocol.slice(0, -1);
   const shown = publicUri(uri);
@@ -1096,17 +1256,31 @@ function wrapBackendAsStore(
     size: number,
     signal: AbortSignal | undefined,
     refresh?: boolean,
+    progress?: Reporter,
+    spooled?: boolean,
   ): Promise<void> {
     const options = { size, signal, ...(refresh ? { refresh: true } : {}) };
-    await settleWrite(signal, async () => {
+    if (progress) {
+      const open = source;
+      source = () => {
+        const wrapper: ReadableStream<Uint8Array> = countingStream(
+          open(),
+          (bytes) => {
+            if (!spooled && !drained.has(wrapper)) progress.update(bytes);
+          },
+          () => {},
+        );
+        return wrapper;
+      };
+    }
+    const result = await settleWrite(signal, async (): Promise<void | "held"> => {
       if (backend.putStream) {
         const putStream = backend.putStream;
-        await learn("put", () => guarded(() => putStream.call(backend, hash, source, options)));
-        return;
+        return learn("put", () => guarded(() => putStream.call(backend, hash, source, options)));
       }
       const put = backend.put;
       if (!put) return;
-      await learn("put", () =>
+      return learn("put", () =>
         guarded(async () =>
           put.call(backend, hash, await collect(source()), {
             signal,
@@ -1115,6 +1289,7 @@ function wrapBackendAsStore(
         ),
       );
     });
+    progress?.finish(size, size, result === "held");
   }
 
   async function openVerified(
@@ -1233,17 +1408,19 @@ function wrapBackendAsStore(
         });
 
       async function putBytes(bytes: Uint8Array): Promise<string> {
+        const progress = progressReporter(options?.onProgress, bytes.length);
         if (maxSize !== undefined && bytes.length > maxSize) throw tooLong();
         const hash = sha256(bytes);
         if (backend.put) {
           const put = backend.put;
-          await settleWrite(signal, () =>
+          const result = await settleWrite(signal, () =>
             learn("put", () =>
               guarded(() =>
                 put.call(backend, hash, bytes, { signal, ...(refresh ? { refresh: true } : {}) }),
               ),
             ),
           );
+          progress?.finish(bytes.length, bytes.length, result === "held");
         } else {
           await send(
             hash,
@@ -1254,6 +1431,7 @@ function wrapBackendAsStore(
             bytes.length,
             signal,
             refresh,
+            progress,
           );
         }
         return hash;
@@ -1299,6 +1477,7 @@ function wrapBackendAsStore(
           size,
           signal,
           refresh,
+          progressReporter(options?.onProgress, size),
         );
         return hash;
       }
@@ -1321,6 +1500,7 @@ function wrapBackendAsStore(
             { details: { operation } },
           );
         }
+        const progress = progressReporter(options?.onProgress);
         const reader = source.getReader();
         let temp: TempFile | undefined;
         let dir = "";
@@ -1344,6 +1524,7 @@ function wrapBackendAsStore(
             if (result.done) break;
             count += result.value.length;
             if (maxSize !== undefined && count > maxSize) throw tooLong();
+            progress?.update(count);
             digest.update(result.value);
             try {
               await temp.write(result.value);
@@ -1364,6 +1545,8 @@ function wrapBackendAsStore(
             count,
             signal,
             refresh,
+            progress,
+            true,
           );
           return hash;
         } catch (error) {
@@ -1421,10 +1604,20 @@ function wrapBackendAsStore(
         size,
         signal,
         refresh,
+        progressReporter(options?.onProgress, size),
       );
       return hash;
     },
-    getStream: (hash, options) => openVerified(hash, options?.signal),
+    async getStream(hash, options) {
+      const stream = await openVerified(hash, options?.signal);
+      const progress = progressReporter(options?.onProgress);
+      if (!progress) return stream;
+      return countingStream(
+        stream,
+        (bytes) => progress.update(bytes),
+        (bytes) => progress.finish(bytes, bytes),
+      );
+    },
     async putFile(path, options) {
       const signal = options?.signal;
       throwIfAborted(signal);
@@ -1456,7 +1649,9 @@ function wrapBackendAsStore(
         size,
         signal,
         refresh,
+        progressReporter(options?.onProgress, size),
       );
+      meterOf(options)?.(size);
       return hash;
     },
     async getFile(hash, path, options) {
@@ -1482,6 +1677,7 @@ function wrapBackendAsStore(
         (late) => late.cancel().catch(noop),
       );
       const resume = backend.getRange;
+      const progress = progressReporter(options?.onProgress);
       let reader = raw.getReader();
       let target: TargetFile | undefined;
       try {
@@ -1530,6 +1726,7 @@ function wrapBackendAsStore(
           digest.update(result.value);
           count += result.value.length;
           await target.write(result.value);
+          progress?.update(count);
         }
         const actual = digest.digest("hex");
         if (actual !== hash) {
@@ -1540,6 +1737,8 @@ function wrapBackendAsStore(
         await target.close();
         throwIfAborted(signal);
         await target.commit();
+        progress?.finish(count, count);
+        meterOf(options)?.(count);
       } catch (error) {
         await reader.cancel(signal?.aborted ? signal.reason : undefined).catch(noop);
         await target?.discard().catch(noop);
@@ -1618,7 +1817,7 @@ function wrapBackendAsStore(
       throwIfAborted(signal);
       checkHash(hash);
       if (!backend.stat) {
-        const reader = (await store.getStream(hash, { signal })).getReader();
+        const reader = (await openVerified(hash, signal)).getReader();
         let size = 0;
         for (let next = await reader.read(); !next.done; next = await reader.read())
           size += next.value.byteLength;
@@ -1657,8 +1856,8 @@ function wrapBackendAsStore(
         get: (hash: string, options?: CallOptions) => store.get(hash, options),
         has: (hash: string, options?: CallOptions) => store.has(hash, options),
         stat: (hash: string, options?: CallOptions) => store.stat(hash, options),
-        getStream: (hash: string, options?: CallOptions) => store.getStream(hash, options),
-        getFile: (hash: string, path: string, options?: CallOptions) =>
+        getStream: (hash: string, options?: ReadOptions) => store.getStream(hash, options),
+        getFile: (hash: string, path: string, options?: ReadOptions) =>
           store.getFile(hash, path, options),
         blob(hash: string): ReadonlyBlobHandle {
           const { share: _share, remove: _remove, ...reads } = store.blob(hash);
@@ -1898,6 +2097,9 @@ function wrapBackendAsStore(
       );
     };
   }
+  if (observer) {
+    observeStore(store, scheme, observer);
+  }
   senders.set(store, (hash, open, size, signal, refresh) =>
     send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal, refresh),
   );
@@ -1988,8 +2190,10 @@ export class StoreRegistry {
   readonly #fetch: typeof fetch;
   readonly #idleTimeoutMs: number;
   readonly #maxGetBytes: number | undefined;
+  readonly #observer: StoreObserver | undefined;
 
   constructor(options: StoreRegistryOptions = {}) {
+    this.#observer = checkObserver(options.observer);
     this.#maxGetBytes = checkMaxGetBytes(options.maxGetBytes);
     this.#idleTimeoutMs = checkIdleTimeout(options.idleTimeoutMs);
     this.#fetch = withIdleTimeout(
@@ -2058,7 +2262,7 @@ export class StoreRegistry {
     } catch (error) {
       throw wrapBackend(error);
     }
-    return wrapBackendAsStore(url, backend, learned, this.#maxGetBytes);
+    return wrapBackendAsStore(url, backend, learned, this.#maxGetBytes, this.#observer);
   }
 
   async #credential(request: CredentialRequest): Promise<CredentialAnswer | undefined> {
@@ -2102,6 +2306,7 @@ export async function openBlobStore(
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
     ...(options.maxGetBytes === undefined ? {} : { maxGetBytes: options.maxGetBytes }),
+    ...(options.observer === undefined ? {} : { observer: options.observer }),
   });
   for (const adapter of options.adapters ?? []) registry.registerAdapter(adapter);
   for (const source of options.credentialSources ?? []) registry.registerCredentialSource(source);

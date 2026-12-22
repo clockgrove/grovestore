@@ -19,6 +19,22 @@ export const SDK_PACKAGES = {
   },
 } as const;
 
+/** Optional peers for each agent SDK entry point. */
+export const AGENT_SDK_PACKAGES = {
+  "ai-sdk": [
+    { name: "ai", version: "^7.1.16" },
+    { name: "zod", version: "^4.6.7" },
+  ],
+  "openai-agents": [
+    { name: "@openai/agents", version: "^0.24.0" },
+    { name: "zod", version: "^4.6.7" },
+  ],
+  "claude-agent-sdk": [
+    { name: "@anthropic-ai/claude-agent-sdk", version: "^0.3.353" },
+    { name: "zod", version: "^4.6.7" },
+  ],
+} as const;
+
 export interface SdkPackage {
   name: string;
   version: string;

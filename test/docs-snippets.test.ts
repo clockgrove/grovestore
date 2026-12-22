@@ -10,6 +10,7 @@
 //   expects one stdout line matching `text`, in order; for a call over several lines the comment goes
 //   on the line that ends it. In `text`, `<...>` matches any non-empty text and the rest is literal.
 //   The program must print nothing else, and a block without such lines must print nothing.
+//   A snippet's other bare imports resolve from the checkout's node_modules, linked into the folder.
 // - `sh`: `npm install` lines, each run with `--offline` in a fresh app folder. A line names this
 //   package, either bare (`@clockgrove/grovestore`, rewritten to the packed tarball, which stands in
 //   for the registry's copy offline) or as its packed tarball (`./<name>-<version>.tgz`, as
@@ -19,13 +20,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { SDK_PACKAGES } from "../src/index.ts";
-import { installCommand } from "../src/sdk.ts";
+import { AGENT_SDK_PACKAGES, installCommand } from "../src/sdk.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball } from "./helpers/pack.ts";
 import {
@@ -54,6 +55,8 @@ const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
   name: string;
   version: string;
   peerDependencies: Record<string, string>;
+  devDependencies: Record<string, string>;
+  exports: Record<string, { default: string } | string>;
 };
 const tarballName = `${pkg.name.replace(/^@/, "").replace("/", "-")}-${pkg.version}.tgz`;
 
@@ -79,7 +82,35 @@ const sdkCommands = {
   "s3.identity": installCommand([s3.identity]),
   "az.identity": installCommand([az.identity]),
   "gs.identity": installCommand([gs.identity]),
+  "ai-sdk.base": installCommand(AGENT_SDK_PACKAGES["ai-sdk"]),
+  "openai-agents.base": installCommand(AGENT_SDK_PACKAGES["openai-agents"]),
+  "claude-agent-sdk.base": installCommand(AGENT_SDK_PACKAGES["claude-agent-sdk"]),
 };
+
+/** Each agent entry point's specifier and the source file behind its built file. */
+const entrySources = Object.entries(pkg.exports).flatMap(([subpath, target]) =>
+  typeof target === "object" && /^\.\/(ai-sdk|openai-agents|claude-agent-sdk)$/.test(subpath)
+    ? [
+        [
+          `${pkg.name}${subpath.slice(1)}`,
+          target.default.replace(/^\.\/dist\/(.*)\.js$/, "src/$1.ts"),
+        ],
+      ]
+    : [],
+);
+
+/** Rewrites imports the snippet cannot resolve from a temp folder: this package's agent entry
+ * points to src/, and a devDependency to where the checkout resolves it. */
+function rewriteImports(code: string): string {
+  const quoted = /\b(from\s*|import\s*\(\s*)"([^"]+)"/g;
+  return code.replace(quoted, (whole, lead: string, spec: string) => {
+    const entry = entrySources.find(([name]) => name === spec);
+    if (entry) return `${lead}${JSON.stringify(pathToFileURL(join(root, entry[1]!)).href)}`;
+    const name = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]!;
+    if (!Object.hasOwn(pkg.devDependencies, name)) return whole;
+    return `${lead}${JSON.stringify(import.meta.resolve(spec))}`;
+  });
+}
 
 async function runInstall(code: string): Promise<void> {
   const lines = code.split("\n").filter((line) => line.trim() !== "");
@@ -197,9 +228,10 @@ export const openBlobStore: typeof open = (uri, options = {}) => {
 };
 `,
     );
+    await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");
     await writeFile(
       join(dir, "snippet.ts"),
-      code.replaceAll(`"${specifier}"`, `"./grovestore.ts"`),
+      rewriteImports(code.replaceAll(`"${specifier}"`, `"./grovestore.ts"`)),
     );
     return await run(process.execPath, ["snippet.ts"], { cwd: dir, timeout: 60_000, env });
   } finally {
@@ -246,7 +278,7 @@ test("inline SDK install commands match the optional packages for each adapter a
     for (const line of text.split("\n")) {
       for (const match of line.matchAll(/`(npm install [^`\n]+)`/g)) {
         const context = line.slice(0, match.index);
-        const scheme = context.match(/`(\w+)(?:`|:\/\/)/)?.[1];
+        const scheme = context.match(/`([\w-]+)(?:`|:\/\/)/)?.[1];
         assert.ok(scheme, line);
         const kind = context.match(/kind: "(\w+)"/)?.[1];
         const key = `${scheme}.${kind ?? "base"}`;
@@ -255,7 +287,9 @@ test("inline SDK install commands match the optional packages for each adapter a
       }
     }
   }
-  assert.deepEqual(commands, sdkCommands);
+  for (const [key, command] of Object.entries(commands))
+    assert.equal(command, sdkCommands[key as keyof typeof sdkCommands], key);
+  assert.deepEqual(Object.keys(commands).sort(), Object.keys(sdkCommands).sort());
 });
 
 const skillFiles = (await markdownFiles(join(root, "skills"))).sort();

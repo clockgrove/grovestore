@@ -29,7 +29,15 @@ const HASH = /^[0-9a-f]{64}$/;
 const PART_BYTES = 5 * 1024 * 1024;
 // The most CopyObject takes.
 const COPY_MAX_BYTES = 5 * 1024 ** 3;
-const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle", "conditionalWrites"]);
+const ALLOWED_PARAMS = new Set([
+  "endpoint",
+  "region",
+  "forcePathStyle",
+  "conditionalWrites",
+  "cacheControl",
+]);
+
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share", "upload"];
 // SigV4's longest presigned URL: 7 days.
 const LINK_MAX_EXPIRES_IN_S = 604800;
@@ -119,6 +127,7 @@ interface Config {
   region: string;
   forcePathStyle: boolean | undefined;
   conditionalWrites: boolean;
+  cacheControl: string | undefined;
   shown: string;
 }
 
@@ -137,7 +146,7 @@ function parseUri(uri: URL): Config {
   for (const key of uri.searchParams.keys()) {
     if (!ALLOWED_PARAMS.has(key)) {
       throw bad(
-        `An s3 store URI takes the options endpoint, region, forcePathStyle and conditionalWrites, not ${key}`,
+        `An s3 store URI takes the options endpoint, region, forcePathStyle, conditionalWrites and cacheControl, not ${key}`,
       );
     }
   }
@@ -161,6 +170,10 @@ function parseUri(uri: URL): Config {
   if (conditional !== null && conditional !== "true" && conditional !== "false") {
     throw bad("The conditionalWrites option is true or false");
   }
+  const cache = uri.searchParams.get("cacheControl");
+  if (cache !== null && cache !== "immutable") {
+    throw bad("The cacheControl option is immutable");
+  }
   const region = uri.searchParams.get("region") || (endpoint ? "auto" : "us-east-1");
   // The URL keeps its path percent-encoded; object keys take the decoded segments.
   const segments = uri.pathname.split("/");
@@ -181,6 +194,7 @@ function parseUri(uri: URL): Config {
     region,
     forcePathStyle: style === null ? undefined : style === "true",
     conditionalWrites: conditional !== "false",
+    cacheControl: cache === null ? undefined : IMMUTABLE_CACHE_CONTROL,
     shown,
   };
 }
@@ -564,7 +578,13 @@ async function openBackend(
       const { settle, dispose } = settleAfter(signal);
       const up = new sdk.storage.Upload({
         client: uploadClient(signal, settle),
-        params: { Bucket: bucket, Key: key, Body: body, ContentLength: size },
+        params: {
+          Bucket: bucket,
+          Key: key,
+          Body: body,
+          ContentLength: size,
+          ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+        },
         leavePartsOnError: false,
       });
       try {
@@ -666,11 +686,12 @@ async function openBackend(
     size: number,
     signal?: AbortSignal,
     refresh?: boolean,
-  ): Promise<void> {
+  ): Promise<"held" | undefined> {
     // A sweep can delete the object between the finding and the copy: write it again, once.
     for (let round = 0; ; round++) {
       const held = await place(hash, source, size, signal);
-      if (!refresh || !held || (await touch(hash, size, signal))) return;
+      if (!held) return;
+      if (!refresh || (await touch(hash, size, signal))) return "held";
       if (round === 1) {
         throw new StoreError(
           "unavailable",
@@ -973,7 +994,12 @@ async function openBackend(
     return {
       url,
       method: "PUT",
-      headers: { "if-none-match": "*", "x-amz-checksum-sha256": checksum },
+      headers: {
+        "if-none-match": "*",
+        "x-amz-checksum-sha256": checksum,
+        // SigV4 never signs cache-control, so the link asks the page to send it but cannot bind it.
+        ...(config.cacheControl === undefined ? {} : { "cache-control": config.cacheControl }),
+      },
       expiresAt: new Date(grant.now + grant.granted * 1000),
       expiresInS: grant.granted,
       ...(grant.limited ? { limitedBy: "credential" as const } : {}),
@@ -1037,7 +1063,7 @@ async function openBackend(
     async put(hash, bytes, { signal, refresh } = {}) {
       const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
       try {
-        await upload(hash, source, bytes.byteLength, signal, refresh);
+        return await upload(hash, source, bytes.byteLength, signal, refresh);
       } catch (error) {
         if (
           !provider ||
@@ -1053,7 +1079,7 @@ async function openBackend(
         } catch (cause) {
           throw fail(cause, "put", false, signal);
         }
-        await upload(hash, source, bytes.byteLength, signal, refresh);
+        return await upload(hash, source, bytes.byteLength, signal, refresh);
       }
     },
     putStream: (hash, source, { size, signal, refresh }) =>
