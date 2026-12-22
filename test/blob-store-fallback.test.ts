@@ -102,6 +102,15 @@ describe("fallback store", () => {
     assert.equal(await new Response(range).text(), "in");
   });
 
+  it("does not answer has with false when a store that failed may hold the blob", async () => {
+    const [a, b] = [await child(), await child()];
+    const hash = await a.store.put(enc("only in a"));
+    a.fault.on = unavailable;
+    const store = await combine([a.store, b.store]);
+    await assert.rejects(store.has(hash), kindOf("unavailable"));
+    await assert.rejects(store.get(hash), kindOf("unavailable"));
+  });
+
   it("reads from the next store when the first lacks the blob or holds damaged bytes", async () => {
     const [a, b] = [await child(), await child()];
     const bytes = enc("good copy");

@@ -93,17 +93,19 @@ export function createCacheAdapter(options: CacheStoreOptions): StoreAdapter {
     total += size;
   }
 
+  /** Removes the least recently used blobs until the cache keeps to `maxBytes`; one whose copy could not be removed stays counted. */
   async function evict(cache: BlobStore): Promise<void> {
-    while (total > maxBytes) {
-      const oldest = index.keys().next().value as string;
-      await drop(cache, oldest, true);
+    for (const hash of [...index.keys()]) {
+      if (total <= maxBytes) return;
+      await drop(cache, hash).catch(() => {});
     }
   }
 
-  async function drop(cache: BlobStore, hash: string, removeFromCache: boolean): Promise<void> {
+  /** Removes the cached copy and only then forgets it, so the index counts every copy the cache still holds. */
+  async function drop(cache: BlobStore, hash: string): Promise<void> {
+    await (cache.remove as NonNullable<BlobStore["remove"]>)(hash);
     total -= index.get(hash) ?? 0;
     index.delete(hash);
-    if (removeFromCache) await cache.remove?.(hash).catch(() => {});
   }
 
   /** The verified bytes of an indexed blob, or undefined when the cache lacks it or holds damaged bytes. */
@@ -119,7 +121,8 @@ export function createCacheAdapter(options: CacheStoreOptions): StoreAdapter {
       return bytes;
     } catch (error) {
       if (!(error instanceof StoreError) || !PASS_ON_KINDS.has(error.kind)) throw error;
-      await drop(cache, hash, error.kind !== "unavailable");
+      // An unavailable cache keeps its copy (and its count); a damaged or missing one is removed.
+      if (error.kind !== "unavailable") await drop(cache, hash).catch(() => {});
       return undefined;
     }
   }
@@ -134,7 +137,7 @@ export function createCacheAdapter(options: CacheStoreOptions): StoreAdapter {
     try {
       const stored = await cache.put(bytes, { signal });
       if (stored !== hash) {
-        await drop(cache, stored, true);
+        await drop(cache, stored);
         return;
       }
       touch(hash, bytes.length);
@@ -267,7 +270,8 @@ export function createCacheAdapter(options: CacheStoreOptions): StoreAdapter {
                 const removed = await (origin.remove as NonNullable<BlobStore["remove"]>)(hash, {
                   signal: callOptions?.signal,
                 });
-                await drop(cache, hash, true);
+                // The cache's error is thrown, so the caller knows a copy is still held; removing again finishes it.
+                await drop(cache, hash);
                 return removed;
               },
             }

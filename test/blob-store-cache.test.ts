@@ -121,6 +121,24 @@ describe("cache store", () => {
     assert.equal(await cache.store.has(big), false);
   });
 
+  it("keeps counting a copy it could not remove", async () => {
+    const origin = await folderStore();
+    const cache = await folderStore();
+    const [a, b, c, d] = await Promise.all(
+      ["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc", "dddddddddd"].map((t) => origin.store.put(enc(t))),
+    );
+    const store = await combine({ origin: origin.store, cache: cache.store, maxBytes: 25 });
+    cache.fault.on = (call) => (call.operation === "remove" ? "unavailable" : undefined);
+    for (const hash of [a, b, c] as string[]) await store.get(hash);
+    assert.equal(await folderBytes(cache.dir), 30);
+    await assert.rejects(store.remove?.(a as string) as Promise<boolean>, kindOf("unavailable"));
+    cache.fault.on = undefined;
+    await store.get(d as string);
+    assert.ok((await folderBytes(cache.dir)) <= 25);
+    assert.equal(await store.remove?.(a as string), false);
+    assert.equal(await cache.store.has(a as string), false);
+  });
+
   it("fills the cache from a stream and from a put", async () => {
     const origin = await folderStore();
     const cache = await folderStore();

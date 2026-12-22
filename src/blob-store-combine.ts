@@ -302,7 +302,8 @@ export function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapt
               errors.push(failure(error, PASS_ON_KINDS));
             }
           }
-          if (answered) return false;
+          // A store that failed may hold the blob, so `false` is only an answer when none failed.
+          if (answered && errors.every((e) => e.kind === "not_found")) return false;
           throw combinedFailure(errors);
         },
         async put(_hash, bytes, putOptions) {
