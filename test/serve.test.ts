@@ -704,6 +704,31 @@ describe("direct uploads", () => {
     assert.equal(await up.store.has(sha("payload")), false);
   });
 
+  it("keeps a valid blob of another size and a blob entries point at", async () => {
+    const up = await direct({
+      authorize: ({ operation, name }) => (name.startsWith("eve/") ? operation === "put" : true),
+    });
+    const { token } = (await (await start(up, "eve/x", "payload", { size: 1 })).json()) as {
+      token: string;
+    };
+    assert.equal(
+      (await send(up.handler, "PUT", "/ada/report.txt", { body: "payload" })).status,
+      201,
+    );
+    const response = await complete(up, "eve/x", token);
+    assert.equal(response.status, 422);
+    assert.equal((await errorOf(response)).kind, "hash_mismatch");
+    assert.equal(await up.store.has(sha("payload")), true);
+    assert.equal(await (await send(up.handler, "GET", "/ada/report.txt")).text(), "payload");
+
+    const second = (await (await start(up, "eve/y", "other!")).json()) as { token: string };
+    assert.equal((await send(up.handler, "PUT", "/ada/b.txt", { body: "other!" })).status, 201);
+    await up.browser(sha("other!"), new TextEncoder().encode("evil!!"));
+    assert.equal((await complete(up, "eve/y", second.token)).status, 422);
+    assert.equal(await up.store.has(sha("other!")), true);
+    assert.deepEqual(await names(up.files, "eve/"), []);
+  });
+
   it("answers 501 when the store has no link, no secret is set or the blob is held", async () => {
     const plain = await setup({ uploadSecret: secret });
     const none = await send(plain.handler, "POST", "/a?upload", {

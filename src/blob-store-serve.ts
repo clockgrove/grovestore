@@ -1,6 +1,7 @@
 import {
   type BlobStore,
   contentDispositionFor,
+  drain,
   hasLocalFiles,
   isStoreError,
   parseHash,
@@ -547,6 +548,12 @@ export function serveStore(
     });
   }
 
+  async function referenced(hash: string, signal: AbortSignal): Promise<boolean> {
+    if (!files) return false;
+    for await (const _ of fileStore.withHash(hash, { signal })) return true;
+    return false;
+  }
+
   async function completeUpload(request: Request, key: string): Promise<Response> {
     const name = keyName(key);
     const body = await readJson(request);
@@ -574,21 +581,21 @@ export function serveStore(
     checkType(grant, contentType);
     const signal = request.signal;
     const stat = await viaStore(() => store.stat(hash, { signal }));
-    let mismatch = stat.size !== size;
-    if (!mismatch) {
-      try {
-        const reader = (await store.getStream(hash, { signal })).getReader();
-        while (!(await reader.read()).done);
-      } catch (error) {
-        if (!isStoreError(error) || error.kind !== "hash_mismatch") {
-          report(error);
-          throw error;
-        }
-        mismatch = true;
+    let corrupt = false;
+    try {
+      await drain(await store.getStream(hash, { signal }));
+    } catch (error) {
+      if (!isStoreError(error) || error.kind !== "hash_mismatch") {
+        report(error);
+        throw error;
       }
+      corrupt = true;
     }
-    if (mismatch) {
-      await viaStore(async () => store.remove?.(hash)).catch(() => {});
+    if (corrupt || stat.size !== size) {
+      // Only bytes that fail their own hash are removed, and never a blob an entry points at:
+      // a valid blob of another size was not sent through this link.
+      if (corrupt && !(await referenced(hash, signal)))
+        await viaStore(async () => store.remove?.(hash)).catch(() => {});
       throw new Failure(422, "hash_mismatch");
     }
     if (!files) return json(200, { hash, size });
