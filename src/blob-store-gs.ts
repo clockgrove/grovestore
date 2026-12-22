@@ -105,7 +105,6 @@ async function retrying<T>(signal: AbortSignal | undefined, run: () => Promise<T
         !retryable(gsFailure(error).status)
       )
         throw error;
-      if (error instanceof StoreError) throw error;
       await backoff(attempt, signal);
     }
   }
