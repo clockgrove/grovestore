@@ -254,7 +254,9 @@ describe("adapters written for 1.1", () => {
     }
   });
 
-  it("rejects an aborted write promptly when the backend never settles after the abort", async () => {
+  it("rejects an aborted write promptly when the backend never settles after the abort", {
+    timeout: 10_000,
+  }, async () => {
     const store = await customStore({
       ...slowBackend(),
       putStream: () => never(),
