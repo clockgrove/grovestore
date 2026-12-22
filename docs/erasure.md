@@ -168,12 +168,18 @@ Each cell is one of: guaranteed, needs a bucket setting, cannot be guaranteed, o
 
 A `file` store keeps what the operating system keeps: backups, snapshots and disk recovery are outside GroveStore. A share link is refused once the blob is gone. GroveStore cannot purge a CDN, a browser cache or a reader's copy ([step 8](#steps)). The Workers binding has no records, so `openFiles` fails `unsupported` there. Erase by hash with `store.remove` or `store.removeIf`, and the shared-bytes and fresh-file steps are yours to keep. An unused upload link on S3 or R2 is closed only by the wait in step 6 or by rotating the key that signed it.
 
-What the tests prove:
+What the tests prove, and where they have run:
 
-- Plain erase is tested locally for `memory`, `file`, `s3` (a stand-in), `az` and `gs` (stand-ins) and the Workers binding (Miniflare) in `test/erasure.test.ts`.
-- Plain erase is tested against real AWS S3, R2, Azure and Google Cloud Storage in the live suite (`test/blob-store-aws.test.ts`, `test/blob-store-r2.test.ts`, `test/blob-store-azure.test.ts`, `test/blob-store-gcs.test.ts`), which skips without credentials.
-- Shared bytes, a fresh file and an upload link that stores the bytes again are tested in `test/erasure.test.ts`.
-- Old versions, soft delete, object lock and retention, and CDN and browser copies are not proven: no test runs them. They are described from the providers' documentation.
+| Guarantee                                                  | Real service | Local stand-in                                                                             |
+| ---------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------ |
+| Plain erase (hash, id, share link)                         | R2           | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage |
+| Shared bytes                                               | none         | `memory`, `file`, S3, R2 over S3, Azure, Google Cloud Storage                              |
+| Fresh file and a put in flight                             | none         | `memory`, `file`                                                                           |
+| Unused upload link stores the bytes again until it expires | none         | S3                                                                                         |
+
+- The local tests are in `test/erasure.test.ts` and run on every build.
+- The same plain-erase check is in the live files for each service (`test/blob-store-r2.test.ts`, `test/blob-store-aws.test.ts`, `test/blob-store-azure.test.ts`, `test/blob-store-gcs.test.ts`). They skip where no credentials are set and run in the release suite. So far only R2 has run them against the real service; AWS S3, Azure and Google Cloud Storage have run only against stand-ins.
+- Unproven: old versions, soft delete, object lock and retention, and CDN and browser copies. No test runs them; they are described from the providers' documentation.
 
 ## Provider settings
 
