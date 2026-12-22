@@ -48,6 +48,8 @@ export type {
   StoreOperation,
   StoreRegistryOptions,
   StreamSource,
+  UploadLink,
+  UploadLinkOptions,
   Versioning,
   WriteIdentity,
 } from "./blob-store.ts";

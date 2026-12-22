@@ -131,20 +131,24 @@ server.close();
 
 `stat` answers from metadata on the built-in stores, without reading the blob (an `https` host that sends no `Content-Length` fails `unsupported`; a custom adapter without `stat` costs a full read). To copy store to store, `stat` the source for the size and pipe `putStream(hash, await source.getStream(hash), { size })`.
 
-`list`, `listEntries`, `remove`, `removeIf` and `share` exist only on stores that offer them, so TypeScript marks them optional. Do not assert them with `!`; a different URI would then crash.
+`list`, `listEntries`, `remove`, `removeIf`, `share` and `uploadLink` exist only on stores that offer them, so TypeScript marks them optional. Do not assert them with `!`; a different URI would then crash.
 
-| Store               | `list`, `remove` and their guarded forms | `share` |
-| ------------------- | ---------------------------------------- | ------- |
-| `file`              | yes                                      | no      |
-| `s3` (S3, R2)       | yes                                      | yes     |
-| `az`                | yes                                      | yes     |
-| `gs`                | yes                                      | yes     |
-| `memory`            | yes                                      | no      |
-| `https`             | no                                       | no      |
+| Store         | `list`, `remove` and their guarded forms | `share` | `uploadLink` |
+| ------------- | ---------------------------------------- | ------- | ------------ |
+| `file`        | yes                                      | no      | no           |
+| `s3` (S3, R2) | yes                                      | yes     | yes          |
+| `az`          | yes                                      | yes     | no           |
+| `gs`          | yes                                      | yes     | no           |
+| `memory`      | yes                                      | no      | no           |
+| `https`       | no                                       | no      | no           |
 
 When an app must work on stores without `share`, stream the blob through its own route instead.
 
 `share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. Options `contentType` (such as `image/png`), `fileName` and `disposition` (`"inline"` or `"attachment"`) set the headers the link answers with; a `fileName` alone means `attachment`. Any other option, or a malformed one, fails `invalid_input` with `details.option`. A browser shows an inline file from the bucket's origin, where HTML or SVG can run script, so share untrusted uploads with `disposition: "attachment"`, and use `inline` only for trusted content with a fixed safe type, never a type from the uploader and never `text/html` or `image/svg+xml` for user content. The longest life is 604800 seconds, and 43200 seconds on a `gs` store with an `identity` credential. Use the returned `expiresAt`: a temporary credential can shorten the link. On `az` a SAS token cannot share (`forbidden`); an account key or an identity can. A `gs` credential that cannot sign (user credentials from `gcloud auth application-default login`) fails `unsupported`. See [references/cloud-stores.md](references/cloud-stores.md).
+
+### Upload links
+
+`uploadLink(hash, { size, expiresInS })` on an `s3` store returns `{ url, method: "PUT", headers, expiresAt, expiresInS, limitedBy? }` so a browser uploads straight to the bucket. Send exactly `headers` with the body; its `Content-Length` must equal `size`. The link signs the size, no overwrite (`if-none-match: *`) and the SHA-256, but whether the service enforces them differs: AWS S3 does, R2 is expected to, Versity Gateway is tested, other S3-compatible services are unknown. So confirm before you use the blob: when the browser reports it finished, `await store.get(hash)` (or drain `getStream(hash)` for a large blob), and on `hash_mismatch` call `store.remove(hash)` to free the key. Keep your record pending until then. `stat` confirms presence and size, not bytes. The bucket's CORS must allow `PUT` with `if-none-match` and `x-amz-checksum-sha256`. `az` and `gs` have no `uploadLink` (`describe()` reports `upload` `unsupported`): a SAS cannot bind size or SHA-256, and Cloud Storage never checks SHA-256. Receive the bytes in your app and `putStream`, or use `s3`. With `conditionalWrites=false` an `s3` store has none either. Keep links out of logs.
 
 ## Workers and runtimes with no disk
 
@@ -185,7 +189,7 @@ A `putStream` body is read once. To retry, open a new stream.
 
 ## Cancel and time out
 
-Every method takes a trailing `{ signal }` (`putStream(hash, stream, { size, signal })`, `share(hash, { expiresInS, signal })`). Pass `AbortSignal.timeout(ms)` for a deadline, or an `AbortController`'s signal to cancel. An aborted call rejects with `signal.reason` as given, never a `StoreError`: tell them apart with `signal.aborted` or `isStoreError(error)`. An aborted write leaves nothing under the key; an aborted `getFile` leaves the target untouched; an aborted `getStream` or list ends with the reason. A request that moves no bytes for `idleTimeoutMs` (default `DEFAULT_IDLE_TIMEOUT_MS`, 30 s; set on `openBlobStore` or `StoreRegistry`) fails `unavailable` with `details.timeoutMs`. A transfer that keeps moving bytes is never cut off. `maxGetBytes` (on `openBlobStore` or `StoreRegistry`; a positive safe integer, default no limit) makes `get` fail `unsupported` with `details.operation`, `details.hash` and `details.maxGetBytes` for a larger blob; `getStream`, `getFile` and `getRangeUnverified` are not limited. An `https` store follows up to 20 redirects itself and only to `https` URLs; any other scheme fails `unavailable` with `details.status`, `details.url` and `details.location`. Blocking internal or private addresses stays the caller's job: pass a `fetch` that refuses them.
+Every method takes a trailing `{ signal }` (`putStream(hash, stream, { size, signal })`, `share(hash, { expiresInS, signal })`, `uploadLink(hash, { size, expiresInS, signal })`). Pass `AbortSignal.timeout(ms)` for a deadline, or an `AbortController`'s signal to cancel. An aborted call rejects with `signal.reason` as given, never a `StoreError`: tell them apart with `signal.aborted` or `isStoreError(error)`. An aborted write leaves nothing under the key; an aborted `getFile` leaves the target untouched; an aborted `getStream` or list ends with the reason. A request that moves no bytes for `idleTimeoutMs` (default `DEFAULT_IDLE_TIMEOUT_MS`, 30 s; set on `openBlobStore` or `StoreRegistry`) fails `unavailable` with `details.timeoutMs`. A transfer that keeps moving bytes is never cut off. `maxGetBytes` (on `openBlobStore` or `StoreRegistry`; a positive safe integer, default no limit) makes `get` fail `unsupported` with `details.operation`, `details.hash` and `details.maxGetBytes` for a larger blob; `getStream`, `getFile` and `getRangeUnverified` are not limited. An `https` store follows up to 20 redirects itself and only to `https` URLs; any other scheme fails `unavailable` with `details.status`, `details.url` and `details.location`. Blocking internal or private addresses stays the caller's job: pass a `fetch` that refuses them.
 
 `await store.describe()` reports who the store acts as and whether each operation is `allowed`, `denied`, `unsupported` or `unknown`. Use it to hide actions in a UI. `unknown` means nothing has shown it yet, not that it is refused.
 

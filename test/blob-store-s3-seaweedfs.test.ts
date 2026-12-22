@@ -74,7 +74,10 @@ for (const [i, { label, options }] of modes.entries()) {
       .map((c) => `${c.name}: ${c.status}${c.error ? ` (${c.error})` : ""}`)
       .join("\n");
     assert.equal(report.passed, true, detail);
-    assert.deepEqual(report.skipped, ["put unsupported"]);
+    assert.deepEqual(
+      report.skipped,
+      options === "" ? ["put unsupported"] : ["put unsupported", "upload link"],
+    );
     t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
   });
 

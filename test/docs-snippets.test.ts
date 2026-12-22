@@ -2,7 +2,11 @@
 //
 // - `ts`: a complete program, run with `node snippet.ts` in a temp folder. "@clockgrove/grovestore"
 //   resolves to src/ through a shim whose `openBlobStore` also knows the s3 adapter over the offline
-//   S3 stand-in (an R2 profile), and whose `s3Adapter` is that adapter over one stand-in that also serves `fetch` (for the suite's share link). Every line holding `console.log(` and ending in a `// text` comment
+//   S3 stand-in (an R2 profile, one fresh stand-in per opened store), and whose `s3Adapter` is that
+//   adapter over one stand-in that also serves `fetch` (for the suite's share and upload links). Each
+//   stand-in verifies SigV4 against the R2_* key pairs in the environment. A presigned URL
+//   (`X-Amz-Signature`) fetched with a PUT goes to the stand-in of the store the program opened most
+//   recently (the suite's stand-in before any is opened); any other fetch goes to the real `fetch`. Every line holding `console.log(` and ending in a `// text` comment
 //   expects one stdout line matching `text`, in order; for a call over several lines the comment goes
 //   on the line that ends it. In `text`, `<...>` matches any non-empty text and the rest is literal.
 //   The program must print nothing else, and a block without such lines must print nothing.
@@ -165,18 +169,32 @@ async function execSnippet(
       `import { createS3Adapter, openBlobStore as open } from ${JSON.stringify(src)};
 import { createS3Stub } from ${JSON.stringify(stub)};
 export * from ${JSON.stringify(src)};
-const suiteStub = createS3Stub("r2");
+const keys = {};
+for (const [id, secret] of [
+  [process.env.R2_ACCESS_KEY_ID, process.env.R2_SECRET_ACCESS_KEY],
+  [process.env.AWS_ACCESS_KEY_ID, process.env.AWS_SECRET_ACCESS_KEY],
+]) if (id && secret) keys[id] = secret;
+const suiteStub = createS3Stub("r2", { keys });
+let latestStub = suiteStub;
 const realFetch = globalThis.fetch;
-globalThis.fetch = (input, init) =>
-  String(input instanceof Request ? input.url : input).includes("X-Amz-Signature")
-    ? suiteStub.fetch(input, init)
-    : realFetch(input, init);
+globalThis.fetch = (input, init) => {
+  const request = input instanceof Request ? input : undefined;
+  const url = String(request?.url ?? input);
+  const method = init?.method ?? request?.method ?? "GET";
+  return url.includes("X-Amz-Signature") && method.toUpperCase() === "PUT"
+    ? latestStub.fetch(input, init)
+    : url.includes("X-Amz-Signature")
+      ? suiteStub.fetch(input, init)
+      : realFetch(input, init);
+};
 export const s3Adapter = createS3Adapter({ requestHandler: suiteStub });
-export const openBlobStore: typeof open = (uri, options = {}) =>
-  open(uri, {
+export const openBlobStore: typeof open = (uri, options = {}) => {
+  latestStub = createS3Stub("r2", { keys });
+  return open(uri, {
     ...options,
-    adapters: [createS3Adapter({ requestHandler: createS3Stub("r2") }), ...(options.adapters ?? [])],
+    adapters: [createS3Adapter({ requestHandler: latestStub }), ...(options.adapters ?? [])],
   });
+};
 `,
     );
     await writeFile(

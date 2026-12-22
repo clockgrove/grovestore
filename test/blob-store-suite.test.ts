@@ -37,7 +37,7 @@ test("the store suite passes the file adapter", async (t) => {
     assert.equal(statusOf(report, "wrong bytes"), "passed");
     assert.equal(statusOf(report, "list"), "passed");
     assert.equal(statusOf(report, "remove"), "passed");
-    assert.deepEqual(report.skipped, ["put unsupported", "share"]);
+    assert.deepEqual(report.skipped, ["put unsupported", "share", "upload link"]);
     t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
   } finally {
     await cleanup(dir);
@@ -78,6 +78,7 @@ test("the store suite passes the https adapter against a stubbed server", async 
     "resume list",
     "remove",
     "share",
+    "upload link",
     "put stream",
     "stream mismatch",
     "upload in progress",
@@ -108,6 +109,7 @@ test("the https suite skips the checks that need seeding when nothing can place 
     "resume list",
     "remove",
     "share",
+    "upload link",
     "put stream",
     "stream mismatch",
     "upload in progress",

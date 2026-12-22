@@ -11,6 +11,7 @@ import type {
   StoreErrorKind,
   StoreOperation,
   StreamSource,
+  UploadLink,
   Versioning,
 } from "./blob-store-core.ts";
 import {
@@ -29,9 +30,9 @@ const PART_BYTES = 5 * 1024 * 1024;
 // The most CopyObject takes.
 const COPY_MAX_BYTES = 5 * 1024 ** 3;
 const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle", "conditionalWrites"]);
-const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share"];
+const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share", "upload"];
 // SigV4's longest presigned URL: 7 days.
-const SHARE_MAX_EXPIRES_IN_S = 604800;
+const LINK_MAX_EXPIRES_IN_S = 604800;
 
 type ClientModule = typeof import("@aws-sdk/client-s3");
 type StorageModule = typeof import("@aws-sdk/lib-storage");
@@ -896,8 +897,92 @@ async function openBackend(
     }
   }
 
+  /** Refreshes the credential and shortens a link to the time the credential has left. */
+  async function grantLink(operation: "share" | "upload", expiresInS: number) {
+    try {
+      await credentials();
+    } catch (error) {
+      throw fail(error, operation);
+    }
+    const now = Date.now();
+    let granted = expiresInS;
+    let limited = false;
+    if (current.expiresAt !== undefined) {
+      const remaining = Math.floor((current.expiresAt.getTime() - now) / 1000);
+      if (remaining < 1) {
+        throw new StoreError("expired", expiredMessage(shown, operation, current.id), {
+          details: { store: shown, operation, identity: current.id },
+        });
+      }
+      if (remaining < expiresInS) {
+        granted = remaining;
+        limited = true;
+      }
+    }
+    return { now, granted, limited };
+  }
+
+  const LINK_HEADERS = ["content-length", "host", "if-none-match", "x-amz-checksum-sha256"];
+
+  async function presignUpload(
+    hash: string,
+    size: number,
+    expiresInS: number,
+  ): Promise<UploadLink> {
+    const grant = await grantLink("upload", expiresInS);
+    const checksum = Buffer.from(hash, "hex").toString("base64");
+    let url: string;
+    try {
+      url = await sdk.presigner.getSignedUrl(
+        client,
+        new sdk.s3.PutObjectCommand({
+          Bucket: bucket,
+          Key: keyOf(hash),
+          ContentLength: size,
+          ChecksumSHA256: checksum,
+          IfNoneMatch: "*",
+        }),
+        {
+          expiresIn: grant.granted,
+          signingDate: new Date(grant.now),
+          unhoistableHeaders: new Set(["x-amz-checksum-sha256"]),
+        },
+      );
+    } catch (error) {
+      throw fail(error, "upload");
+    }
+    const query = new URL(url).searchParams;
+    const signed = (query.get("X-Amz-SignedHeaders") ?? "").split(";");
+    const stray = [...query.keys()].some((name) => {
+      const lower = name.toLowerCase();
+      return lower.startsWith("x-amz-checksum-") || lower === "x-amz-sdk-checksum-algorithm";
+    });
+    if (
+      stray ||
+      !LINK_HEADERS.every((name) => signed.includes(name)) ||
+      signed.some((name) => !LINK_HEADERS.includes(name))
+    ) {
+      throw new StoreError(
+        "unavailable",
+        `The SDK signed an upload link for ${shown} that does not bind the size, the hash and the absence of the blob`,
+        {
+          details: { store: shown, operation: "upload", identity: current.id },
+        },
+      );
+    }
+    return {
+      url,
+      method: "PUT",
+      headers: { "if-none-match": "*", "x-amz-checksum-sha256": checksum },
+      expiresAt: new Date(grant.now + grant.granted * 1000),
+      expiresInS: grant.granted,
+      ...(grant.limited ? { limitedBy: "credential" as const } : {}),
+    };
+  }
+
   return {
-    shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
+    shareMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
+    uploadMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     // Directory buckets list keys out of order and take no StartAfter, so `after` is unsupported there.
     resumesList: !directoryBucket,
     shareResponseHeaders: true,
@@ -1015,26 +1100,7 @@ async function openBackend(
           details: { store: shown, operation: "share", identity: current.id, hash },
         });
       }
-      try {
-        await credentials();
-      } catch (error) {
-        throw fail(error, "share");
-      }
-      const now = Date.now();
-      let granted = expiresInS;
-      let limited = false;
-      if (current.expiresAt !== undefined) {
-        const remaining = Math.floor((current.expiresAt.getTime() - now) / 1000);
-        if (remaining < 1) {
-          throw new StoreError("expired", expiredMessage(shown, "share", current.id), {
-            details: { store: shown, operation: "share", identity: current.id },
-          });
-        }
-        if (remaining < expiresInS) {
-          granted = remaining;
-          limited = true;
-        }
-      }
+      const grant = await grantLink("share", expiresInS);
       let url: string;
       try {
         url = await sdk.presigner.getSignedUrl(
@@ -1047,18 +1113,28 @@ async function openBackend(
               ResponseContentDisposition: contentDisposition,
             }),
           }),
-          { expiresIn: granted, signingDate: new Date(now) },
+          { expiresIn: grant.granted, signingDate: new Date(grant.now) },
         );
       } catch (error) {
         throw fail(error, "share");
       }
       return {
         url,
-        expiresAt: new Date(now + granted * 1000),
-        expiresInS: granted,
-        ...(limited ? { limitedBy: "credential" as const } : {}),
+        expiresAt: new Date(grant.now + grant.granted * 1000),
+        expiresInS: grant.granted,
+        ...(grant.limited ? { limitedBy: "credential" as const } : {}),
       };
     },
+    ...(config.conditionalWrites
+      ? {
+          async uploadLink(
+            hash: string,
+            { size, expiresInS }: { size: number; expiresInS: number },
+          ) {
+            return presignUpload(hash, size, expiresInS);
+          },
+        }
+      : {}),
     async remove(hash, { signal } = {}) {
       if (!(await exists(hash, "remove", signal))) return false;
       try {

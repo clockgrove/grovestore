@@ -199,7 +199,7 @@ for (const profile of PROFILES) {
   });
 
   test(`${profile}: the s3 adapter passes the store suite through the stubbed transport`, async (t) => {
-    const stub = createS3Stub(profile);
+    const stub = createS3Stub(profile, { keys: { [KEY_ID]: SECRET } });
     const report = await runStoreSuite({
       adapter: createS3Adapter({ requestHandler: stub }),
       uri: uriFor(profile),
