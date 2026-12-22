@@ -217,7 +217,7 @@ for await (const { hash } of store.listEntries()) {
 console.log(await store.has(kept)); // true
 ```
 
-On a `file` store, storing bytes it already holds makes their write time current, so the sweep keeps them. On S3, R2 and Google Cloud Storage it does not: an upload can reuse an old orphan just before the sweep deletes it. Use the same lock there.
+On a `file` or `memory` store, storing bytes it already holds makes their write time current, so the sweep keeps them. On S3, R2 and Google Cloud Storage it does not: an upload can reuse an old orphan just before the sweep deletes it. Use the same lock there.
 
 ## Test code that uses a store
 

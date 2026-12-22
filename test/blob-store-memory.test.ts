@@ -66,9 +66,8 @@ describe("memory adapter", () => {
     for (const op of STORE_OPERATIONS) {
       assert.equal(fromMemory.operations[op]?.state, fromFile.operations[op]?.state, op);
     }
-    const methods = (store: object) =>
-      Object.getOwnPropertyNames(Object.getPrototypeOf(store)).sort();
-    assert.deepEqual(methods(memory), methods(file));
+    // A store is an object literal that holds only the methods its adapter backs.
+    assert.deepEqual(Object.keys(memory).sort(), Object.keys(file).sort());
   });
 
   it("renews a blob put again, so removeIf with the older identity keeps it", async () => {
