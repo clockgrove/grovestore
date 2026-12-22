@@ -30,6 +30,7 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 | `DEFAULT_IDLE_TIMEOUT_MS` | constant | `30000`: how long a request may move no bytes before it fails                                                  |
 | `fileAdapter`             | adapter  | The built-in `file` adapter                                                                                    |
 | `httpsAdapter`            | adapter  | The built-in `https` adapter                                                                                   |
+| `memoryAdapter`           | adapter  | The built-in `memory` adapter                                                                                  |
 | `azAdapter`               | adapter  | The built-in `az` adapter                                                                                      |
 | `gsAdapter`               | adapter  | The built-in `gs` adapter                                                                                      |
 | `s3Adapter`               | adapter  | The built-in `s3` adapter                                                                                      |
@@ -100,13 +101,13 @@ An aborted `put`, `putStream`, `putStreamUnhashed` or `putFile` leaves nothing u
 
 `stat(hash)` returns `{ size, modifiedAt? }`. `size` is the blob's length in bytes. `modifiedAt` is Unix milliseconds at the store's precision, the same unit as `WriteIdentity.modifiedAt`; it is absent when the store has no write time to give. An absent blob fails `not_found`.
 
-The built-in stores answer from metadata and read nothing: `file` from the file's size and modification time, `s3` from a HEAD (`ContentLength`, `LastModified`), `az` from the blob's properties, `gs` from the object's metadata, and `https` from a HEAD (`Content-Length`, and `Last-Modified` when the host sends it). An `https` host that sends no `Content-Length` makes `stat` fail `unsupported`. A custom adapter without `stat` still answers: the store reads the blob through the verified stream and counts its bytes, with no `modifiedAt`, so it costs a full read. `stat` is not an operation in `describe()`; a call to an adapter's `stat` counts as `has` for what the store learns.
+The built-in stores answer from metadata and read nothing: `file` from the file's size and modification time, `s3` from a HEAD (`ContentLength`, `LastModified`), `az` from the blob's properties, `gs` from the object's metadata, `memory` from the blob it holds and its write time, and `https` from a HEAD (`Content-Length`, and `Last-Modified` when the host sends it). An `https` host that sends no `Content-Length` makes `stat` fail `unsupported`. A custom adapter without `stat` still answers: the store reads the blob through the verified stream and counts its bytes, with no `modifiedAt`, so it costs a full read. `stat` is not an operation in `describe()`; a call to an adapter's `stat` counts as `has` for what the store learns.
 
 ### Guarded removal
 
-Check for both `store.listEntries` and `store.removeIf` before use. They share the `list` and `remove` operations in `describe()` and `withStoreFaults`. Either method in a group makes that operation supported. A guarded deletion that succeeds teaches `remove` as `allowed`, a forbidden deletion teaches `denied`, and a kept result leaves the learned permission unchanged. The file, S3, Azure and GCS adapters offer both. HTTPS offers neither.
+Check for both `store.listEntries` and `store.removeIf` before use. They share the `list` and `remove` operations in `describe()` and `withStoreFaults`. Either method in a group makes that operation supported. A guarded deletion that succeeds teaches `remove` as `allowed`, a forbidden deletion teaches `denied`, and a kept result leaves the learned permission unchanged. The file, memory, S3, Azure and GCS adapters offer both. HTTPS offers neither.
 
-Each `StoreEntry` is `{ hash, identity, size? }`; `size` is the blob's length in bytes, given by the `file`, `s3`, `az` and `gs` stores and optional for custom adapters. Its `WriteIdentity` has a finite `modifiedAt` number in Unix milliseconds and may include opaque `etag` and `generation` strings. Keep the complete identity with its hash. Listing observes individual writes and does not take a snapshot of the store.
+Each `StoreEntry` is `{ hash, identity, size? }`; `size` is the blob's length in bytes, given by the `file`, `memory`, `s3`, `az` and `gs` stores and optional for custom adapters. Its `WriteIdentity` has a finite `modifiedAt` number in Unix milliseconds and may include opaque `etag` and `generation` strings. Keep the complete identity with its hash. Listing observes individual writes and does not take a snapshot of the store.
 
 Pass exactly one `RemoveCondition` to `await store.removeIf(hash, condition)`:
 
@@ -115,7 +116,7 @@ Pass exactly one `RemoveCondition` to `await store.removeIf(hash, condition)`:
 
 The other `RemoveResult` values are `{ status: "removed" }` for success and `{ status: "kept", reason: "missing" }` when the adapter finds no blob. Invalid hashes or malformed conditions raise `invalid_input`.
 
-Storing a blob the store already holds makes its write time current on a `file` store, so a sweep keeps it. On S3, R2 and Google Cloud Storage the write time stays that of the first write: a sweep can delete an old blob that an upload has just reused. There, hold one lock around each upload with its record and each delete, or check the record again just before `removeIf`, which narrows the gap without closing it.
+Storing a blob the store already holds makes its write time current on a `file` or `memory` store, so a sweep keeps it. On S3, R2 and Google Cloud Storage the write time stays that of the first write: a sweep can delete an old blob that an upload has just reused. There, hold one lock around each upload with its record and each delete, or check the record again just before `removeIf`, which narrows the gap without closing it.
 
 **File** checks the modification time and, for identity comparisons, a generation derived from device, inode and nanosecond modification and change times. Checking and unlinking are separate. A concurrent write in that gap can be deleted.
 
@@ -194,7 +195,7 @@ const none: CredentialSource = { name: "none", resolve: async () => undefined };
 
 const registry = new StoreRegistry(); // the built-in adapters and the global fetch
 registry.registerCredentialSource(none);
-console.log(registry.schemes().join(" ")); // az file gs https s3
+console.log(registry.schemes().join(" ")); // az file gs https memory s3
 
 const store = await registry.open(pathToFileURL(await mkdtemp(join(tmpdir(), "blobs-"))).href);
 console.log((await store.describe()).scheme); // file
@@ -322,23 +323,24 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 
 ## Built-in adapters
 
-| Export                                  | Scheme  | Details                                                                 |
-| --------------------------------------- | ------- | ----------------------------------------------------------------------- |
-| `fileAdapter`                           | `file`  | [file](adapters.md#file-a-local-folder)                                 |
-| `httpsAdapter`                          | `https` | [https](adapters.md#https-a-web-host-read-only)                         |
-| `azAdapter`                             | `az`    | [Azure Blob](adapters.md#azure-blob-and-google-cloud-storage)           |
-| `gsAdapter`                             | `gs`    | [Google Cloud Storage](adapters.md#azure-blob-and-google-cloud-storage) |
-| `s3Adapter`, `createS3Adapter(options)` | `s3`    | [s3](adapters.md#s3-aws-s3-and-cloudflare-r2)                           |
+| Export                                  | Scheme   | Details                                                                 |
+| --------------------------------------- | -------- | ----------------------------------------------------------------------- |
+| `fileAdapter`                           | `file`   | [file](adapters.md#file-a-local-folder)                                 |
+| `httpsAdapter`                          | `https`  | [https](adapters.md#https-a-web-host-read-only)                         |
+| `memoryAdapter`                         | `memory` | An in-process store: each open is a new, empty store                    |
+| `azAdapter`                             | `az`     | [Azure Blob](adapters.md#azure-blob-and-google-cloud-storage)           |
+| `gsAdapter`                             | `gs`     | [Google Cloud Storage](adapters.md#azure-blob-and-google-cloud-storage) |
+| `s3Adapter`, `createS3Adapter(options)` | `s3`     | [s3](adapters.md#s3-aws-s3-and-cloudflare-r2)                           |
 
-`createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All five are registered by default; you need these exports only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
+`createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All six are registered by default; you need these exports only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
 
 ## Runtimes without a file system
 
 `@clockgrove/grovestore/core` is the entry for runtimes with no disk. Under the `workerd` condition, `@clockgrove/grovestore` resolves to it too, so Wrangler needs no alias. Node keeps the full entry. The core needs the Workers `nodejs_compat` flag, because it uses `node:crypto` for SHA-256. It never loads `node:fs` or `node:fs/promises`.
 
-It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports except `PutUnhashedOptions`, `StoredBlob`, `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. Its `BlobStore` has no `putStreamUnhashed`, which needs a disk for its temporary file: hash the bytes yourself and use `putStream`, or `put`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
+It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports except `PutUnhashedOptions`, `StoredBlob`, `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. Its `BlobStore` has no `putStreamUnhashed`, which needs a disk for its temporary file: hash the bytes yourself and use `putStream`, or `put`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
 
-`openBlobStore` and `new StoreRegistry()` register `https` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`. `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call. `put`, `putStream`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
+`openBlobStore` and `new StoreRegistry()` register `https`, `memory` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`. `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call. `put`, `putStream`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
 
 ## runStoreSuite
 

@@ -21,6 +21,7 @@ A store is a place that holds blobs. You open one by URI, and the URI's scheme p
 | URI                                                                        | Store                         |
 | -------------------------------------------------------------------------- | ----------------------------- |
 | `file:///srv/media`                                                        | a local folder                |
+| `memory:`                                                                  | the process's memory          |
 | `https://cdn.example.com/media`                                            | a web host, read only         |
 | `az://account/container/media`                                             | an Azure container and prefix |
 | `gs://my-bucket/media`                                                     | a GCS bucket and prefix       |
@@ -38,7 +39,7 @@ console.log(store.uri); // https://cdn.example.com/media
 try {
   await openBlobStore("nowhere://my-bucket/media");
 } catch (error) {
-  console.log((error as Error).message); // No store adapter serves "nowhere"; available schemes: az, file, gs, https, s3
+  console.log((error as Error).message); // No store adapter serves "nowhere"; available schemes: az, file, gs, https, memory, s3
 }
 ```
 
@@ -49,7 +50,7 @@ try {
 Every store has the same methods. Which of them work depends on the store.
 
 - **Always present:** `describe`, `put`, `get`, `has`, `stat`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
-- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3`, `az` and `gs` adapters offer `share`; `file` and `https` do not.
+- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3`, `az` and `gs` adapters offer `share`; `file`, `memory` and `https` do not.
 
 ## Integrity
 
@@ -98,7 +99,7 @@ For the steps on both sides, see [Pass a blob between tools](recipes.md#pass-a-b
 | `getStream`          | a hash, returns a web `ReadableStream`                  | flat on all built-ins      |
 | `getRangeUnverified` | a hash and a byte range, returns a web `ReadableStream` | flat on all built-ins      |
 
-`file`, `az`, `gs` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
+`file`, `memory`, `az`, `gs` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
 
 `putStream` needs the hash before the bytes arrive. Use it when the hash is already known, such as a client that sends it with an upload. When it is not, use `putFile` (it hashes the file first) or `put`. A stream you pass to `putStream` is read once.
 
@@ -278,7 +279,7 @@ Sources are asked in the order you list them, and the first answer wins.
 - `operations` in an answer tells `describe()` which operations the credential permits (see [Scoped keys](recipes.md#show-what-a-scoped-key-permits)).
 - `expiresAt` gives the credential expiry. Reopen an `az` or `gs` store with a fresh credential when its `accountKey`, `serviceAccount` or `sas` answer expires. The `s3` adapter asks its sources for a fresh key once the held one lapses.
 
-What no answer means is up to the adapter. `az`, `gs` and `s3` fail `unauthenticated` when they open; `https` never asks and never sends a credential; `file` never asks.
+What no answer means is up to the adapter. `az`, `gs` and `s3` fail `unauthenticated` when they open; `https` never asks and never sends a credential; `file` and `memory` never ask.
 
 ### Profiles and platform identities
 

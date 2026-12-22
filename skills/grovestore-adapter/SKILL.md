@@ -20,10 +20,10 @@ import type { StoreAdapter } from "@clockgrove/grovestore";
 
 const stores = new Map<string, Map<string, Uint8Array>>();
 
-const memoryAdapter: StoreAdapter = {
-  scheme: "memory",
+const mapAdapter: StoreAdapter = {
+  scheme: "map",
   open(uri) {
-    if (!uri.host) throw new StoreError("invalid_input", "Expected memory://<name>");
+    if (!uri.host) throw new StoreError("invalid_input", "Expected map://<name>");
     const blobs = stores.get(uri.host) ?? new Map<string, Uint8Array>();
     stores.set(uri.host, blobs);
     return {
@@ -31,7 +31,7 @@ const memoryAdapter: StoreAdapter = {
       async get(hash) {
         const bytes = blobs.get(hash);
         if (!bytes) throw new StoreError("not_found", "The store has no blob with that hash");
-        return bytes;
+        return bytes.slice();
       },
       has: async (hash) => blobs.has(hash),
       async put(hash, bytes) {
@@ -45,12 +45,12 @@ const memoryAdapter: StoreAdapter = {
   },
 };
 
-const store = await openBlobStore("memory://scratch", { adapters: [memoryAdapter] });
+const store = await openBlobStore("map://scratch", { adapters: [mapAdapter] });
 console.log(await store.has(await store.put(new Uint8Array([1])))); // true
 
 const report = await runStoreSuite({
-  adapter: memoryAdapter,
-  uri: "memory://suite",
+  adapter: mapAdapter,
+  uri: "map://suite",
   place: async (hash, bytes) => {
     stores.get("suite")?.set(hash, bytes);
   },
@@ -146,7 +146,7 @@ If a check fails, fix the adapter:
 
 ## Register it
 
-An adapter meant for Cloudflare Workers or another runtime with no file system must not import `node:fs` or `node:fs/promises`. Open it through `@clockgrove/grovestore/core`, which registers `https` and `s3`.
+An adapter meant for Cloudflare Workers or another runtime with no file system must not import `node:fs` or `node:fs/promises`. Open it through `@clockgrove/grovestore/core`, which registers `https`, `memory` and `s3`.
 
 Pass it per store with `openBlobStore(uri, { adapters: [myAdapter] })`, or once with `new StoreRegistry().registerAdapter(myAdapter)`. An adapter with a built-in's scheme replaces it.
 

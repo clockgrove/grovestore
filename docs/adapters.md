@@ -1,10 +1,11 @@
 # Adapters
 
-An adapter serves one URI scheme. GroveStore has five built in, `az`, `file`, `gs`, `https` and `s3`, and you can register your own. This page gives each built-in adapter's exact behavior, then shows how to write an adapter and prove it.
+An adapter serves one URI scheme. GroveStore has six built in, `az`, `file`, `gs`, `https`, `memory` and `s3`, and you can register your own. This page gives each built-in adapter's exact behavior, then shows how to write an adapter and prove it.
 
 - [file://](#file-a-local-folder)
 - [https://](#https-a-web-host-read-only)
 - [Azure Blob and Google Cloud Storage](#azure-blob-and-google-cloud-storage)
+- [memory:](#memory-one-processs-memory)
 - [s3://](#s3-aws-s3-and-cloudflare-r2)
 - [Write your own adapter](#write-your-own-adapter)
 - [Prove an adapter](#prove-an-adapter)
@@ -217,11 +218,34 @@ Errors mapped from an S3 answer carry `store`, `operation`, `identity`, `status`
 
 The repository's tests run this adapter offline against a scripted stub that answers as AWS and as R2 do, and against a pinned Versity Gateway binary that serves a real S3 API. The release suite also runs it against a live Cloudflare R2 bucket.
 
+## memory: one process's memory
+
+Every `memory:` URI opens a new, empty store held in the process's memory. The rest of the URI is ignored (`memory:` and `memory://x` behave alike). Two opened stores share nothing, even from the same URI, and nothing outlives the store object.
+
+| Aspect     | Behavior                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Operations | `put`, `get`, `has`, `list`, `remove`, with `stat`, streams, range reads, `listEntries` and `removeIf`. `share` is absent.            |
+| Auth       | `local`, identity `process`. It needs no credential.                                                                                  |
+| Copies     | It copies bytes on `put` and on every read, so changing a buffer after `put`, or one `get` returned, does not change the stored blob. |
+| Writes     | Storing a blob the store already holds makes its write time current, as `file` does.                                                  |
+| Runtimes   | It needs no file system, so it works in Cloudflare Workers. An adapter you register with scheme `memory` replaces it.                 |
+
+```ts
+import { openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const hash = await store.put(new TextEncoder().encode("hello"));
+console.log(await store.has(hash)); // true
+
+const other = await openBlobStore("memory:");
+console.log(await other.has(hash)); // false
+```
+
 ## Write your own adapter
 
 An adapter is a `scheme` and an `open(uri, context)` that returns a `StoreBackend`. The backend offers an operation by having its method: `describe`, `get` and `has` are required, the rest optional.
 
-This in-memory adapter is complete. Register it with the `adapters` option:
+This adapter keeps blobs in a `Map` and is complete. It copies what it is given and what it returns, because a caller may change its buffer after `put`, or the one `get` returned, and the stored blob must not change. Register it with the `adapters` option:
 
 ```ts
 import { openBlobStore, StoreError } from "@clockgrove/grovestore";
@@ -229,18 +253,18 @@ import type { StoreAdapter } from "@clockgrove/grovestore";
 
 const blobs = new Map<string, Uint8Array>();
 
-const memoryAdapter: StoreAdapter = {
-  scheme: "memory",
+const mapAdapter: StoreAdapter = {
+  scheme: "map",
   open: () => ({
     describe: async () => ({ identity: "process", auth: "local" }),
     get: async (hash) => {
       const bytes = blobs.get(hash);
       if (!bytes) throw new StoreError("not_found", `No blob ${hash}`);
-      return bytes;
+      return bytes.slice();
     },
     has: async (hash) => blobs.has(hash),
     put: async (hash, bytes) => {
-      blobs.set(hash, bytes);
+      blobs.set(hash, bytes.slice());
     },
     list: async function* () {
       yield* blobs.keys();
@@ -249,9 +273,13 @@ const memoryAdapter: StoreAdapter = {
   }),
 };
 
-const store = await openBlobStore("memory://scratch", { adapters: [memoryAdapter] });
-const hash = await store.put(new TextEncoder().encode("hello"));
+const store = await openBlobStore("map://scratch", { adapters: [mapAdapter] });
+const bytes = new TextEncoder().encode("hello");
+const hash = await store.put(bytes);
 console.log(hash); // 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+bytes[0] = 0;
+(await store.get(hash))[0] = 0;
+console.log(new TextDecoder().decode(await store.get(hash))); // hello
 console.log(await store.remove?.(hash)); // true
 console.log((await store.describe()).operations.share.state); // unsupported
 ```
@@ -322,7 +350,7 @@ interface StoreBackend {
 
 ### In Workers
 
-An adapter that needs no disk also works in Cloudflare Workers and other runtimes with no file system. Open it through the core entry (`@clockgrove/grovestore/core`, or `@clockgrove/grovestore` under the `workerd` condition) and pass it in `adapters`. The adapter must not import Node's file modules. The core registers `https` and `s3`. See [Runtimes without a file system](reference.md#runtimes-without-a-file-system).
+An adapter that needs no disk also works in Cloudflare Workers and other runtimes with no file system. Open it through the core entry (`@clockgrove/grovestore/core`, or `@clockgrove/grovestore` under the `workerd` condition) and pass it in `adapters`. The adapter must not import Node's file modules. The core registers `https`, `memory` and `s3`. See [Runtimes without a file system](reference.md#runtimes-without-a-file-system).
 
 ### What the store does for you
 

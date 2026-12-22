@@ -21,12 +21,13 @@ import { fileAdapter } from "./blob-store-file.ts";
 import { gsAdapter } from "./blob-store-gs.ts";
 import { httpsAdapter } from "./blob-store-https.ts";
 import { localFiles } from "./blob-store-local.ts";
+import { memoryAdapter } from "./blob-store-memory.ts";
 import { s3Adapter } from "./blob-store-s3.ts";
 
 export * from "./blob-store-core.ts";
 
 usePlatform({
-  adapters: () => [azAdapter, fileAdapter, gsAdapter, httpsAdapter, s3Adapter],
+  adapters: () => [azAdapter, fileAdapter, gsAdapter, httpsAdapter, memoryAdapter, s3Adapter],
   files: localFiles,
 });
 
