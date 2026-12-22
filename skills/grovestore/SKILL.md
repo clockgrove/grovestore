@@ -211,9 +211,9 @@ A hash is not permission. Anyone who can reach the store and knows a hash can re
 
 ## Files with names: `openFiles` or plain hashes
 
-Use plain hashes when your own records hold the hash. Use `openFiles(store)` when a file needs a name, content type, metadata or expiry kept with it: `put` returns an entry with its own `id` and `hash`, and saving a name again adds an entry, never replaces one. `get` takes an id; `byName`, `find({ prefix })`, `find({ pattern })` and `withHash` return every match.
+Use plain hashes when your own records hold the hash. Use `openFiles(store)` when a file needs a name, content type, metadata or expiry kept with it: `put` returns an entry with its own `id` and `hash`, and saving a name again adds an entry, never replaces one. `get` takes an id; `byName`, `find({ prefix })`, `find({ pattern })` and `withHash` return every match as an async iterable that fetches pages as you read, so `for await` and `break` when you have enough; `Array.fromAsync` collects all.
 
-`latest(name)` is the only call that chooses. Do not use it when several writers save under one name or when you need a particular save: it goes by write time to the millisecond across machines' clocks. Keep the `id` that `put` returned, or list with `byName` and read each by id.
+`latest(name)` is the only call that chooses. Do not use it when several writers save under one name or when you need a particular save: it goes by write time to the millisecond across machines' clocks. Keep the `id` that `put` returned, or iterate `byName` and read each by id.
 
 `erase(id)` deletes the file only when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day); pass `keepWrittenWithinMs: 0` to delete a fresh file at once. An interrupted `remove` can leave a marker with no entry, which keeps the file from sweeps and `erase`. `sweep` reports by default and deletes only with `delete: true`. A file stored with plain `store.put` has no entry, so a delete sweep removes it unless its hash is in `keep`. Backends without records (`https`, third-party adapters lacking `records`) fail `unsupported`. Costs and limits: [Files with names](https://github.com/clockgrove/grovestore/blob/main/docs/concepts.md#files-with-names).
 

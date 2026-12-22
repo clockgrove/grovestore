@@ -11,6 +11,12 @@ import {
   type StoreBackend,
 } from "../src/core.ts";
 
+const all = async <T>(items: AsyncIterable<T>) => {
+  const out: T[] = [];
+  for await (const item of items) out.push(item);
+  return out;
+};
+
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 async function open() {
@@ -52,7 +58,7 @@ describe("files", () => {
     assert.deepEqual(await files.get(first.id), first);
     const second = await files.put(bytes("hello"), { name: "docs/hello.txt" });
     assert.notEqual(second.id, first.id);
-    assert.equal((await files.byName("docs/hello.txt")).length, 2);
+    assert.equal((await all(files.byName("docs/hello.txt"))).length, 2);
     const listed: string[] = [];
     for await (const hash of store.list?.() ?? []) listed.push(hash);
     assert.deepEqual(listed, [first.hash]);
@@ -70,30 +76,30 @@ describe("files", () => {
     await refuses(files.get(a1.id.slice(0, 26) + "/Photos"));
     assert.deepEqual((await files.get(loose.id)).name, undefined);
     assert.deepEqual(
-      (await files.byName("photos/cat.jpg")).map((e) => e.id),
+      (await all(files.byName("photos/cat.jpg"))).map((e) => e.id),
       [a2.id, a1.id],
     );
     assert.equal((await files.latest("photos/cat.jpg"))?.id, a2.id);
     assert.equal(await files.latest("nothing"), undefined);
     assert.deepEqual(
-      (await files.find({ prefix: "photos/" })).map((e) => e.id).sort(),
+      (await all(files.find({ prefix: "photos/" }))).map((e) => e.id).sort(),
       [a1.id, a2.id, b.id].sort(),
     );
-    assert.equal((await files.find({ prefix: "pho" })).length, 3);
-    assert.equal((await files.find({ prefix: "" })).length, 4);
+    assert.equal((await all(files.find({ prefix: "pho" }))).length, 3);
+    assert.equal((await all(files.find({ prefix: "" }))).length, 4);
     assert.deepEqual(
-      (await files.find({ pattern: "photos/*.jpg" })).map((e) => e.id),
+      (await all(files.find({ pattern: "photos/*.jpg" }))).map((e) => e.id),
       [a2.id, a1.id],
     );
     assert.deepEqual(
-      (await files.find({ pattern: "photos/???.png" })).map((e) => e.id),
+      (await all(files.find({ pattern: "photos/???.png" }))).map((e) => e.id),
       [b.id],
     );
     assert.deepEqual(
-      (await files.find({ pattern: "*.txt" })).map((e) => e.id),
+      (await all(files.find({ pattern: "*.txt" }))).map((e) => e.id),
       [c.id],
     );
-    const refs = await files.withHash(a1.hash);
+    const refs = await all(files.withHash(a1.hash));
     assert.deepEqual(refs.map((r) => r.id).sort(), [a1.id, b.id].sort());
     assert.equal(refs.find((r) => r.id === b.id)?.name, "photos/dog.png");
   });
@@ -120,7 +126,7 @@ describe("files", () => {
     });
     assert.equal(await store.has(e.hash), true);
     assert.equal(await files.removeName("b"), 1);
-    assert.equal((await files.byName("b")).length, 0);
+    assert.equal((await all(files.byName("b"))).length, 0);
     assert.equal(
       await files.get(c.id).then(
         () => true,
@@ -135,8 +141,8 @@ describe("files", () => {
     const { store, files } = await open();
     const lower = await files.put(bytes("x"), { name: "Readme" });
     const upper = await files.put(bytes("y"), { name: "README" });
-    assert.equal((await files.byName("Readme"))[0]?.id, lower.id);
-    assert.equal((await files.byName("README"))[0]?.id, upper.id);
+    assert.equal((await all(files.byName("Readme")))[0]?.id, lower.id);
+    assert.equal((await all(files.byName("README")))[0]?.id, upper.id);
     await files.put(bytes("z"), { name: "Ünï/.hid den" });
     assert.equal((await files.latest("Ünï/.hid den"))?.name, "Ünï/.hid den");
     for (const key of await allKeys(store)) assert.equal(key, key.toLowerCase());
@@ -200,7 +206,7 @@ describe("files", () => {
     assert.equal(await store.has(gone.hash), false);
     assert.equal(await store.has(spared), true);
     assert.equal(await store.has(live.hash), true);
-    assert.equal(await files.withHash(gone.hash).then((r) => r.length), 0);
+    assert.equal(await all(files.withHash(gone.hash)).then((r) => r.length), 0);
     let again = 0;
     for await (const _ of files.sweep({ keepWrittenWithinMs: 0, keep: () => true })) again++;
     assert.equal(again, 0);
@@ -271,7 +277,7 @@ describe("files replaces", () => {
         faults.failAt = 0;
         faults.controller = undefined;
         await new Promise((resolve) => setImmediate(resolve));
-        const entries = await files.byName("doc");
+        const entries = await all(files.byName("doc"));
         assert.ok(entries.length >= 1, `step ${step}: name lost`);
         for (const entry of entries) assert.equal(await store.has(entry.hash), true);
         if (outcome === "ok") {

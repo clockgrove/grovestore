@@ -108,12 +108,12 @@ const second = await files.put("hello", { name: "notes/a.txt" });
 
 console.log(first.hash === second.hash); // true
 console.log(first.id === second.id); // false
-console.log((await files.byName("notes/a.txt")).length); // 2
+console.log((await Array.fromAsync(files.byName("notes/a.txt"))).length); // 2
 console.log((await files.get(first.id)).metadata?.author); // ana
 ```
 
 - Saving a name again adds an entry; it never replaces one. Identical content is stored once, with an entry per save.
-- `get` takes an id and refuses a name. Lookups by name, prefix, pattern and hash return every match and never pick one. `byName` lists newest first.
+- `get` takes an id and refuses a name. Lookups by name, prefix, pattern and hash stream every match page by page and never pick one: each returns an async iterable, reading up to 8 entries at a time and yielding them in order, so stopping early stops the requests. `byName` lists newest first.
 - A pattern is a glob over the parts of a name: `*` matches any run of characters within one part and `?` one character within one part, neither crossing a `/`; a part that is exactly `**` matches any number of parts, including none, so `runs/**/*.md` finds `runs/a.md` and `runs/1/a.md` while `runs/*.md` does not find `runs/1/a.md`.
 - `latest(name)` is the only call that chooses.
 - `replaces` removes the old entry only once the new one is stored. A crash leaves the old entry, the new one or both, never neither.
@@ -128,9 +128,9 @@ await files.put("a", { name: "logs/2024/app.txt" });
 await files.put("b", { name: "logs/2025/app.txt" });
 await files.put("c", { name: "logs/2025/db.txt" });
 
-console.log((await files.find({ prefix: "logs/2025/" })).length); // 2
-console.log((await files.find({ pattern: "logs/*/app.txt" })).length); // 2
-console.log((await files.find({ pattern: "logs/????/db.txt" })).length); // 1
+console.log((await Array.fromAsync(files.find({ prefix: "logs/2025/" }))).length); // 2
+console.log((await Array.fromAsync(files.find({ pattern: "logs/*/app.txt" }))).length); // 2
+console.log((await Array.fromAsync(files.find({ pattern: "logs/????/db.txt" }))).length); // 1
 ```
 
 ### Do not use `latest` to pick a save you need
@@ -203,7 +203,7 @@ console.log((await files.get(entry.id)).name); // tmp/x
 
 for await (const _ of files.sweep({ delete: true, keep: new Set([byHashOnly]) })) {
 }
-console.log(await files.withHash(entry.hash).then((refs) => refs.length)); // 0
+console.log((await Array.fromAsync(files.withHash(entry.hash))).length); // 0
 ```
 
 An expired entry's file is reported unused too once no live entry holds it and it is older than `keepWrittenWithinMs`.

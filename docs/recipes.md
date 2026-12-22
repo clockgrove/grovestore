@@ -568,7 +568,7 @@ await Promise.all(
   ),
 );
 
-const saved = await files.byName("reports/summary.md");
+const saved = await Array.fromAsync(files.byName("reports/summary.md"));
 const texts: string[] = [];
 for (const { id } of saved) {
   const entry = await files.get(id);

@@ -78,9 +78,9 @@ export interface FileStore {
   put(source: PutSource, options?: FilePutOptions): Promise<FileEntry>;
   get(id: string, options?: CallOptions): Promise<FileEntry>;
   latest(name: string, options?: CallOptions): Promise<FileEntry | undefined>;
-  byName(name: string, options?: CallOptions): Promise<FileEntry[]>;
-  find(query: FileQuery, options?: CallOptions): Promise<FileEntry[]>;
-  withHash(hash: string, options?: CallOptions): Promise<FileRef[]>;
+  byName(name: string, options?: CallOptions): AsyncIterable<FileEntry>;
+  find(query: FileQuery, options?: CallOptions): AsyncIterable<FileEntry>;
+  withHash(hash: string, options?: CallOptions): AsyncIterable<FileRef>;
   remove(id: string, options?: CallOptions): Promise<boolean>;
   removeName(name: string, options?: CallOptions): Promise<number>;
   erase(id: string, options?: EraseOptions): Promise<EraseResult>;
@@ -215,6 +215,8 @@ function justBelow(bound: string): string | undefined {
   return low === 0n ? undefined : (low - 1n).toString(16).padStart(64, "0");
 }
 
+const READ_CONCURRENCY = 8;
+
 /** Opens named files over a store whose backend keeps records. */
 export function openFiles(store: BlobStore): FileStore {
   const records = (): RecordStore => {
@@ -254,13 +256,34 @@ export function openFiles(store: BlobStore): FileStore {
     return bytes === undefined ? undefined : entryFrom(bytes);
   };
 
-  async function readAll(keys: AsyncIterable<string>, options?: CallOptions): Promise<FileEntry[]> {
-    const out: FileEntry[] = [];
-    for await (const key of keys) {
-      const entry = await readEntry(key, options);
-      if (entry) out.push(entry);
+  async function* readAll(
+    keys: AsyncIterable<string>,
+    options?: CallOptions,
+  ): AsyncGenerator<FileEntry> {
+    const iterator = keys[Symbol.asyncIterator]();
+    const pending: Promise<FileEntry | undefined>[] = [];
+    let exhausted = false;
+    try {
+      for (;;) {
+        options?.signal?.throwIfAborted();
+        while (!exhausted && pending.length < READ_CONCURRENCY) {
+          const next = await iterator.next();
+          if (next.done) {
+            exhausted = true;
+            break;
+          }
+          const read = readEntry(next.value, options);
+          read.catch(() => {});
+          pending.push(read);
+        }
+        const head = pending.shift();
+        if (!head) return;
+        const entry = await head;
+        if (entry) yield entry;
+      }
+    } finally {
+      await iterator.return?.();
     }
-    return out;
   }
 
   async function removeEntry(
@@ -394,11 +417,11 @@ export function openFiles(store: BlobStore): FileStore {
       return undefined;
     },
 
-    async byName(name, options) {
-      return readAll(keysUnder(`names/${checkName(name)}/@/`, options), options);
+    async *byName(name, options) {
+      yield* readAll(keysUnder(`names/${checkName(name)}/@/`, options), options);
     },
 
-    async find(query, options) {
+    async *find(query, options) {
       let literal: string;
       let accept: (name: string) => boolean;
       if ("prefix" in query) {
@@ -425,16 +448,14 @@ export function openFiles(store: BlobStore): FileStore {
           if (name !== undefined && accept(name)) yield key;
         }
       };
-      return readAll(matches(), options);
+      yield* readAll(matches(), options);
     },
 
-    async withHash(hash, options) {
-      const refs: FileRef[] = [];
+    async *withHash(hash, options) {
       for await (const key of keysUnder(`hashes/${parseHash(hash)}/`, options)) {
         const marker = parseMarker(key);
-        if (marker) refs.push(refOf(marker));
+        if (marker) yield refOf(marker);
       }
-      return refs;
     },
 
     async remove(id, options) {
