@@ -95,7 +95,7 @@ function gsFailure(error: unknown) {
   return { status, reason };
 }
 
-export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
+export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string): StoreAdapter {
   return {
     scheme: "gs",
     async open(uri, context) {
@@ -293,7 +293,19 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         }
         return response;
       }
+      /** The SDK rewraps a signing failure as a SigningError with only the message; each share keeps the raw one here. */
+      const signing = new AsyncLocalStorage<{ error?: unknown }>();
       function route<T extends GoogleAuth>(auth: T): T {
+        const sign = auth.sign.bind(auth);
+        auth.sign = async (data: string, endpoint?: string) => {
+          try {
+            return await sign(data, endpoint);
+          } catch (error) {
+            const slot = signing.getStore();
+            if (slot) slot.error = error;
+            throw error;
+          }
+        };
         const send = auth.request.bind(auth);
         auth.request = (opts: gaxios.GaxiosOptions) => {
           const signal = calls.getStore();
@@ -627,7 +639,80 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         session = await resolveIdentity("put");
         await upload(hash, source, size);
       }
+      function shareFailure(error: unknown, signError: unknown) {
+        const raw = signError ?? error;
+        if (/client_email|cannot sign/i.test(String((raw as Error)?.message))) {
+          return new StoreError(
+            "unsupported",
+            `share on ${store} as ${identity} needs a credential that can sign: a service account key, or an identity that names a service account allowed to call signBlob`,
+            { details: { store, operation: "share", identity } },
+          );
+        }
+        return fail("share", raw);
+      }
       return {
+        shareMaxExpiresInS: answer.kind === "serviceAccount" ? 604800 : 43200,
+        async share(hash, { expiresInS, signal }) {
+          const target = file(hash, "share");
+          let found: boolean;
+          try {
+            [found] = await scoped(signal, () => target.exists());
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("share", error);
+          }
+          if (!found) {
+            throw new StoreError("not_found", `The blob ${hash} is not in ${store}`, {
+              details: { store, operation: "share", identity, hash },
+            });
+          }
+          const now = Date.now();
+          let granted = expiresInS;
+          let limited = false;
+          if (expiresAt) {
+            const remaining = Math.floor((expiresAt.getTime() - now) / 1000);
+            if (remaining < 1) {
+              throw new StoreError(
+                "expired",
+                `The credential for ${store} as ${identity} has expired`,
+                {
+                  details: { store, operation: "share", identity },
+                },
+              );
+            }
+            if (remaining < expiresInS) {
+              granted = remaining;
+              limited = true;
+            }
+          }
+          // The SDK derives X-Goog-Expires from whole seconds, so start on a whole second.
+          const start = Math.floor(now / 1000) * 1000;
+          const end = start + granted * 1000;
+          let url: string;
+          const slot: { error?: unknown } = {};
+          try {
+            [url] = await scoped(signal, () =>
+              signing.run(slot, () =>
+                target.getSignedUrl({
+                  version: "v4",
+                  action: "read",
+                  expires: end,
+                  accessibleAt: new Date(start),
+                  ...(signingEndpoint ? { signingEndpoint } : {}),
+                }),
+              ),
+            );
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw shareFailure(error, slot.error);
+          }
+          return {
+            url,
+            expiresAt: new Date(end),
+            expiresInS: granted,
+            ...(limited ? { limitedBy: "credential" as const } : {}),
+          };
+        },
         async describe(_options?: CallOptions) {
           const expiry = session.client?.credentials.expiry_date;
           return {

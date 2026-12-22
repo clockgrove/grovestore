@@ -1,4 +1,11 @@
 import { once } from "node:events";
+import {
+  createHash,
+  createPublicKey,
+  createSign,
+  createVerify,
+  generateKeyPairSync,
+} from "node:crypto";
 import { createReadStream } from "node:fs";
 import { appendFile, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -19,8 +26,12 @@ export async function gsStub(t: TestContext, prefix = "pre") {
   const knobs = {
     pageSize: 1000,
     deletes: [] as { hash: string; ifGenerationMatch: string | null }[],
+    publicKeys: new Map<string, string>(),
+    signBlobCalls: 0,
+    refuseSignBlob: false,
     onBeforeDelete: undefined as ((hash: string) => void | Promise<void>) | undefined,
   };
+  const iamKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const sessions = new Map<string, { hash: string; size: number; crc: CRC32C }>();
   const stats = {
     received: 0,
@@ -33,6 +44,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     deleted: 0,
     dribbleMs: 0,
     pages: 0,
+    shared: 0,
   };
   const adc = {
     exchanges: 0,
@@ -61,6 +73,59 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         }),
       );
     }
+    if (req.method === "POST" && pathname.endsWith(":generateAccessToken")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          accessToken: "fixture-impersonated",
+          expireTime: new Date(Date.now() + 3600000).toISOString(),
+        }),
+      );
+    }
+    if (req.method === "GET" && searchParams.has("X-Goog-Signature")) {
+      const query = [...searchParams].filter(([key]) => key !== "X-Goog-Signature");
+      const canonicalQuery = query
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+        .join("&");
+      const date = searchParams.get("X-Goog-Date") ?? "";
+      const credential = searchParams.get("X-Goog-Credential") ?? "";
+      const [email, ...scope] = credential.split("/");
+      const expires = Number(searchParams.get("X-Goog-Expires"));
+      const canonical = [
+        "GET",
+        pathname,
+        canonicalQuery,
+        `host:${req.headers.host?.replace(/:\d+$/, "")}\n`,
+        "host",
+        "UNSIGNED-PAYLOAD",
+      ].join("\n");
+      const toSign = [
+        "GOOG4-RSA-SHA256",
+        date,
+        scope.join("/"),
+        createHash("sha256").update(canonical).digest("hex"),
+      ].join("\n");
+      const key = knobs.publicKeys.get(email ?? "");
+      const [y = 0, mo = 1, d = 0, h = 0, mi = 0, sec = 0] = (
+        /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/.exec(date)?.slice(1) ?? []
+      ).map(Number);
+      const start = Date.UTC(y, mo - 1, d, h, mi, sec);
+      if (!(expires <= 604800)) return fail(400, "invalid");
+      const valid =
+        key !== undefined &&
+        searchParams.get("X-Goog-Algorithm") === "GOOG4-RSA-SHA256" &&
+        searchParams.get("X-Goog-SignedHeaders") === "host" &&
+        createVerify("RSA-SHA256")
+          .update(toSign)
+          .verify(key, searchParams.get("X-Goog-Signature") ?? "", "hex");
+      if (!valid || Date.now() > start + expires * 1000) return fail(403, "forbidden");
+      const hash = pathname.match(/^\/my-bucket\/pre\/sha256\/([a-f0-9]{64})$/)?.[1];
+      if (!hash || !objects.has(hash)) return fail(404);
+      stats.shared++;
+      res.writeHead(200);
+      return res.end(await readFile(join(dir, hash)));
+    }
     const session = sessions.get(pathname);
     if (req.method === "DELETE" && session) {
       sessions.delete(pathname);
@@ -71,6 +136,26 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     }
     if (!req.headers.authorization?.startsWith("Bearer ")) return fail(401, "required");
     stats.signed++;
+    const signBlob = /^\/iam\/(.+):signBlob$/.exec(pathname);
+    if (req.method === "POST" && signBlob) {
+      knobs.signBlobCalls++;
+      if (knobs.refuseSignBlob) return fail(403, "forbidden");
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const payload = Buffer.from(JSON.parse(Buffer.concat(chunks).toString()).payload, "base64");
+      const email = decodeURIComponent(signBlob[1] ?? "");
+      knobs.publicKeys.set(
+        email,
+        createPublicKey(iamKey.privateKey).export({ format: "pem", type: "spki" }).toString(),
+      );
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          keyId: "stub-key",
+          signedBlob: createSign("RSA-SHA256").update(payload).sign(iamKey.privateKey, "base64"),
+        }),
+      );
+    }
     if (stats.status) return fail(stats.status);
     if (req.method === "POST" && pathname === "/upload/storage/v1/b/my-bucket/o") {
       const name = searchParams.get("name");
@@ -227,7 +312,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing stub address");
   const endpoint = "http://127.0.0.1:" + address.port;
-  const adapter = createGsAdapter(endpoint);
+  const adapter = createGsAdapter(endpoint, endpoint + "/iam/");
   return {
     stats,
     knobs,
