@@ -7,7 +7,7 @@
 
 **Use one API to store files in a local folder, Azure Blob Storage, Google Cloud Storage, AWS S3 or Cloudflare R2 and to read verified bytes from any of them or an HTTPS host.**
 
-GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, S3 and R2 stores hand out time-limited share links, and every failure is a typed error you can branch on.
+GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, S3 and R2 stores hand out time-limited share links, and every failure is a typed error you can branch on. Azure and Google Cloud stores write, read and check for blobs; they cannot list, delete or share them ([Stores](#stores)).
 
 ## Quick start
 
@@ -33,7 +33,7 @@ await store.getFile(hash, "copy.txt");
 console.log(await readFile("copy.txt", "utf8")); // a stand-in for a large photo
 ```
 
-The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes again returns the same hash and writes nothing.
+The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes again returns the same hash and keeps one copy.
 
 ## Stores
 

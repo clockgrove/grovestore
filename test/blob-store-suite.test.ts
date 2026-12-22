@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -66,7 +66,16 @@ test("the store suite passes the https adapter against a stubbed server", async 
   assert.equal(statusOf(report, "put unsupported"), "passed");
   assert.equal(statusOf(report, "wrong bytes"), "passed");
   assert.equal(statusOf(report, "list"), "skipped");
-  assert.deepEqual(report.skipped, ["list", "remove", "share", "put stream", "stream mismatch"]);
+  assert.deepEqual(report.skipped, [
+    "list",
+    "long list",
+    "remove",
+    "share",
+    "put stream",
+    "stream mismatch",
+    "upload in progress",
+    "broken upload",
+  ]);
   t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
 });
 
@@ -84,10 +93,13 @@ test("the https suite skips the checks that need seeding when nothing can place 
     "round trip",
     "wrong bytes",
     "list",
+    "long list",
     "remove",
     "share",
     "put stream",
     "stream mismatch",
+    "upload in progress",
+    "broken upload",
     "get stream",
     "files",
   ]);
@@ -339,6 +351,98 @@ test("withStoreFaults turns hash_mismatch on get into altered bytes, empty ones 
         return true;
       });
     }
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("the suite names the check that catches each unsafe adapter", async () => {
+  const raw = (dir: string) => join(dir, "sha256");
+  const defects: [string, string, (backend: StoreBackend, dir: string) => StoreBackend][] = [
+    [
+      "publishes a partial upload",
+      "upload in progress",
+      (backend, dir) => ({
+        ...backend,
+        async putStream(hash, source, options) {
+          await mkdir(raw(dir), { recursive: true });
+          await writeFile(join(raw(dir), hash), "partial");
+          await backend.putStream?.(hash, source, options);
+        },
+      }),
+    ],
+    [
+      "leaves what a broken source sent",
+      "broken upload",
+      (backend, dir) => ({
+        ...backend,
+        async putStream(hash, source, options) {
+          try {
+            await backend.putStream?.(hash, source, options);
+          } catch (error) {
+            await writeFile(join(raw(dir), hash), "partial");
+            throw error;
+          }
+        },
+      }),
+    ],
+    [
+      "drops large blobs",
+      "upload in progress",
+      (backend) => ({
+        ...backend,
+        async putStream(hash, source, options) {
+          await backend.putStream?.(hash, source, options);
+          if (options.size > 2 * 1024 * 1024) await backend.remove?.(hash);
+        },
+      }),
+    ],
+    [
+      "lists one page",
+      "long list",
+      (backend) => ({
+        ...backend,
+        async *list() {
+          let count = 0;
+          for await (const hash of backend.list?.() ?? []) if (count++ < 1000) yield hash;
+        },
+      }),
+    ],
+    [
+      "ignores unchangedSince",
+      "remove",
+      (backend) => ({
+        ...backend,
+        async removeIf(hash, condition) {
+          const guard =
+            "unchangedSince" in condition ? { notWrittenAfter: Number.MAX_VALUE } : condition;
+          return (await backend.removeIf?.(hash, guard)) ?? { status: "kept", reason: "missing" };
+        },
+      }),
+    ],
+  ];
+  await Promise.all(
+    defects.map(async ([what, check, patch]) => {
+      const dir = await tempDir("suite-unsafe");
+      try {
+        const report = await runStoreSuite({
+          adapter: broken((backend) => patch(backend, dir)),
+          uri: pathToFileURL(dir).href,
+        });
+        assert.equal(statusOf(report, check), "failed", `${what}\n${describeReport(report)}`);
+      } finally {
+        await cleanup(dir);
+      }
+    }),
+  );
+});
+
+test("the suite removes what it stored", async () => {
+  const dir = await tempDir("suite-clears");
+  try {
+    const report = await runStoreSuite({ adapter: fileAdapter, uri: pathToFileURL(dir).href });
+    assert.equal(report.passed, true, describeReport(report));
+    assert.deepEqual(await readdir(join(dir, "sha256")), []);
   } finally {
     await cleanup(dir);
   }

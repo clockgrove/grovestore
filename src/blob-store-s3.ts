@@ -11,11 +11,13 @@ import type {
   StreamSource,
   Versioning,
 } from "./blob-store.ts";
-import { checkRemoveCondition, StoreError } from "./blob-store.ts";
+import { checkRemoveCondition, drain, StoreError } from "./blob-store.ts";
 
 import { SDK_PACKAGES, installCommand } from "./sdk.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
+// Where the SDK switches from one request to a multipart upload.
+const PART_BYTES = 5 * 1024 * 1024;
 const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle"]);
 const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share"];
 // SigV4's longest presigned URL: 7 days.
@@ -405,6 +407,8 @@ async function openBackend(
 
   async function upload(hash: string, source: StreamSource, size: number): Promise<void> {
     const key = keyOf(hash);
+    // Above one part, ask first: the 412 for a held key comes only after every part was sent.
+    if (size > PART_BYTES && (await storedSize(key)) === size) return drain(source());
     for (let attempt = 1; ; attempt++) {
       const body = Readable.fromWeb(source() as unknown as NodeWebStream);
       const up = new sdk.storage.Upload({
@@ -431,8 +435,8 @@ async function openBackend(
           }
           if (head.ContentLength === size) return;
           throw new StoreError(
-            "unavailable",
-            `The object ${key} in ${shown} exists with a different size`,
+            "hash_mismatch",
+            `The object ${key} in ${shown} exists with a different size, so it is damaged; remove it and store the blob again`,
             {
               details: {
                 store: shown,

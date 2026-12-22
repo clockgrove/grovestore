@@ -118,7 +118,7 @@ Keep secrets and signed URLs out of `message` and `details`.
 
 Run `runStoreSuite` in the project's own tests, as above, against an empty store it may write to. It needs no test framework. Assert `report.passed`, and print the failed checks' `name` and `error` when it is false.
 
-Read `report.skipped` as well, since a skipped check proves nothing. Pass `place`, which writes raw bytes under a hash past the store; without it the suite cannot plant wrong bytes to see them caught, and cannot seed a read-only store. With `removeIf`, `place` must overwrite an existing blob and change its write time, `etag` or `generation` even when the bytes are the same: the suite expects `removeIf` to answer `changed` after it. Pass `credentialSources` or `fetch` when the adapter needs them.
+Read `report.skipped` as well, since a skipped check proves nothing. The suite stores about 1,000 small blobs and one of 12 MiB, and removes them at the end if the store can remove. Pass `place`, which writes raw bytes under a hash past the store; without it the suite cannot plant wrong bytes to see them caught, and cannot seed a read-only store. With `removeIf`, `place` must overwrite an existing blob and change its write time, `etag` or `generation` even when the bytes are the same: the suite expects `removeIf` to answer `changed` after it. Pass `credentialSources` or `fetch` when the adapter needs them.
 
 If a check fails, fix the adapter:
 
@@ -129,7 +129,10 @@ If a check fails, fix the adapter:
 | `stream mismatch`           | bytes were visible under the key before the stream ended                               |
 | `remove`                    | `remove` is not `false` the second time, or `place` left the blob's identity as it was |
 | `wrong bytes`, `get stream` | `get` and `getStream` read a cached copy instead of what `place` wrote                 |
-| `list`                      | names other than hashes, or only the first page                                        |
+| `list`                      | names other than hashes                                                                |
+| `long list`                 | only the first page of names is read                                                   |
+| `upload in progress`        | bytes are written straight to the key, or large blobs are cut off or dropped           |
+| `broken upload`             | a failed write is not undone, or the source's `StoreError` is replaced                 |
 | `describe`                  | a method exists that `operations` reports as `unsupported`, or the reverse             |
 
 ## Register it

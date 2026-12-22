@@ -253,3 +253,17 @@ test("az DefaultAzureCredential renews a rejected block commit once and describe
   assert.equal(attempts.length, 5);
   assert.equal(stub.state.commits, 1);
 });
+
+test("az does not send a large blob the container holds", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const bytes = new Uint8Array(6 * 1024 * 1024).fill(7);
+  const hash = await store.put(bytes);
+  const { received } = stub.state;
+  assert.equal(await store.put(bytes), hash);
+  assert.equal(stub.state.received, received);
+  const other = new Blob([new Uint8Array(bytes.length).fill(8)]).stream();
+  await assert.rejects(store.putStream(hash, other, { size: bytes.length }), {
+    kind: "hash_mismatch",
+  });
+});
