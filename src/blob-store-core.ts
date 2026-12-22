@@ -1693,7 +1693,7 @@ function wrapBackendAsStore(
       });
     if (token && (token.hash !== hash || token.size !== size)) throw changed();
     if (!token && local.parts.length > parts.maxParts) throw changed();
-    await inspectFile(options, files, path, hash, size);
+    if (inspectorOf(options)) await inspectFile(options, files, path, hash, size);
     const progress = progressReporter(options.onProgress, size);
     const held = () =>
       raceAbort(signal, () => learn("has", () => guarded(() => backend.has(hash, { signal }))));
@@ -1899,14 +1899,16 @@ function wrapBackendAsStore(
         const progress = progressReporter(options?.onProgress, bytes.length);
         if (maxSize !== undefined && bytes.length > maxSize) throw tooLong();
         const hash = sha256(bytes);
-        await inspector?.inspect({
-          hash,
-          size: bytes.length,
-          head: bytes.subarray(0, HEAD_BYTES),
-          open: () => bytesStream(bytes),
-          ...(signal ? { signal } : {}),
-        });
-        throwIfAborted(signal);
+        if (inspector) {
+          await inspector.inspect({
+            hash,
+            size: bytes.length,
+            head: bytes.subarray(0, HEAD_BYTES),
+            open: () => bytesStream(bytes),
+            ...(signal ? { signal } : {}),
+          });
+          throwIfAborted(signal);
+        }
         if (backend.put) {
           const put = backend.put;
           const result = await settleWrite(signal, () =>
@@ -2051,14 +2053,16 @@ function wrapBackendAsStore(
           await file.close().catch((error) => {
             throw tempFailure(error, dir);
           });
-          await inspector?.inspect({
-            hash,
-            size: count,
-            head: head.subarray(0, headLength),
-            open: () => file.read(),
-            ...(signal ? { signal } : {}),
-          });
-          throwIfAborted(signal);
+          if (inspector) {
+            await inspector.inspect({
+              hash,
+              size: count,
+              head: head.subarray(0, headLength),
+              open: () => file.read(),
+              ...(signal ? { signal } : {}),
+            });
+            throwIfAborted(signal);
+          }
           // Sent under the stream's hash and size, so bytes that differ from them fail hash_mismatch;
           // each call to the source reopens the file, so a backend can restart the write.
           await send(
@@ -2161,7 +2165,7 @@ function wrapBackendAsStore(
           cause: error,
         });
       }
-      await inspectFile(options, files, path, hash, size);
+      if (inspectorOf(options)) await inspectFile(options, files, path, hash, size);
       await send(
         hash,
         () =>
