@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { httpsAdapter } from "./blob-store-https.ts";
+import { s3Adapter } from "./blob-store-s3.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 
 export const STORE_OPERATIONS = ["put", "get", "has", "list", "remove", "share"] as const;
@@ -798,7 +799,7 @@ export interface LocalFiles {
 
 // A function, not a constant: the adapter modules import this one.
 let platform: { adapters: () => StoreAdapter[]; files?: LocalFiles } = {
-  adapters: () => [httpsAdapter],
+  adapters: () => [httpsAdapter, s3Adapter],
 };
 
 /** Installs the runtime's built-in adapters and file access; called once by blob-store.ts on Node. */

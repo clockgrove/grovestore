@@ -301,9 +301,9 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 
 `@clockgrove/grovestore/core` is the entry for runtimes with no disk. Under the `workerd` condition, `@clockgrove/grovestore` resolves to it too, so Wrangler needs no alias. Node keeps the full entry. The core needs the Workers `nodejs_compat` flag, because it uses `node:crypto` for SHA-256. It never loads `node:fs` or `node:fs/promises`.
 
-It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter` and every type the main entry exports. It leaves out `fileAdapter`, `s3Adapter`, `createS3Adapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`.
+It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
 
-`openBlobStore` and `new StoreRegistry()` register `https` only. Register others with `adapters: [...]` or `registerAdapter`. `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call. `put`, `putStream`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
+`openBlobStore` and `new StoreRegistry()` register `https` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`. `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call. `put`, `putStream`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
 
 ## runStoreSuite
 

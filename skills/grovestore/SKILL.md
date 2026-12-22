@@ -8,7 +8,7 @@ license: MIT
 
 `openBlobStore(uri)` returns a store. The URI picks the backend; the methods are the same on each. A blob's key is the SHA-256 of its bytes, and every read is checked against it.
 
-GroveStore needs Node 26 or later and ESM. The installed type declarations (`dist/index.d.ts` in the package, and `dist/blob-store.d.ts`, which it exports from) are the authority on signatures for the version in use.
+GroveStore needs Node 26 or later and ESM. The installed type declarations (`dist/index.d.ts` in the package, and `dist/blob-store-core.d.ts`, where the store's types are declared) are the authority on signatures for the version in use.
 
 ```sh
 npm install @clockgrove/grovestore

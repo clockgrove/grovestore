@@ -219,7 +219,7 @@ interface StoreBackend {
 
 ### In Workers
 
-An adapter that needs no disk also works in Cloudflare Workers and other runtimes with no file system. Open it through the core entry (`@clockgrove/grovestore/core`, or `@clockgrove/grovestore` under the `workerd` condition) and pass it in `adapters`. The adapter must not import Node's file modules. The core registers only `https`. See [Runtimes without a file system](reference.md#runtimes-without-a-file-system).
+An adapter that needs no disk also works in Cloudflare Workers and other runtimes with no file system. Open it through the core entry (`@clockgrove/grovestore/core`, or `@clockgrove/grovestore` under the `workerd` condition) and pass it in `adapters`. The adapter must not import Node's file modules. The core registers `https` and `s3`. See [Runtimes without a file system](reference.md#runtimes-without-a-file-system).
 
 ### What the store does for you
 

@@ -114,6 +114,7 @@ export default {
         putFile: await failure(() => store.putFile("/x")),
         getFile: await failure(() => store.getFile(hash, "/x")),
         errorClass: typeof StoreError,
+        s3: await failure(() => openBlobStore("s3://bucket?region=us-east-1")),
       };
       return Response.json(result);
     } catch (error) {
@@ -132,7 +133,13 @@ test("the Workers entry of the packed package imports no Node file module", {
     assert.equal(graph.entry, "dist/core.js");
     assert.deepEqual(graph.missing, []);
     assert.ok(graph.modules.size > 1);
-    assert.deepEqual([...graph.nodeSpecifiers].sort(), ["node:crypto"]);
+    const specifiers = [...graph.nodeSpecifiers];
+    assert.deepEqual(specifiers.filter((s) => s.startsWith("node:")).sort(), [
+      "node:crypto",
+      "node:stream",
+    ]);
+    // The s3 adapter's SDK is an optional peer, loaded only when an s3 store opens.
+    assert.ok(specifiers.every((s) => s.startsWith("node:") || s.startsWith("@aws-sdk/")));
   } finally {
     await cleanup(dir);
   }
@@ -172,7 +179,8 @@ test("the Workers entry loads without Node's file modules and serves a custom ad
     const bytes = Buffer.from("hello workers");
     const streamed = Buffer.from("streamed bytes");
     const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
-    assert.deepEqual(result, {
+    const { s3: _s3, ...rest } = result;
+    assert.deepEqual(rest, {
       hash: sha(bytes),
       streamedHash: sha(streamed),
       got: [...bytes],
@@ -185,6 +193,10 @@ test("the Workers entry loads without Node's file modules and serves a custom ad
       getFile: { threw: true, isStoreError: true, kind: "unsupported", operation: "getFile" },
       errorClass: "function",
     });
+    // s3 is built in: with no AWS SDK bundled, opening reaches the adapter, not unknown_scheme.
+    const s3 = result.s3 as { threw: boolean; kind?: string };
+    assert.equal(s3.threw, true);
+    assert.notEqual(s3.kind, "unknown_scheme");
   } finally {
     await mf?.dispose();
     await cleanup(dir);

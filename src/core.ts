@@ -1,4 +1,4 @@
-/** GroveStore's core for runtimes with no file system (Cloudflare Workers and the like): stores, the registry, typed errors and the https adapter. putFile and getFile fail unsupported here. */
+/** GroveStore's core for runtimes with no file system (Cloudflare Workers and the like): stores, the registry, typed errors and the https and s3 adapters. putFile and getFile fail unsupported here. */
 export {
   DEFAULT_IDLE_TIMEOUT_MS,
   isStoreError,
@@ -9,6 +9,7 @@ export {
   StoreRegistry,
 } from "./blob-store-core.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
+export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
 export type {
   AdapterContext,
   AuthKind,
