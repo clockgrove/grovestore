@@ -258,6 +258,7 @@ await store.get(hash).catch((error) => {
 ## Go deeper
 
 - Worked programs (copy between stores, read-through cache, hashed uploads, CDN reads): [recipes](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md)
+- Observe every call: pass `observer` (on `openBlobStore` or `StoreRegistry`), a synchronous function told a `start` and an `end` event per call (`operation`, `scheme`, `hash`, `bytes`, `durationMs`, `outcome`, `errorKind`); events never hold URIs, credentials or bytes. See the recipes for OpenTelemetry spans and an audit log.
 - Every option and type: [API reference](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md)
 - A backend that is not built in: the `grovestore-adapter` skill
 - Git LFS media in a store: the `grovestore-git-lfs` skill
