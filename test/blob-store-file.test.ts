@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { sha256Hex as sha } from "../src/sha256.ts";
+import { getEventListeners } from "node:events";
 import { chmod, mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -322,5 +323,115 @@ describe("file blob store", () => {
       assert.equal(await store.remove?.(hash), true);
     }
     assertFlatMemory(SIZES, peaks);
+  });
+
+  describe("abort", () => {
+    const reason = new Error("stop");
+    const leftovers = async (dir: string, hash: string) => {
+      const names = await readdir(join(dir, "sha256")).catch(() => [] as string[]);
+      return names.filter((n) => n === hash || n.endsWith(".tmp"));
+    };
+
+    it("an aborted putStream rejects and leaves no blob or temp file", async () => {
+      const dir = await fresh();
+      const store = await open(dir);
+      const bytes = enc("paused");
+      const hash = sha(bytes);
+      const controller = new AbortController();
+      const source = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(bytes.slice(0, 3));
+        },
+      });
+      const pending = store.putStream(hash, source, {
+        size: bytes.length,
+        signal: controller.signal,
+      });
+      setTimeout(() => controller.abort(reason), 20);
+      await assert.rejects(pending, (e) => e === reason);
+      assert.deepEqual(await leftovers(dir, hash), []);
+    });
+
+    it("an aborted put leaves nothing", async () => {
+      const dir = await fresh();
+      const store = await open(dir);
+      const bytes = new Uint8Array(8 * 1024 * 1024).fill(7);
+      const controller = new AbortController();
+      const pending = store.put(bytes, { signal: controller.signal });
+      controller.abort(reason);
+      await assert.rejects(pending, (e) => e === reason);
+      assert.deepEqual(await leftovers(dir, sha(bytes)), []);
+    });
+
+    it("an aborted getStream errors mid-read", async () => {
+      const dir = await fresh();
+      const store = await open(dir);
+      const bytes = new Uint8Array(4 * 1024 * 1024).fill(1);
+      const hash = await store.put(bytes);
+      const controller = new AbortController();
+      const stream = await store.getStream(hash, { signal: controller.signal });
+      const reader = stream.getReader();
+      await reader.read();
+      controller.abort(reason);
+      await assert.rejects(async () => {
+        for (;;) if ((await reader.read()).done) return;
+      });
+    });
+
+    it("an aborted list ends with the reason", async () => {
+      const store = await open(await fresh());
+      await store.put(enc("a"));
+      await store.put(enc("b"));
+      const controller = new AbortController();
+      const seen: string[] = [];
+      await assert.rejects(
+        async () => {
+          for await (const h of store.list?.({ signal: controller.signal }) ?? []) {
+            seen.push(h);
+            controller.abort(reason);
+          }
+        },
+        (e) => e === reason,
+      );
+      assert.equal(seen.length, 1);
+    });
+
+    it("removes its abort listener once a getStream or getFile read ends", async () => {
+      const store = await open(await fresh());
+      const hash = await store.put(enc("listener"));
+      const controller = new AbortController();
+      const { signal } = controller;
+      const stream = await store.getStream(hash, { signal });
+      for await (const _ of stream) {
+        // read to the end
+      }
+      await new Promise((r) => setImmediate(r));
+      assert.equal(getEventListeners(signal, "abort").length, 0);
+      await store.getFile?.(hash, join(await fresh(), "out"), { signal });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(getEventListeners(signal, "abort").length, 0);
+    });
+
+    it("leaves no temp file when putStream is aborted at any early point", async () => {
+      const dir = await fresh();
+      const store = await open(dir);
+      for (let i = 0; i < 20; i++) {
+        const bytes = enc(`early abort ${i}`);
+        const controller = new AbortController();
+        const pending = store.putStream(sha(bytes), new Blob([bytes]).stream(), {
+          size: bytes.length,
+          signal: controller.signal,
+        });
+        for (let t = 0; t < i % 5; t++) await new Promise((r) => setImmediate(r));
+        if (i % 2) await new Promise<void>((r) => process.nextTick(r));
+        controller.abort();
+        await pending.catch(() => {});
+        const names = await readdir(join(dir, "sha256")).catch(() => []);
+        assert.deepEqual(
+          names.filter((n) => n.endsWith(".tmp")),
+          [],
+        );
+      }
+    });
   });
 });

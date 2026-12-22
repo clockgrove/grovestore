@@ -150,7 +150,7 @@ Never put a secret in the store URI. URIs get logged and saved, and the adapters
 
 ## Handle errors by kind
 
-Every failure is a `StoreError`. Branch on `error.kind`, never on message text.
+Every failure is a `StoreError`, except an abort (see below). Branch on `error.kind`, never on message text.
 
 | Kind                | Usual cause and response                                                                                                                                                           |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -166,6 +166,10 @@ Every failure is a `StoreError`. Branch on `error.kind`, never on message text.
 | `unavailable`       | A network or service fault. Retrying later is reasonable.                                                                                                                          |
 
 A `putStream` body is read once. To retry, open a new stream.
+
+## Cancel and time out
+
+Every method takes a trailing `{ signal }` (`putStream(hash, stream, { size, signal })`, `share(hash, { expiresInS, signal })`). Pass `AbortSignal.timeout(ms)` for a deadline, or an `AbortController`'s signal to cancel. An aborted call rejects with `signal.reason` as given, never a `StoreError`: tell them apart with `signal.aborted` or `isStoreError(error)`. An aborted write leaves nothing under the key; an aborted `getFile` leaves the target untouched; an aborted `getStream` or list ends with the reason. A request that moves no bytes for `idleTimeoutMs` (default `DEFAULT_IDLE_TIMEOUT_MS`, 30 s; set on `openBlobStore` or `StoreRegistry`) fails `unavailable` with `details.timeoutMs`. A transfer that keeps moving bytes is never cut off.
 
 `await store.describe()` reports who the store acts as and whether each operation is `allowed`, `denied`, `unsupported` or `unknown`. Use it to hide actions in a UI. `unknown` means nothing has shown it yet, not that it is refused.
 

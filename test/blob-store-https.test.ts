@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { sha256Hex as sha } from "../src/sha256.ts";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { httpsAdapter } from "../src/blob-store-https.ts";
 
@@ -164,6 +166,86 @@ describe("https blob store adapter", () => {
     ]) {
       await rejects(registry.open(uri), "invalid_input");
     }
+  });
+});
+
+describe("https blob store adapter against a real server", () => {
+  type Handler = Parameters<typeof createServer>[1];
+
+  async function live(t: TestContext, handler: Handler, idleTimeoutMs: number) {
+    const server: Server = createServer(handler);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const port = (server.address() as AddressInfo).port;
+    const local = ((input: string | URL | Request, init?: RequestInit) => {
+      const u = new URL(String(input));
+      return fetch(`http://127.0.0.1:${port}${u.pathname}`, init);
+    }) as typeof fetch;
+    const registry = new StoreRegistry({
+      builtIns: false,
+      fetch: local,
+      idleTimeoutMs,
+    }).registerAdapter(httpsAdapter);
+    return registry.open(URI);
+  }
+
+  const silent: Handler = () => {};
+  const dribble: Handler = (req, res) => {
+    res.writeHead(200);
+    let n = 0;
+    const timer = setInterval(() => {
+      if (n < bytes.length) res.write(bytes.subarray(n, ++n));
+      else {
+        clearInterval(timer);
+        res.end();
+      }
+    }, 100);
+    req.on("close", () => clearInterval(timer));
+    res.on("close", () => clearInterval(timer));
+  };
+
+  const timedOut = (e: unknown) =>
+    e instanceof StoreError && e.kind === "unavailable" && e.details?.timeoutMs === 300;
+
+  it("get fails with unavailable when the server never answers", async (t) => {
+    const store = await live(t, silent, 300);
+    const started = Date.now();
+    await assert.rejects(store.get(hash), timedOut);
+    assert.ok(Date.now() - started < 2000);
+  });
+
+  it("has fails with unavailable when the server never answers", async (t) => {
+    const store = await live(t, silent, 300);
+    const started = Date.now();
+    await assert.rejects(store.has(hash), timedOut);
+    assert.ok(Date.now() - started < 2000);
+  });
+
+  it("does not cut off a slow body that keeps making progress", async (t) => {
+    const store = await live(t, dribble, 300);
+    assert.deepEqual(await store.get(hash), bytes);
+  });
+
+  it("rejects a getStream read with the abort reason", async (t) => {
+    const store = await live(t, dribble, 5000);
+    const reason = new Error("stop");
+    const controller = new AbortController();
+    const stream = await store.getStream(hash, { signal: controller.signal });
+    const reader = stream.getReader();
+    await reader.read();
+    controller.abort(reason);
+    await assert.rejects(reader.read(), (e) => e === reason);
+  });
+
+  it("rejects an already-aborted signal with its reason", async (t) => {
+    const store = await live(t, dribble, 5000);
+    const reason = new Error("early");
+    const signal = AbortSignal.abort(reason);
+    await assert.rejects(store.get(hash, { signal }), (e) => e === reason);
+    await assert.rejects(store.has(hash, { signal }), (e) => e === reason);
   });
 });
 

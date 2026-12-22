@@ -13,7 +13,13 @@ import type {
   StreamSource,
   Versioning,
 } from "./blob-store.ts";
-import { checkRemoveCondition, drain, StoreError } from "./blob-store.ts";
+import {
+  ABORT_SETTLE_MS,
+  checkRemoveCondition,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  drain,
+  StoreError,
+} from "./blob-store.ts";
 
 import { SDK_PACKAGES, installCommand } from "./sdk.ts";
 
@@ -234,6 +240,8 @@ function mapError(
   );
 }
 
+const IDLE_TIMEOUT = "IdleTimeoutError";
+
 const statusOf = (error: unknown): number | undefined =>
   (error as SdkErrorShape | null)?.$metadata?.httpStatusCode;
 
@@ -356,6 +364,7 @@ async function openBackend(
     };
   };
 
+  const idleTimeoutMs = context.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const hasEndpoint = config.endpoint !== undefined;
   const client: Client = new sdk.s3.S3Client({
     region: config.region,
@@ -363,7 +372,11 @@ async function openBackend(
     retryMode: "standard",
     ...(hasEndpoint ? { endpoint: config.endpoint } : {}),
     ...(config.forcePathStyle === undefined ? {} : { forcePathStyle: config.forcePathStyle }),
-    ...(requestHandler === undefined ? {} : { requestHandler: requestHandler as never }),
+    // socketTimeout is the transport's socket-inactivity timeout: a transfer that keeps moving is never cut off.
+    // (requestTimeout is a total timeout and is left unset.)
+    requestHandler: (requestHandler === undefined
+      ? { socketTimeout: idleTimeoutMs, connectionTimeout: idleTimeoutMs }
+      : requestHandler) as never,
     ...(hasEndpoint
       ? {
           requestChecksumCalculation: "WHEN_REQUIRED" as const,
@@ -387,10 +400,41 @@ async function openBackend(
     { step: "build", name: "grovestoreIfNoneMatch", override: true },
   );
 
+  // The SDK retries a TimeoutError, which would turn one idle period into several. This sits just outside the
+  // transport, inside the retry loop, and renames the error to one the retry decider treats as final.
+  if (requestHandler === undefined) {
+    client.middlewareStack.add(
+      (next) => async (args) => {
+        try {
+          return await next(args);
+        } catch (error) {
+          if ((error as { name?: string } | null)?.name !== "TimeoutError") throw error;
+          throw Object.assign(new Error((error as Error).message), {
+            name: IDLE_TIMEOUT,
+            idleCause: error,
+          });
+        }
+      },
+      { step: "deserialize", name: "grovestoreIdleTimeout", priority: "high" },
+    );
+  }
+
   const keyOf = (hash: string) => (prefix === "" ? `sha256/${hash}` : `${prefix}/sha256/${hash}`);
   const listPrefix = prefix === "" ? "sha256/" : `${prefix}/sha256/`;
-  const fail = (error: unknown, operation: string, mayBeAbsent = false) => {
+  const fail = (error: unknown, operation: string, mayBeAbsent = false, signal?: AbortSignal) => {
+    if (signal?.aborted) return signal.reason;
     const identity = label ?? current.id;
+    const name = (error as { name?: string } | null)?.name;
+    if (name === IDLE_TIMEOUT || (name === "TimeoutError" && requestHandler === undefined)) {
+      return new StoreError(
+        "unavailable",
+        `The store did not answer within ${idleTimeoutMs} ms (${operation} on ${shown} as ${identity})`,
+        {
+          details: { store: shown, operation, identity, timeoutMs: idleTimeoutMs },
+          cause: error,
+        },
+      );
+    }
     const mapped = mapError(error, { store: shown, operation, identity, mayBeAbsent });
     return provider && mapped.kind === "expired"
       ? expired(operation, identity, mapped.details)
@@ -398,23 +442,71 @@ async function openBackend(
   };
 
   /** The stored object's size, or undefined when it is absent or the HEAD fails. */
-  async function storedSize(key: string): Promise<number | undefined> {
+  async function storedSize(key: string, signal?: AbortSignal): Promise<number | undefined> {
     try {
-      return (await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key })))
-        .ContentLength;
+      return (
+        await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
+          abortSignal: signal,
+        })
+      ).ContentLength;
     } catch {
       return undefined;
     }
   }
 
-  async function upload(hash: string, source: StreamSource, size: number): Promise<void> {
+  // lib-storage sends without a signal. Parts and single puts get the caller's, so an abort cuts them off;
+  // CreateMultipartUpload, Complete and AbortMultipartUpload get `settle`, which ends them ABORT_SETTLE_MS after the
+  // abort: the upload is not left half-known while the server answers, and a server that stopped answering cannot
+  // hold the aborted call open. lib-storage takes @aws-sdk/client-s3 as a peer, so its commands are sdk.s3's classes.
+  function uploadClient(signal: AbortSignal | undefined, settle: AbortSignal | undefined): Client {
+    if (!signal) return client;
+    const wrapped = Object.create(client) as Client;
+    wrapped.send = ((command: object, options?: object) =>
+      client.send(command as never, {
+        ...options,
+        abortSignal:
+          command instanceof sdk.s3.PutObjectCommand || command instanceof sdk.s3.UploadPartCommand
+            ? signal
+            : settle,
+      })) as never;
+    return wrapped;
+  }
+
+  /** A signal that ends ABORT_SETTLE_MS after `signal` aborts, for the requests an aborted write still sends. */
+  function settleAfter(signal: AbortSignal | undefined) {
+    if (!signal) return { settle: undefined, dispose: () => {} };
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      timer = setTimeout(() => controller.abort(signal.reason), ABORT_SETTLE_MS);
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    return {
+      settle: controller.signal,
+      dispose: () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+      },
+    };
+  }
+
+  async function upload(
+    hash: string,
+    source: StreamSource,
+    size: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const key = keyOf(hash);
+    signal?.throwIfAborted();
     // Above one part, ask first: the 412 for a held key comes only after every part was sent.
-    if (size > PART_BYTES && (await storedSize(key)) === size) return drain(source());
+    if (size > PART_BYTES && (await storedSize(key, signal)) === size) return drain(source());
     for (let attempt = 1; ; attempt++) {
+      signal?.throwIfAborted();
       const body = Readable.fromWeb(source() as unknown as NodeWebStream);
+      const { settle, dispose } = settleAfter(signal);
       const up = new sdk.storage.Upload({
-        client,
+        client: uploadClient(signal, settle),
         params: { Bucket: bucket, Key: key, Body: body, ContentLength: size },
         leavePartsOnError: false,
       });
@@ -423,17 +515,24 @@ async function openBackend(
         return;
       } catch (error) {
         body.destroy();
+        if (signal?.aborted) {
+          // The server may have committed before the abort took effect: an object of this size is success.
+          if ((await storedSize(key, AbortSignal.timeout(ABORT_SETTLE_MS))) === size) return;
+          throw signal.reason;
+        }
         if (error instanceof StoreError) throw fail(error, "put");
         const status = statusOf(error);
         // A server may answer 412 before it reads the body and close the socket, and the client may see the
         // reset (ECONNRESET, EPIPE) and never the 412: a write that got no answer succeeded if the object is there.
-        if (status === undefined && (await storedSize(key)) === size) return;
+        if (status === undefined && (await storedSize(key, signal)) === size) return;
         if (status === 412) {
           let head: { ContentLength?: number };
           try {
-            head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }));
+            head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
+              abortSignal: signal,
+            });
           } catch (headError) {
-            throw fail(headError, "put");
+            throw fail(headError, "put", false, signal);
           }
           if (head.ContentLength === size) return;
           throw new StoreError(
@@ -463,22 +562,71 @@ async function openBackend(
           );
         }
         throw fail(error, "put");
+      } finally {
+        dispose();
       }
     }
   }
 
-  async function getStream(hash: string): Promise<ReadableStream<Uint8Array>> {
+  async function getStream(
+    hash: string,
+    signal?: AbortSignal,
+  ): Promise<ReadableStream<Uint8Array>> {
     let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;
     try {
-      out = await client.send(new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
+      out = await client.send(new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: keyOf(hash) }), {
+        abortSignal: signal,
+      });
     } catch (error) {
-      throw fail(error, "get");
+      throw fail(error, "get", false, signal);
     }
     if (!out.Body) throw fail(new Error("The store answered with no body"), "get");
-    return out.Body.transformToWebStream() as unknown as ReadableStream<Uint8Array>;
+    return timedBody(out.Body, signal);
   }
 
-  async function getRange(hash: string, { offset, length }: ByteRange): Promise<RangeRead> {
+  /** The body as a web stream that fails an idle pending read and ends with the abort's reason. */
+  function timedBody(
+    outBody: NonNullable<import("@aws-sdk/client-s3").GetObjectCommandOutput["Body"]>,
+    signal: AbortSignal | undefined,
+  ): ReadableStream<Uint8Array> {
+    const body = outBody as unknown as { destroy?: (reason?: unknown) => void };
+    const reader = outBody
+      .transformToWebStream()
+      .getReader() as ReadableStreamDefaultReader<Uint8Array>;
+    // Only a pending read can go idle: the socket timeout is off while the consumer is not reading.
+    const socket = (outBody as unknown as { socket?: { setTimeout(ms: number): unknown } | null })
+      .socket;
+    socket?.setTimeout(0);
+    const onAbort = () => body.destroy?.(signal?.reason);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          socket?.setTimeout(idleTimeoutMs);
+          const next = await reader.read().finally(() => socket?.setTimeout(0));
+          if (next.done) {
+            signal?.removeEventListener("abort", onAbort);
+            controller.close();
+          } else controller.enqueue(next.value);
+        } catch (error) {
+          signal?.removeEventListener("abort", onAbort);
+          controller.error(fail(error, "get", false, signal));
+        }
+      },
+      cancel(reason) {
+        signal?.removeEventListener("abort", onAbort);
+        body.destroy?.();
+        return reader.cancel(reason).catch(() => {});
+      },
+    });
+  }
+
+  async function getRange(
+    hash: string,
+    { offset, length }: ByteRange,
+    signal?: AbortSignal,
+  ): Promise<RangeRead> {
     const last = length === undefined ? "" : offset + length - 1;
     let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;
     try {
@@ -488,24 +636,29 @@ async function openBackend(
           Key: keyOf(hash),
           Range: `bytes=${offset}-${last}`,
         }),
+        { abortSignal: signal },
       );
     } catch (error) {
+      if (signal?.aborted) throw signal.reason;
       if (statusOf(error) === 416) return { stream: new Blob([]).stream(), start: offset };
-      throw fail(error, "get");
+      throw fail(error, "get", false, signal);
     }
     if (!out.Body) throw fail(new Error("The store answered with no body"), "get");
     const first = /^bytes (\d+)-/.exec(out.ContentRange ?? "")?.[1];
     return {
-      stream: out.Body.transformToWebStream() as unknown as ReadableStream<Uint8Array>,
+      stream: timedBody(out.Body, signal),
       start: first === undefined ? 0 : Number(first),
     };
   }
 
-  async function inspect(hash: string, operation: string) {
+  async function inspect(hash: string, operation: string, signal?: AbortSignal) {
     try {
-      return await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
+      return await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: keyOf(hash) }), {
+        abortSignal: signal,
+      });
     } catch (error) {
       const status = statusOf(error);
+      if (signal?.aborted) throw signal.reason;
       if (status === 404) return undefined;
       if (status !== 400 && status !== 403) throw fail(error, operation, true);
     }
@@ -513,11 +666,13 @@ async function openBackend(
     try {
       const out = await client.send(
         new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: keyOf(hash), Range: "bytes=0-0" }),
+        { abortSignal: signal },
       );
       (out.Body as { destroy?: () => void } | undefined)?.destroy?.();
       return out;
     } catch (error) {
       const status = statusOf(error);
+      if (signal?.aborted) throw signal.reason;
       // 416 to `bytes=0-0` is the one reply that says the blob is empty.
       if (status === 416) return { ContentLength: 0 };
       if (status === 404) return undefined;
@@ -525,8 +680,8 @@ async function openBackend(
     }
   }
 
-  async function exists(hash: string, operation: string) {
-    return (await inspect(hash, operation)) !== undefined;
+  async function exists(hash: string, operation: string, signal?: AbortSignal) {
+    return (await inspect(hash, operation, signal)) !== undefined;
   }
 
   function writeIdentity(item: { LastModified?: Date; ETag?: string }, operation: string) {
@@ -544,9 +699,10 @@ async function openBackend(
 
   const directoryBucket = bucket.endsWith("--x-s3");
 
-  async function* objects(prefix = listPrefix) {
+  async function* objects(prefix = listPrefix, signal?: AbortSignal) {
     let token: string | undefined;
     do {
+      signal?.throwIfAborted();
       let page: import("@aws-sdk/client-s3").ListObjectsV2CommandOutput;
       try {
         page = await client.send(
@@ -555,9 +711,10 @@ async function openBackend(
             Prefix: prefix,
             ContinuationToken: token,
           }),
+          { abortSignal: signal },
         );
       } catch (error) {
-        throw fail(error, "list");
+        throw fail(error, "list", false, signal);
       }
       for (const item of page.Contents ?? []) {
         const name = item.Key?.slice(listPrefix.length);
@@ -567,15 +724,15 @@ async function openBackend(
     } while (token !== undefined);
   }
 
-  async function currentIdentity(hash: string) {
+  async function currentIdentity(hash: string, signal?: AbortSignal) {
     // HEAD loses fractional seconds. Directory buckets accept only slash-ended list prefixes.
-    for await (const entry of objects(directoryBucket ? listPrefix : keyOf(hash))) {
+    for await (const entry of objects(directoryBucket ? listPrefix : keyOf(hash), signal)) {
       if (entry.hash === hash) return writeIdentity(entry.item, "remove");
     }
     return undefined;
   }
 
-  async function callerArn(): Promise<string | undefined> {
+  async function callerArn(signal?: AbortSignal): Promise<string | undefined> {
     const stsRegion = config.region === "auto" ? "us-east-1" : config.region;
     const hostname = `sts.${stsRegion}.amazonaws.com`;
     const body = "Action=GetCallerIdentity&Version=2011-06-15";
@@ -600,19 +757,25 @@ async function openBackend(
       { signingService: "sts", signingRegion: stsRegion },
     );
     const handler = client.config.requestHandler as unknown as {
-      handle(request: unknown): Promise<{ response: { statusCode: number; body: unknown } }>;
+      handle(
+        request: unknown,
+        options?: { abortSignal?: AbortSignal },
+      ): Promise<{ response: { statusCode: number; body: unknown } }>;
     };
-    const { response } = await handler.handle(signed);
+    const { response } = await handler.handle(signed, { abortSignal: signal });
     const text = await readText(response.body);
     if (response.statusCode !== 200) return undefined;
     return /<Arn>([^<]+)<\/Arn>/.exec(text)?.[1];
   }
 
-  async function versioning(): Promise<Versioning> {
+  async function versioning(signal?: AbortSignal): Promise<Versioning> {
     try {
-      const out = await client.send(new sdk.s3.GetBucketVersioningCommand({ Bucket: bucket }));
+      const out = await client.send(new sdk.s3.GetBucketVersioningCommand({ Bucket: bucket }), {
+        abortSignal: signal,
+      });
       return out.Status === "Enabled" ? "on" : "off";
     } catch (error) {
+      if (signal?.aborted) throw signal.reason;
       const sdkError = error as SdkErrorShape | null;
       return sdkError?.name === "NotImplemented" || sdkError?.Code === "NotImplemented"
         ? "off"
@@ -622,13 +785,15 @@ async function openBackend(
 
   return {
     shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
-    async describe() {
+    async describe({ signal } = {}) {
+      signal?.throwIfAborted();
       if (provider) await credentials();
       let identity = label ?? current.id;
       if (!hasEndpoint && !federated?.identity) {
         try {
-          identity = (await callerArn()) ?? identity;
+          identity = (await callerArn(signal)) ?? identity;
         } catch {
+          if (signal?.aborted) throw signal.reason;
           identity = label ?? current.id;
         }
       }
@@ -636,19 +801,23 @@ async function openBackend(
         identity,
         auth: initial.kind,
         expiresAt: federated ? current.expiresAt : undefined,
-        versioning: await versioning(),
+        versioning: await versioning(signal),
       };
     },
-    async get(hash) {
-      return collect(await getStream(hash));
+    async get(hash, { signal } = {}) {
+      try {
+        return await collect(await getStream(hash, signal));
+      } catch (error) {
+        throw error instanceof StoreError || signal?.aborted ? error : fail(error, "get");
+      }
     },
-    getStream,
-    getRange,
-    has: (hash) => exists(hash, "has"),
-    async stat(hash) {
+    getStream: (hash, { signal } = {}) => getStream(hash, signal),
+    getRange: (hash, range, { signal } = {}) => getRange(hash, range, signal),
+    has: (hash, { signal } = {}) => exists(hash, "has", signal),
+    async stat(hash, { signal } = {}) {
       const found:
         | { ContentLength?: number; ContentRange?: string; LastModified?: Date }
-        | undefined = await inspect(hash, "stat");
+        | undefined = await inspect(hash, "stat", signal);
       if (!found) {
         throw new StoreError("not_found", `The blob ${hash} is not in ${shown}`, {
           details: { store: shown, operation: "stat", identity: current.id, hash },
@@ -664,10 +833,10 @@ async function openBackend(
         ? { size }
         : { size, modifiedAt };
     },
-    async put(hash, bytes) {
+    async put(hash, bytes, { signal } = {}) {
       const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
       try {
-        await upload(hash, source, bytes.byteLength);
+        await upload(hash, source, bytes.byteLength, signal);
       } catch (error) {
         if (
           !provider ||
@@ -681,21 +850,21 @@ async function openBackend(
           const refresh = { forceRefresh: true, rejectedAccessKeyId: current.id };
           await client.config.credentials(refresh);
         } catch (cause) {
-          throw fail(cause, "put");
+          throw fail(cause, "put", false, signal);
         }
-        await upload(hash, source, bytes.byteLength);
+        await upload(hash, source, bytes.byteLength, signal);
       }
     },
-    putStream: (hash, source, { size }) => upload(hash, source, size),
-    async *list() {
-      for await (const { hash } of objects()) yield hash;
+    putStream: (hash, source, { size, signal }) => upload(hash, source, size, signal),
+    async *list({ signal } = {}) {
+      for await (const { hash } of objects(listPrefix, signal)) yield hash;
     },
-    async *listEntries() {
-      for await (const { hash, item } of objects())
+    async *listEntries({ signal } = {}) {
+      for await (const { hash, item } of objects(listPrefix, signal))
         yield { hash, identity: writeIdentity(item, "list"), size: item.Size };
     },
-    async removeIf(hash, condition) {
-      const identity = await currentIdentity(hash);
+    async removeIf(hash, condition, { signal } = {}) {
+      const identity = await currentIdentity(hash, signal);
       if (!identity) return { status: "kept", reason: "missing" };
       const reason = checkRemoveCondition(identity, condition);
       if (reason) return { status: "kept", reason };
@@ -707,8 +876,10 @@ async function openBackend(
             IfMatch: identity.etag,
             ...(directoryBucket ? { IfMatchLastModifiedTime: new Date(identity.modifiedAt) } : {}),
           }),
+          { abortSignal: signal },
         );
       } catch (error) {
+        if (signal?.aborted) throw signal.reason;
         const status = statusOf(error);
         if (status === 404) return { status: "kept", reason: "missing" };
         if (status === 412) return { status: "kept", reason: "changed" };
@@ -716,8 +887,8 @@ async function openBackend(
       }
       return { status: "removed" };
     },
-    async share(hash, { expiresInS }) {
-      if (!(await exists(hash, "share"))) {
+    async share(hash, { expiresInS, signal }) {
+      if (!(await exists(hash, "share", signal))) {
         throw new StoreError("not_found", `The blob ${hash} is not in ${shown}`, {
           details: { store: shown, operation: "share", identity: current.id, hash },
         });
@@ -759,12 +930,14 @@ async function openBackend(
         ...(limited ? { limitedBy: "credential" as const } : {}),
       };
     },
-    async remove(hash) {
-      if (!(await exists(hash, "remove"))) return false;
+    async remove(hash, { signal } = {}) {
+      if (!(await exists(hash, "remove", signal))) return false;
       try {
-        await client.send(new sdk.s3.DeleteObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
+        await client.send(new sdk.s3.DeleteObjectCommand({ Bucket: bucket, Key: keyOf(hash) }), {
+          abortSignal: signal,
+        });
       } catch (error) {
-        throw fail(error, "remove");
+        throw fail(error, "remove", false, signal);
       }
       return true;
     },

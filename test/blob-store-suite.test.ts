@@ -81,6 +81,8 @@ test("the store suite passes the https adapter against a stubbed server", async 
     "stream mismatch",
     "upload in progress",
     "broken upload",
+    "abort put stream",
+    "abort list",
   ]);
   t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
 });
@@ -110,6 +112,10 @@ test("the https suite skips the checks that need seeding when nothing can place 
     "get stream",
     "range",
     "files",
+    "abort put stream",
+    "abort get stream",
+    "abort list",
+    "abort get file",
   ]);
   t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
 });

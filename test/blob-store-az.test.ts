@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
@@ -266,6 +268,191 @@ test("az does not send a large blob the container holds", async (t) => {
   await assert.rejects(store.putStream(hash, other, { size: bytes.length }), {
     kind: "hash_mismatch",
   });
+});
+
+const hashOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+test("az abort during putStream rejects with the reason and commits nothing", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const chunk = Buffer.alloc(1024 * 1024, 7);
+  const size = 6 * chunk.length;
+  const digest = createHash("sha256");
+  for (let n = 0; n < 6; n++) digest.update(chunk);
+  const controller = new AbortController();
+  let sent = 0;
+  const source = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (sent === 5) return new Promise(() => {});
+      sent++;
+      c.enqueue(Buffer.from(chunk));
+    },
+  });
+  const reason = new Error("stop");
+  const call = store.putStream(digest.digest("hex"), source, { size, signal: controller.signal });
+  while (sent < 5) await new Promise((r) => setTimeout(r, 10));
+  controller.abort(reason);
+  await assert.rejects(call, (error) => error === reason);
+  assert.equal(stub.state.commits, 0);
+});
+
+test("az abort during getStream errors the stream with the reason", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const bytes = Buffer.alloc(3 * 1024 * 1024, 9);
+  const hash = hashOf(bytes);
+  await stub.place(hash, bytes);
+  const controller = new AbortController();
+  const reason = new Error("stop");
+  const reader = (await store.getStream(hash, { signal: controller.signal })).getReader();
+  await reader.read();
+  controller.abort(reason);
+  await assert.rejects(
+    async () => {
+      for (;;) if ((await reader.read()).done) return;
+    },
+    (error) => error === reason,
+  );
+});
+
+test("az rejects an already aborted call with the reason", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const reason = new Error("stop");
+  const signal = AbortSignal.abort(reason);
+  await assert.rejects(store.has("0".repeat(64), { signal }), (error) => error === reason);
+  await assert.rejects(store.get("0".repeat(64), { signal }), (error) => error === reason);
+  await assert.rejects(store.put(Uint8Array.of(1), { signal }), (error) => error === reason);
+});
+
+async function localServer(
+  t: TestContext,
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+) {
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+const openLocal = (endpoint: string, idleTimeoutMs: number) =>
+  openBlobStore(uri, {
+    adapters: [createAzAdapter(undefined, endpoint)],
+    credentialSources: sources(key),
+    idleTimeoutMs,
+  });
+
+test("az fails a server that never answers as unavailable after the idle timeout", async (t) => {
+  const endpoint = await localServer(t, () => {});
+  const store = await openLocal(endpoint, 500);
+  const hash = "a".repeat(64);
+  for (const call of [() => store.has(hash), () => store.get(hash)]) {
+    const started = Date.now();
+    await assert.rejects(call(), (error) => {
+      assert.ok(error instanceof StoreError);
+      assert.equal(error.kind, "unavailable");
+      assert.equal(error.details.timeoutMs, 500);
+      return true;
+    });
+    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  }
+});
+
+test("az does not cut off a download that keeps making progress", async (t) => {
+  const bytes = Buffer.alloc(14 * 1024, 5);
+  const hash = hashOf(bytes);
+  const endpoint = await localServer(t, async (req, res) => {
+    res.writeHead(200, {
+      "content-length": String(bytes.length),
+      "content-type": "application/octet-stream",
+      etag: '"1"',
+    });
+    if (req.method === "HEAD") return res.end();
+    for (let n = 0; n < bytes.length; n += 1024) {
+      res.write(bytes.subarray(n, n + 1024));
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    res.end();
+  });
+  const store = await openLocal(endpoint, 500);
+  const started = Date.now();
+  const got = await store.get(hash);
+  assert.ok(Date.now() - started > 1500);
+  assert.equal(hashOf(got), hash);
+});
+
+test("az does not cut off a reader that pauses longer than the idle timeout", async (t) => {
+  const bytes = Buffer.alloc(24 * 1024 * 1024, 5);
+  const hash = hashOf(bytes);
+  const endpoint = await localServer(t, (req, res) => {
+    res.writeHead(200, {
+      "content-length": String(bytes.length),
+      "content-type": "application/octet-stream",
+      etag: '"1"',
+    });
+    if (req.method === "HEAD") return res.end();
+    res.end(bytes);
+  });
+  const store = await openLocal(endpoint, 400);
+  const reader = (await store.getStream(hash)).getReader();
+  const parts = [(await reader.read()).value as Uint8Array];
+  await new Promise((r) => setTimeout(r, 1200));
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    parts.push(next.value);
+  }
+  assert.equal(hashOf(Buffer.concat(parts)), hash);
+});
+
+test("az maps a body that stalls mid-read to unavailable with the timeout", async (t) => {
+  const endpoint = await localServer(t, (req, res) => {
+    res.writeHead(200, { "content-length": "4194304", etag: '"1"' });
+    if (req.method === "HEAD") return res.end();
+    res.write(Buffer.alloc(1024 * 1024, 1));
+  });
+  const store = await openLocal(endpoint, 400);
+  const reader = (await store.getStream("b".repeat(64))).getReader();
+  await assert.rejects(
+    async () => {
+      for (;;) await reader.read();
+    },
+    (error) => {
+      assert.ok(error instanceof StoreError);
+      assert.equal(error.kind, "unavailable");
+      assert.equal(error.details.timeoutMs, 400);
+      return true;
+    },
+  );
+});
+
+test("az abort that lands after the commit resolves with the hash", async (t) => {
+  const bytes = Buffer.alloc(4096, 3);
+  const hash = hashOf(bytes);
+  const controller = new AbortController();
+  let committed = false;
+  const endpoint = await localServer(t, (req, res) => {
+    if (req.method === "PUT") {
+      req.resume();
+      req.on("end", () => {
+        const commit = req.url?.includes("comp=blocklist");
+        if (commit) {
+          committed = true;
+          controller.abort(new Error("late abort"));
+        }
+        setTimeout(() => res.writeHead(201, { etag: '"1"' }).end(), commit ? 100 : 0);
+      });
+      return;
+    }
+    if (committed) res.writeHead(200, { "content-length": String(bytes.length), etag: '"1"' });
+    else res.writeHead(404);
+    res.end();
+  });
+  const store = await openLocal(endpoint, 2000);
+  assert.equal(await store.put(bytes, { signal: controller.signal }), hash);
 });
 
 async function bytesOf(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {

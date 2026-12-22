@@ -76,6 +76,8 @@ console.log(failed.length, report.passed); // 0 true
 
 `removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter.
 
+Every method also gets a trailing `options` with the caller's `signal` (`putStream` gets `{ size, signal }`, `share` gets `{ expiresInS, signal }`). Ignoring it is safe: the store rejects an aborted call with the signal's reason itself and errors the stream `source()` hands you, so a conforming backend never commits an aborted write, and adapters written for 1.1 work unchanged. Read `options.signal` to stop work early, such as passing it to a client.
+
 The store validates hashes, computes them on `put`, verifies every read and strips credentials from URIs. Do not repeat that work.
 
 Details that are easy to miss:
@@ -92,6 +94,7 @@ Without `putStream` and `getStream` the store holds each whole blob in memory. W
 
 - **Publish only after a clean end.** The body from `source()` errors with `hash_mismatch` at its end when the bytes are wrong. Write to a temporary key and move it into place, or use an upload that commits at the end and abort it on error. Bytes that appear under the key early are visible corruption.
 - **Call `source()` again to restart a write.** For a caller's own stream the second call throws, because it cannot be replayed. Let that error through.
+- **Stop on abort.** Remove the temporary key or abort the upload when `options.signal` aborts or the source stream errors, so nothing stays under the key.
 - **Pass errors along.** Use `pipeline` from `node:stream/promises` so a failure on one side closes the other.
 
 ## 3. Map errors to kinds
@@ -113,7 +116,8 @@ Keep secrets and signed URLs out of `message` and `details`.
 ## 4. Ask for credentials and use the given fetch
 
 - Need a secret? Call `await context.credential({ accepts: ["bearer"], operations: ["get", "has", "put"] })` in `open`. It returns the first answer from the caller's sources. Throw `unauthenticated` when it is `undefined`. Do not read environment variables or take secrets from the URI: the caller decides where secrets live.
-- Speak HTTP? Use `context.fetch`, not the global, so tests and proxies can replace it.
+- Speak HTTP? Use `context.fetch`, not the global, so tests and proxies can replace it. It fails a request that moves no bytes for `context.idleTimeoutMs` (default 30 s) with `unavailable`; a client of your own should honour that value.
+- Throw a timeout as `unavailable` with `details.timeoutMs`. Let an abort through as the signal's reason: it is not a `StoreError`.
 - Need a vendor SDK? Import it inside `open`, so apps that never use the scheme never load it.
 
 ## 5. Prove it
@@ -122,7 +126,7 @@ Keep secrets and signed URLs out of `message` and `details`.
 
 Run `runStoreSuite` in the project's own tests, as above, against an empty store it may write to. It needs no test framework. Assert `report.passed`, and print the failed checks' `name` and `error` when it is false.
 
-Read `report.skipped` as well, since a skipped check proves nothing. The suite stores about 1,000 small blobs and one of 12 MiB, and removes them at the end if the store can remove. Pass `place`, which writes raw bytes under a hash past the store; without it the suite cannot plant wrong bytes to see them caught, and cannot seed a read-only store. With `removeIf`, `place` must overwrite an existing blob and change its write time, `etag` or `generation` even when the bytes are the same: the suite expects `removeIf` to answer `changed` after it. Pass `credentialSources` or `fetch` when the adapter needs them.
+Read `report.skipped` as well, since a skipped check proves nothing. The suite stores about 1,000 small blobs and one of 12 MiB, and removes them at the end if the store can remove. Pass `place`, which writes raw bytes under a hash past the store; without it the suite cannot plant wrong bytes to see them caught, and cannot seed a read-only store. With `removeIf`, `place` must overwrite an existing blob and change its write time, `etag` or `generation` even when the bytes are the same: the suite expects `removeIf` to answer `changed` after it. Pass `credentialSources` or `fetch` when the adapter needs them. The suite also checks cancellation: an aborted signal rejects with its reason, an aborted `putStream` leaves nothing under the key, an aborted `getStream` or list ends with the reason, and an aborted `getFile` leaves the target untouched.
 
 If a check fails, fix the adapter:
 

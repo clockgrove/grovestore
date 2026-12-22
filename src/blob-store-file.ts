@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import {
   checkRemoveCondition,
   drain,
+  type CallOptions,
   type WriteIdentity,
   type OperationReport,
   type StoreAdapter,
@@ -113,11 +114,12 @@ async function syncFolder(path: string): Promise<void> {
 function openRoot(root: string): StoreBackend {
   const dir = join(root, "sha256");
 
-  async function makeFolder(): Promise<void> {
+  async function makeFolder(signal?: AbortSignal): Promise<void> {
     const first = await mkdir(dir, { recursive: true });
     if (first === undefined) return;
     const top = dirname(first);
     for (let path = dirname(dir); ; path = dirname(path)) {
+      signal?.throwIfAborted();
       await syncFolder(path);
       if (path === top || path === dirname(path)) return;
     }
@@ -125,16 +127,18 @@ function openRoot(root: string): StoreBackend {
 
   /** Whether the stored file holds the right bytes. If so its write time becomes now, so a sweep of
    * old blobs keeps it. False means the caller should write the file again. */
-  async function renew(hash: string): Promise<boolean> {
+  async function renew(hash: string, signal?: AbortSignal): Promise<boolean> {
     const target = join(dir, hash);
     let handle: FileHandle | undefined;
     try {
       handle = await open(target, "r+");
       const digest = createHash("sha256");
       for await (const chunk of handle.createReadStream({ autoClose: false })) {
+        signal?.throwIfAborted();
         digest.update(chunk as Uint8Array);
       }
       if (digest.digest("hex") !== hash) return false;
+      signal?.throwIfAborted();
       const now = new Date();
       await handle.utimes(now, now);
       await handle.sync();
@@ -145,6 +149,7 @@ function openRoot(root: string): StoreBackend {
       ];
       return mine.dev === named.dev && mine.ino === named.ino;
     } catch {
+      signal?.throwIfAborted();
       return false;
     } finally {
       await handle?.close();
@@ -152,33 +157,42 @@ function openRoot(root: string): StoreBackend {
   }
 
   /** Runs `write` with a temporary path to fill, or with none when the store already holds the blob. */
-  async function store(hash: string, write: (temp?: string) => Promise<void>): Promise<void> {
+  async function store(
+    hash: string,
+    write: (temp?: string) => Promise<void>,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const target = join(dir, hash);
     const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
     try {
-      await makeFolder();
-      if (await renew(hash)) {
+      signal?.throwIfAborted();
+      await makeFolder(signal);
+      if (await renew(hash, signal)) {
         await write();
       } else {
         await write(temp);
+        signal?.throwIfAborted();
         try {
           await rename(temp, target);
         } catch (error) {
           // Windows refuses to replace a file another process has open, such as the same blob
           // stored by another writer.
           if (!["EPERM", "EACCES", "EBUSY"].includes(codeOf(error) ?? "")) throw error;
-          if (!(await renew(hash))) throw error;
+          if (!(await renew(hash, signal))) throw error;
           await rm(temp, { force: true });
         }
       }
       await syncFolder(dir);
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {});
+      if (signal?.aborted) throw signal.reason;
       throw writeFailure(error, hash, dir);
     }
   }
 
-  async function* list() {
+  async function* list(options?: CallOptions) {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     let names: string[];
     try {
       names = await readdir(dir);
@@ -187,9 +201,13 @@ function openRoot(root: string): StoreBackend {
       if (code === "ENOENT" || code === "ENOTDIR") return;
       throw mapError(error, { path: dir });
     }
-    for (const name of names.filter((n) => HASH.test(n)).sort()) yield name;
+    for (const name of names.filter((n) => HASH.test(n)).sort()) {
+      signal?.throwIfAborted();
+      yield name;
+    }
   }
-  async function remove(hash: string) {
+  async function remove(hash: string, options?: CallOptions) {
+    options?.signal?.throwIfAborted();
     try {
       await unlink(join(dir, hash));
       return true;
@@ -202,7 +220,9 @@ function openRoot(root: string): StoreBackend {
 
   async function observeSized(
     hash: string,
+    signal?: AbortSignal,
   ): Promise<{ identity: WriteIdentity; size: number } | undefined> {
+    signal?.throwIfAborted();
     try {
       const info = await stat(join(dir, hash), { bigint: true });
       if (!info.isFile()) return;
@@ -219,12 +239,13 @@ function openRoot(root: string): StoreBackend {
     }
   }
 
-  async function observe(hash: string): Promise<WriteIdentity | undefined> {
-    return (await observeSized(hash))?.identity;
+  async function observe(hash: string, signal?: AbortSignal): Promise<WriteIdentity | undefined> {
+    return (await observeSized(hash, signal))?.identity;
   }
 
   return {
-    async describe() {
+    async describe(options) {
+      options?.signal?.throwIfAborted();
       const read = await probe(dir, constants.R_OK | constants.X_OK);
       const write = await probe(dir, constants.W_OK | constants.X_OK);
       const report = (state: "allowed" | "denied"): OperationReport => ({
@@ -240,14 +261,17 @@ function openRoot(root: string): StoreBackend {
       };
       return { identity: identity(), auth: "local", operations };
     },
-    async get(hash) {
+    async get(hash, options) {
+      const signal = options?.signal;
       try {
-        return new Uint8Array(await readFile(join(dir, hash)));
+        return new Uint8Array(await readFile(join(dir, hash), { signal }));
       } catch (error) {
+        if (signal?.aborted) throw signal.reason;
         throw mapError(error, { hash });
       }
     },
-    async has(hash) {
+    async has(hash, options) {
+      options?.signal?.throwIfAborted();
       try {
         return (await stat(join(dir, hash))).isFile();
       } catch (error) {
@@ -256,7 +280,8 @@ function openRoot(root: string): StoreBackend {
         throw mapError(error, { hash });
       }
     },
-    async stat(hash) {
+    async stat(hash, options) {
+      options?.signal?.throwIfAborted();
       try {
         // bigint, as in observe, so the write time matches listEntries'.
         const info = await stat(join(dir, hash), { bigint: true });
@@ -266,55 +291,96 @@ function openRoot(root: string): StoreBackend {
         throw mapError(error, { hash });
       }
     },
-    async put(hash, bytes) {
-      await store(hash, async (temp) => {
-        if (temp) await writeFile(temp, bytes, { flag: "wx", flush: true });
-      });
+    async put(hash, bytes, options) {
+      const signal = options?.signal;
+      await store(
+        hash,
+        async (temp) => {
+          if (temp) await writeFile(temp, bytes, { flag: "wx", flush: true, signal });
+        },
+        signal,
+      );
     },
-    async putStream(hash, source) {
-      await store(hash, async (temp) => {
-        // Even a held key reads the verified stream to its end, so a difference still fails hash_mismatch.
-        if (!temp) return drain(source());
-        await pipeline(
-          Readable.fromWeb(source() as NodeReadableStream<Uint8Array>),
-          createWriteStream(temp, { flags: "wx", flush: true }),
-        );
-      });
+    async putStream(hash, source, options) {
+      const signal = options.signal;
+      await store(
+        hash,
+        async (temp) => {
+          // Even a held key reads the verified stream to its end, so a difference still fails hash_mismatch.
+          if (!temp) return drain(source());
+          const out = createWriteStream(temp, { flags: "wx", flush: true });
+          try {
+            await pipeline(Readable.fromWeb(source() as NodeReadableStream<Uint8Array>), out, {
+              signal,
+            });
+          } catch (error) {
+            // The lazy open may still create the file; let it finish before store() removes it.
+            if (!out.closed) await new Promise<void>((done) => out.once("close", () => done()));
+            throw error;
+          }
+        },
+        signal,
+      );
     },
-    async getStream(hash) {
+    async getStream(hash, options) {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
       let handle: FileHandle;
       try {
         handle = await open(join(dir, hash), "r");
       } catch (error) {
         throw mapError(error, { hash });
       }
-      return Readable.toWeb(handle.createReadStream()) as ReadableStream<Uint8Array>;
+      if (signal?.aborted) {
+        await handle.close();
+        throw signal.reason;
+      }
+      const stream = handle.createReadStream();
+      if (signal) {
+        const onAbort = () => stream.destroy(signal.reason as Error);
+        signal.addEventListener("abort", onAbort, { once: true });
+        stream.once("close", () => signal.removeEventListener("abort", onAbort));
+      }
+      return Readable.toWeb(stream) as ReadableStream<Uint8Array>;
     },
-    async getRange(hash, { offset, length }) {
+    async getRange(hash, { offset, length }, options) {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
       let handle: FileHandle;
       try {
         handle = await open(join(dir, hash), "r");
       } catch (error) {
         throw mapError(error, { hash });
+      }
+      if (signal?.aborted) {
+        await handle.close();
+        throw signal.reason;
       }
       const end = length === undefined ? undefined : offset + length - 1;
       const stream = handle.createReadStream({ start: offset, end });
+      if (signal) {
+        const onAbort = () => stream.destroy(signal.reason as Error);
+        signal.addEventListener("abort", onAbort, { once: true });
+        stream.once("close", () => signal.removeEventListener("abort", onAbort));
+      }
       return { stream: Readable.toWeb(stream) as ReadableStream<Uint8Array>, start: offset };
     },
     list,
     remove,
-    async *listEntries() {
-      for await (const hash of list()) {
-        const seen = await observeSized(hash);
+    async *listEntries(options) {
+      for await (const hash of list(options)) {
+        const seen = await observeSized(hash, options?.signal);
         if (seen) yield { hash, identity: seen.identity, size: seen.size };
       }
     },
-    async removeIf(hash, condition) {
-      const current = await observe(hash);
+    async removeIf(hash, condition, options) {
+      const current = await observe(hash, options?.signal);
       if (!current) return { status: "kept", reason: "missing" };
       const reason = checkRemoveCondition(current, condition);
       if (reason) return { status: "kept", reason };
-      return (await remove(hash)) ? { status: "removed" } : { status: "kept", reason: "missing" };
+      return (await remove(hash, options))
+        ? { status: "removed" }
+        : { status: "kept", reason: "missing" };
     },
   };
 }

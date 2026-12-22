@@ -74,6 +74,8 @@ Set `expiresAt` on a temporary `key`. The `s3` store then asks the source again 
 
 Any answer may carry `operations`, such as `["get", "has"]` for a read-only key. `describe()` then reports the rest as `denied` before a call is made. It informs the app and enforces nothing; the bucket's own policy does that.
 
+On `s3`, `az` and `gs` a request that sends and receives no bytes for 30 s fails `unavailable` with `details.timeoutMs`; a slow transfer that keeps moving bytes is not cut off. Change the limit with `openBlobStore(uri, { idleTimeoutMs })` or `new StoreRegistry({ idleTimeoutMs })`, and pass `{ signal }` to any call to cancel it or bound its whole time. An aborted upload leaves nothing under the key: `s3` aborts its multipart upload, `gs` cancels its resumable session and `az` commits no block list.
+
 ## Reuse one setup for many stores
 
 `openBlobStore` builds its adapters each time. An app that opens several stores registers its sources once:

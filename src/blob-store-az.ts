@@ -1,14 +1,24 @@
+import http from "node:http";
+import https from "node:https";
+import type { Socket } from "node:net";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
 import type {
   ByteRange,
+  CallOptions,
   RangeRead,
   StoreAdapter,
   StoreErrorKind,
   StreamSource,
 } from "./blob-store.ts";
-import { collect, drain, StoreError } from "./blob-store.ts";
+import {
+  ABORT_SETTLE_MS,
+  collect,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  drain,
+  StoreError,
+} from "./blob-store.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
@@ -55,7 +65,23 @@ function parseUri(uri: URL) {
   }
 }
 
-export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
+const IDLE_CODE = "IDLE_TIMEOUT";
+
+/** Finds the idle-timeout error a destroyed socket left in `error` or its causes. */
+function idleCause(error: unknown): boolean {
+  for (let e = error, n = 0; e && typeof e === "object" && n < 5; n++) {
+    if ((e as { code?: unknown }).code === IDLE_CODE) return true;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/**
+ * `endpoint` replaces https://account.blob.core.windows.net; tests point it at a local server.
+ * Without `httpClient` the SDK's own Node client runs on an agent whose sockets are destroyed after `idleTimeoutMs`
+ * without a byte in either direction; the SDK's per-try timeout would instead cap a slow but live transfer.
+ */
+export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): StoreAdapter {
   return {
     scheme: "az",
     async open(uri, context) {
@@ -86,18 +112,70 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
             },
           },
         );
-      const url = new URL(`https://${account}.blob.core.windows.net/${container}`);
+      const url = new URL(`${endpoint ?? `https://${account}.blob.core.windows.net`}/${container}`);
+      const idleTimeoutMs = context.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+      const agent =
+        url.protocol === "http:"
+          ? new http.Agent({ keepAlive: true })
+          : new https.Agent({ keepAlive: true });
+      const idled = new WeakSet<Socket>();
+      const connect = (agent as unknown as { createConnection: (...a: unknown[]) => Socket })
+        .createConnection;
+      (agent as unknown as { createConnection: (...a: unknown[]) => Socket }).createConnection = (
+        ...args
+      ) => {
+        const socket = connect.apply(agent, args);
+        socket.setTimeout(idleTimeoutMs);
+        // A destroyed pooled socket has no request to report to; an active one reports through its request.
+        socket.on("error", () => {});
+        socket.once("timeout", () => {
+          idled.add(socket);
+          socket.destroy(
+            Object.assign(new Error("no bytes moved within the idle limit"), { code: IDLE_CODE }),
+          );
+        });
+        return socket;
+      };
+      const idleFactory = {
+        create: (next: { sendRequest(r: never): unknown }) => ({
+          sendRequest(request: { agent?: unknown }) {
+            request.agent ??= agent;
+            return Promise.resolve(next.sendRequest(request as never)).then((response) => {
+              const message = (response as { readableStreamBody?: unknown } | undefined)
+                ?.readableStreamBody as (Readable & { socket?: Socket | null }) | undefined;
+              // Time passes unmeasured while the consumer holds the body paused; only a body being read can go idle.
+              if (message && typeof message.pause === "function") {
+                const arm = (ms: number) => message.socket?.setTimeout(ms);
+                message.on("pause", () => arm(0));
+                message.on("resume", () => arm(idleTimeoutMs));
+              }
+              return response;
+            });
+          },
+        }),
+      };
+      const pipelineFor = (credential: Parameters<typeof sdk.newPipeline>[0]) => {
+        const pipeline = sdk.newPipeline(credential, { httpClient });
+        pipeline.factories.push(idleFactory as never);
+        return new sdk.ContainerClient(url.href, pipeline);
+      };
       const federated = answer.kind === "identity";
       const identity =
         answer.identity ??
         (federated ? "DefaultAzureCredential" : answer.kind === "accountKey" ? account : "sas");
-      const fail = (kind: StoreErrorKind, operation: string, status?: number, code?: string) => {
+      const fail = (
+        kind: StoreErrorKind,
+        operation: string,
+        status?: number,
+        code?: string,
+        timeoutMs?: number,
+      ) => {
         const hint =
           federated && kind === "expired"
             ? ". Restore the Azure platform identity or sign in again with az login"
             : "";
         return new StoreError(kind, `${kind} (${operation} on ${store} as ${identity})${hint}`, {
-          details: { store, operation, identity, status, code },
+          details: { store, operation, identity, status, code, timeoutMs },
         });
       };
       let expiry = "expiresAt" in answer ? answer.expiresAt?.getTime() : undefined;
@@ -132,7 +210,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
               }
             },
           };
-          return new sdk.ContainerClient(url.href, credential, { httpClient });
+          return pipelineFor(credential);
         } catch (error) {
           if (error instanceof StoreError) throw error;
           throw fail(operation === "open" ? "credential_failed" : "expired", operation);
@@ -142,28 +220,32 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
       if (federated) {
         client = await identityClient("open");
       } else if (answer.kind === "accountKey" && answer.accountKey) {
-        client = new sdk.ContainerClient(
-          url.href,
-          new sdk.StorageSharedKeyCredential(account, answer.accountKey),
-          { httpClient },
-        );
+        client = pipelineFor(new sdk.StorageSharedKeyCredential(account, answer.accountKey));
       } else if (answer.kind === "sas" && answer.token) {
         url.search = answer.token;
         if (!url.searchParams.get("sig")) throw invalid();
         const se = url.searchParams.get("se");
         if (se !== null) expiry = Math.min(expiry ?? Infinity, Date.parse(se));
-        client = new sdk.ContainerClient(url.href, new sdk.AnonymousCredential(), { httpClient });
+        client = pipelineFor(new sdk.AnonymousCredential());
       } else {
         throw invalid();
       }
       if (expiry !== undefined && !Number.isFinite(expiry)) throw invalid();
       checkExpiry("open");
       const blob = (hash: string) => client.getBlockBlobClient(`${prefix}/${hash}`);
-      async function run<T>(operation: string, call: () => Promise<T>): Promise<T> {
+      async function run<T>(
+        operation: string,
+        signal: AbortSignal | undefined,
+        call: () => Promise<T>,
+      ): Promise<T> {
+        signal?.throwIfAborted();
         checkExpiry(operation);
         try {
           return await call();
         } catch (error) {
+          if (signal?.aborted) throw signal.reason;
+          if (idleCause(error))
+            throw fail("unavailable", operation, undefined, undefined, idleTimeoutMs);
           if (error instanceof StoreError) {
             if (federated && error.kind === "expired") throw fail("expired", operation);
             throw error;
@@ -190,19 +272,56 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
           throw fail("unavailable", operation, status, code);
         }
       }
-      const getStream = (hash: string) =>
-        run("get", async () => {
-          const { readableStreamBody } = await blob(hash).download();
-          if (!readableStreamBody) throw fail("unavailable", "get");
-          return Readable.toWeb(readableStreamBody as Readable, {
-            strategy: { highWaterMark: 1 },
-          }) as ReadableStream<Uint8Array>;
+      /** Hands a download's body on as a web stream that fails with the abort's reason or an idle-timeout error. */
+      const webBody = (readableStreamBody: unknown, signal: AbortSignal | undefined) => {
+        const body = readableStreamBody as Readable;
+        // The SDK's retriable wrapper reports a destroyed socket as a bare AbortError, so ask the socket.
+        const socket = (body as unknown as { source?: { socket?: Socket | null } }).source?.socket;
+        const abort = () => body.destroy(signal?.reason);
+        if (signal?.aborted) abort();
+        else signal?.addEventListener("abort", abort, { once: true });
+        body.once("close", () => signal?.removeEventListener("abort", abort));
+        const mapped = new Readable({
+          read: () => body.resume(),
+          destroy: (error, done) => {
+            body.destroy();
+            done(error);
+          },
         });
-      const getRange = async (hash: string, { offset, length }: ByteRange): Promise<RangeRead> => {
-        const read = await run("get", async () => {
+        body.on("data", (chunk) => {
+          if (!mapped.push(chunk)) body.pause();
+        });
+        body.once("end", () => mapped.push(null));
+        body.once("error", (error) => {
+          mapped.destroy(
+            signal?.aborted
+              ? signal.reason
+              : idleCause(error) || (socket && idled.has(socket))
+                ? fail("unavailable", "get", undefined, undefined, idleTimeoutMs)
+                : error,
+          );
+        });
+        return Readable.toWeb(mapped, {
+          strategy: { highWaterMark: 1 },
+        }) as ReadableStream<Uint8Array>;
+      };
+      const getStream = (hash: string, { signal }: CallOptions = {}) =>
+        run("get", signal, async () => {
+          const { readableStreamBody } = await blob(hash).download(0, undefined, {
+            abortSignal: signal,
+          });
+          if (!readableStreamBody) throw fail("unavailable", "get");
+          return webBody(readableStreamBody, signal);
+        });
+      const getRange = async (
+        hash: string,
+        { offset, length }: ByteRange,
+        { signal }: CallOptions = {},
+      ): Promise<RangeRead> => {
+        const read = await run("get", signal, async () => {
           let download: Awaited<ReturnType<ReturnType<typeof blob>["download"]>>;
           try {
-            download = await blob(hash).download(offset, length);
+            download = await blob(hash).download(offset, length, { abortSignal: signal });
           } catch (error) {
             if (sdk.isRestError(error) && error.statusCode === 416) return undefined;
             throw error;
@@ -210,33 +329,39 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
           if (!download.readableStreamBody) throw fail("unavailable", "get");
           const first = /^bytes (\d+)-/.exec(download.contentRange ?? "")?.[1];
           return {
-            stream: Readable.toWeb(download.readableStreamBody as Readable, {
-              strategy: { highWaterMark: 1 },
-            }) as ReadableStream<Uint8Array>,
+            stream: webBody(download.readableStreamBody, signal),
             start: first === undefined ? 0 : Number(first),
           };
         });
         return read ?? { stream: new Blob([]).stream(), start: offset };
       };
       /** Whether the container holds a blob of this size; false when it cannot tell. */
-      const holds = async (hash: string, size: number) => {
+      const holds = async (hash: string, size: number, abortSignal?: AbortSignal) => {
         try {
-          return (await blob(hash).getProperties()).contentLength === size;
+          return (await blob(hash).getProperties({ abortSignal })).contentLength === size;
         } catch {
           return false;
         }
       };
-      const putStream = (hash: string, source: StreamSource, { size }: { size: number }) =>
-        run("put", async () => {
+      const putStream = (
+        hash: string,
+        source: StreamSource,
+        { size, signal }: { size: number; signal?: AbortSignal },
+      ) =>
+        run("put", signal, async () => {
           // Above one block, ask first: a held name is refused only after every block was sent.
-          if (size > BLOCK_BYTES && (await holds(hash, size))) return drain(source());
+          if (size > BLOCK_BYTES && (await holds(hash, size, signal))) return drain(source());
           const body = Readable.fromWeb(source() as NodeWebStream<Uint8Array>);
           try {
             // The SDK stages private blocks and commits the block list only after clean EOF.
             await blob(hash).uploadStream(body, BLOCK_BYTES, 2, {
+              abortSignal: signal,
               conditions: { ifNoneMatch: "*" },
             });
           } catch (error) {
+            // The commit may have landed before the abort took effect: a blob of this size under the name is success.
+            if (signal?.aborted && (await holds(hash, size, AbortSignal.timeout(ABORT_SETTLE_MS))))
+              return;
             if (
               sdk.isRestError(error) &&
               ((error.statusCode === 412 && error.code === "ConditionNotMet") ||
@@ -256,23 +381,26 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
             expiresAt: expiry === undefined ? undefined : new Date(expiry),
           };
         },
-        has: (hash) => run("has", () => blob(hash).exists()),
-        stat: (hash) =>
-          run("stat", async () => {
-            const { contentLength, lastModified } = await blob(hash).getProperties();
+        has: (hash, { signal } = {}) =>
+          run("has", signal, () => blob(hash).exists({ abortSignal: signal })),
+        stat: (hash, { signal } = {}) =>
+          run("stat", signal, async () => {
+            const { contentLength, lastModified } = await blob(hash).getProperties({
+              abortSignal: signal,
+            });
             if (contentLength === undefined) throw new Error("The store reported no size");
             return { size: contentLength, modifiedAt: lastModified?.getTime() };
           }),
         getStream,
         getRange,
-        async get(hash) {
-          return collect(await getStream(hash));
+        async get(hash, options) {
+          return collect(await getStream(hash, options));
         },
         putStream,
         put: federated
-          ? async (hash, bytes) => {
+          ? async (hash, bytes, options) => {
               const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
-              const size = { size: bytes.byteLength };
+              const size = { size: bytes.byteLength, signal: options?.signal };
               try {
                 await putStream(hash, source, size);
               } catch (error) {

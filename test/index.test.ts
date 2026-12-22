@@ -5,6 +5,7 @@ import type {
   AuthKind,
   BlobStat,
   BlobStore,
+  CallOptions,
   CredentialAnswer,
   CredentialKind,
   CredentialRequest,
@@ -35,6 +36,7 @@ export type ExportedTypes = [
   AuthKind,
   BlobStat,
   BlobStore,
+  CallOptions,
   CredentialAnswer,
   CredentialKind,
   CredentialRequest,
@@ -61,6 +63,7 @@ export type ExportedTypes = [
 
 test("the package entry exports the documented runtime values", async () => {
   assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
+    "DEFAULT_IDLE_TIMEOUT_MS",
     "SDK_PACKAGES",
     "STORE_ERROR_KINDS",
     "STORE_OPERATIONS",

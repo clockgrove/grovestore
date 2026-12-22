@@ -7,6 +7,7 @@ import {
   type BlobStore,
   type ByteRange,
   type CredentialSource,
+  isStoreError,
   STORE_ERROR_KINDS,
   STORE_OPERATIONS,
   type StoreAdapter,
@@ -48,19 +49,19 @@ export function withStoreFaults(
         ...(backend.shareMaxExpiresInS === undefined
           ? {}
           : { shareMaxExpiresInS: backend.shareMaxExpiresInS }),
-        async describe() {
+        async describe(options) {
           check({ operation: "describe" });
-          return backend.describe();
+          return backend.describe(options);
         },
-        async get(hash) {
+        async get(hash, options) {
           const error = fault({ operation: "get", hash });
           if (error?.kind === "hash_mismatch") return corrupted(backend, hash);
           if (error) throw error;
-          return backend.get(hash);
+          return backend.get(hash, options);
         },
-        async has(hash) {
+        async has(hash, options) {
           check({ operation: "has", hash });
-          return backend.has(hash);
+          return backend.has(hash, options);
         },
       };
       const {
@@ -76,9 +77,9 @@ export function withStoreFaults(
         share,
       } = backend;
       if (stat) {
-        wrapped.stat = async (hash) => {
+        wrapped.stat = async (hash, options) => {
           check({ operation: "has", hash });
-          return stat.call(backend, hash);
+          return stat.call(backend, hash, options);
         };
       }
       if (putStream) {
@@ -88,7 +89,7 @@ export function withStoreFaults(
         };
       }
       if (getStream) {
-        wrapped.getStream = async (hash) => {
+        wrapped.getStream = async (hash, options) => {
           const error = fault({ operation: "get", hash });
           if (error?.kind === "hash_mismatch") {
             return new ReadableStream<Uint8Array>({
@@ -100,43 +101,43 @@ export function withStoreFaults(
             });
           }
           if (error) throw error;
-          return getStream.call(backend, hash);
+          return getStream.call(backend, hash, options);
         };
       }
       if (getRange) {
-        wrapped.getRange = async (hash, range) => {
+        wrapped.getRange = async (hash, range, options) => {
           check({ operation: "get", hash });
-          return getRange.call(backend, hash, range);
+          return getRange.call(backend, hash, range, options);
         };
       }
       if (put) {
-        wrapped.put = async (hash, bytes) => {
+        wrapped.put = async (hash, bytes, options) => {
           check({ operation: "put", hash });
-          return put.call(backend, hash, bytes);
+          return put.call(backend, hash, bytes, options);
         };
       }
       if (list) {
-        wrapped.list = async function* () {
+        wrapped.list = async function* (options) {
           check({ operation: "list" });
-          yield* list.call(backend);
+          yield* list.call(backend, options);
         };
       }
       if (listEntries) {
-        wrapped.listEntries = async function* () {
+        wrapped.listEntries = async function* (options) {
           check({ operation: "list" });
-          yield* listEntries.call(backend);
+          yield* listEntries.call(backend, options);
         };
       }
       if (removeIf) {
-        wrapped.removeIf = async (hash, condition) => {
+        wrapped.removeIf = async (hash, condition, options) => {
           check({ operation: "remove", hash });
-          return removeIf.call(backend, hash, condition);
+          return removeIf.call(backend, hash, condition, options);
         };
       }
       if (remove) {
-        wrapped.remove = async (hash) => {
+        wrapped.remove = async (hash, options) => {
           check({ operation: "remove", hash });
-          return remove.call(backend, hash);
+          return remove.call(backend, hash, options);
         };
       }
       if (share) {
@@ -264,6 +265,34 @@ async function rejectsWith(kind: StoreErrorKind, what: string, run: () => Promis
   }
   throw new Error(`${what} did not reject, expected ${kind}`);
 }
+
+/** What a call that was aborted with `reason` must reject with: that very value, not a StoreError. */
+async function rejectsWithReason(reason: unknown, what: string, run: () => Promise<unknown>) {
+  try {
+    await run();
+  } catch (error) {
+    assert(error === reason, `${what} rejected with ${String(error)}, not the abort reason`);
+    assert(!isStoreError(error), `${what} rejected with a StoreError`);
+    return;
+  }
+  throw new Error(`${what} did not reject after the abort`);
+}
+
+const within = async <T>(ms: number, what: string, work: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${what} did not settle within ${ms} ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const CANCEL_BOUND_MS = 2000;
 
 const AUTHS = [
   "none",
@@ -826,6 +855,180 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
               "getFile left a temporary file after a mismatch",
             );
           }
+        } finally {
+          await rm(folder, { recursive: true, force: true });
+        }
+      },
+    ],
+    [
+      "abort before the call",
+      async () => {
+        const store = await open();
+        const reason = new Error("aborted before the call");
+        const signal = AbortSignal.abort(reason);
+        const bytes = dataFor("abort before the call", 32);
+        const hash = sha256(bytes);
+        written.add(hash);
+        const canPut = await putSupported(store);
+        const calls: [string, () => Promise<unknown>][] = [
+          ["describe", () => store.describe({ signal })],
+          ["get", () => store.get(hash, { signal })],
+          ["has", () => store.has(hash, { signal })],
+          ["stat", () => store.stat(hash, { signal })],
+          ["getStream", () => store.getStream(hash, { signal })],
+          ["getFile", () => store.getFile(hash, join(tmpdir(), "grovestore-never"), { signal })],
+        ];
+        if (canPut) {
+          calls.push(
+            ["put", () => store.put(bytes, { signal })],
+            [
+              "putStream",
+              () => store.putStream(hash, streamOf(bytes), { size: bytes.length, signal }),
+            ],
+            ["putFile", () => store.putFile(join(tmpdir(), "grovestore-never"), { signal })],
+          );
+        }
+        const { getRangeUnverified, list, listEntries, remove, removeIf, share } = store;
+        if (getRangeUnverified) {
+          calls.push([
+            "getRangeUnverified",
+            () => getRangeUnverified.call(store, hash, { offset: 0 }, { signal }),
+          ]);
+        }
+        if (list) {
+          calls.push([
+            "list",
+            async () => {
+              for await (const _ of list.call(store, { signal }));
+            },
+          ]);
+        }
+        if (listEntries) {
+          calls.push([
+            "listEntries",
+            async () => {
+              for await (const _ of listEntries.call(store, { signal }));
+            },
+          ]);
+        }
+        if (remove) calls.push(["remove", () => remove.call(store, hash, { signal })]);
+        if (removeIf) {
+          calls.push([
+            "removeIf",
+            () => removeIf.call(store, hash, { notWrittenAfter: Number.MAX_VALUE }, { signal }),
+          ]);
+        }
+        if (share) calls.push(["share", () => share.call(store, hash, { expiresInS: 60, signal })]);
+        for (const [name, run] of calls) {
+          await rejectsWithReason(reason, `${name} with an aborted signal`, run);
+        }
+        assert((await store.has(hash)) === false, "an aborted put left the key visible");
+      },
+    ],
+    [
+      "abort put stream",
+      async () => {
+        const store = await open();
+        if (!(await putSupported(store))) throw new Skip("the store accepts no put");
+        const bytes = dataFor("abort put stream", 256 * 1024);
+        const hash = sha256(bytes);
+        written.add(hash);
+        const controller = new AbortController();
+        const reason = new Error("aborted during putStream");
+        const source = pausedStream(bytes, async () => {
+          controller.abort(reason);
+          await new Promise(() => {});
+        });
+        await within(
+          CANCEL_BOUND_MS,
+          "an aborted putStream",
+          rejectsWithReason(reason, "putStream aborted mid-way", () =>
+            store.putStream(hash, source, { size: bytes.length, signal: controller.signal }),
+          ),
+        );
+        assert((await store.has(hash)) === false, "the key is visible after an aborted putStream");
+      },
+    ],
+    [
+      "abort get stream",
+      async () => {
+        const store = await open();
+        const bytes = dataFor("abort get stream", 4 * 1024 * 1024);
+        const hash = await seed(store, bytes);
+        const controller = new AbortController();
+        const reason = new Error("aborted during getStream");
+        const reader = (await store.getStream(hash, { signal: controller.signal })).getReader();
+        const pending = reader.read();
+        controller.abort(reason);
+        await within(
+          CANCEL_BOUND_MS,
+          "reading an aborted getStream",
+          rejectsWithReason(reason, "reading an aborted getStream", async () => {
+            await pending;
+            for (;;) {
+              if ((await reader.read()).done) return;
+            }
+          }),
+        );
+      },
+    ],
+    [
+      "abort list",
+      async () => {
+        const store = await open();
+        const { list, listEntries } = store;
+        if (!list && !listEntries) throw new Skip("the store offers no list");
+        await seed(store, dataFor("abort list 1", 20));
+        await seed(store, dataFor("abort list 2", 21));
+        const listings: [string, (options: { signal: AbortSignal }) => AsyncIterable<unknown>][] =
+          [];
+        if (list) listings.push(["list", (o) => list.call(store, o)]);
+        if (listEntries) listings.push(["listEntries", (o) => listEntries.call(store, o)]);
+        for (const [name, start] of listings) {
+          const controller = new AbortController();
+          const reason = new Error(`aborted during ${name}`);
+          await within(
+            CANCEL_BOUND_MS,
+            `an aborted ${name}`,
+            rejectsWithReason(reason, `${name} aborted mid-iteration`, async () => {
+              let seen = 0;
+              for await (const _ of start({ signal: controller.signal })) {
+                if (++seen === 1) controller.abort(reason);
+              }
+            }),
+          );
+        }
+      },
+    ],
+    [
+      "abort get file",
+      async () => {
+        const store = await open();
+        const bytes = dataFor("abort get file", 4 * 1024 * 1024);
+        const hash = await seed(store, bytes);
+        const folder = await mkdtemp(join(tmpdir(), "grovestore-suite-"));
+        try {
+          const target = join(folder, "target");
+          const before = dataFor("abort get file before", 16);
+          await writeFile(target, before);
+          const controller = new AbortController();
+          const reason = new Error("aborted during getFile");
+          const pending = store.getFile(hash, target, { signal: controller.signal });
+          controller.abort(reason);
+          await within(
+            CANCEL_BOUND_MS,
+            "an aborted getFile",
+            rejectsWithReason(reason, "getFile aborted mid-way", () => pending),
+          );
+          assert(
+            same(new Uint8Array(await readFile(target)), before),
+            "an aborted getFile changed the target",
+          );
+          const names = await readdir(folder);
+          assert(
+            !names.some((name) => name.endsWith(".tmp")),
+            "an aborted getFile left a temporary file",
+          );
         } finally {
           await rm(folder, { recursive: true, force: true });
         }
