@@ -260,14 +260,15 @@ Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whol
 
 ## Documentation
 
-| Doc                                | What it covers                                                                                                                                                              |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, combining stores (fallback, cache, tiered), streaming, sharing, files with names, `describe()`, errors and credential sources      |
-| [Recipes](docs/recipes.md)         | copy between stores, fall back to a copy, read through a cache, keep large blobs in another store, accept hashed uploads, read from a CDN, scoped keys, test error handling |
-| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                                                                                    |
-| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                                                                   |
-| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                                                                           |
-| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                                                                                 |
+| Doc                                  | What it covers                                                                                                                                                              |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Concepts](docs/concepts.md)         | blobs and hashes, store URIs, integrity, combining stores (fallback, cache, tiered), streaming, sharing, files with names, `describe()`, errors and credential sources      |
+| [Recipes](docs/recipes.md)           | copy between stores, fall back to a copy, read through a cache, keep large blobs in another store, accept hashed uploads, read from a CDN, scoped keys, test error handling |
+| [App database](docs/app-database.md) | a name for the latest blob, reference counts, erasing a person's files, search chunks and imports, kept in SQLite beside the blobs                                          |
+| [Adapters](docs/adapters.md)         | all six built-in adapters in detail; write your own adapter and prove it                                                                                                    |
+| [Git LFS](docs/git-lfs.md)           | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                                                                   |
+| [API reference](docs/reference.md)   | every export, method, option, type and error kind                                                                                                                           |
+| [Example app](examples/blob-store)   | a command-line program that stores a file and reads it back                                                                                                                 |
 
 ## Agent skills
 

@@ -305,6 +305,10 @@ await store.get(hash).catch((error) => {
 
 `readStoreEvents(notification, { store })` turns an S3, R2, Google Cloud or Azure notification (a queue message, an SNS or Pub/Sub body, a Lambda event, a Queues batch) into `StoreEvent`s: `id`, `action` (`stored` or `removed`), `source`, `time` and the `hash` or `name` that changed. `receiveStoreEvents(request, { store, ... })` does the same for a webhook `Request` after checking an SNS signature or a Pub/Sub token, and sets `reply`, `replyHeaders` or `subscribeUrl` for a handshake. Delivery is at least once and unordered, so skip an `id` you have seen. Setup for each provider is in the [recipe](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#react-when-files-change).
 
+## Records in your own database
+
+GroveStore keeps bytes by hash. Names, owners, reference counts and search indexes belong in your app's database, and the recipes keep them in SQLite through `node:sqlite` with no extra dependency. Recipes: [keep a name that points to the latest blob](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#keep-a-name-that-points-to-the-latest-blob), [count references and delete at zero](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#count-references-and-delete-at-zero), [erase one person's files](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#erase-one-persons-files), [keep search chunks beside their source](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#keep-search-chunks-beside-their-source) and [import a file from a drive-style service](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#import-a-file-from-a-drive-style-service).
+
 ## Go deeper
 
 - Worked programs (copy between stores, fallback to a copy, read-through cache, tiered stores, hashed uploads, CDN reads): [recipes](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md)

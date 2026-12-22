@@ -2,6 +2,8 @@
 
 Task-sized examples. Each one is a complete program in TypeScript: save it as `recipe.mts` and run `node recipe.mts` (Node runs TypeScript directly). The `s3://` recipes need the AWS SDK peer dependencies and the `R2_*` environment variables from [Move from a folder to a bucket](../README.md#move-from-a-folder-to-a-bucket).
 
+For names, reference counts, erasing a person's files, search chunks and imports kept in your app's own database, see [Recipes for your app's database](app-database.md).
+
 - [Copy every blob to another store](#copy-every-blob-to-another-store)
 - [Sweep blobs no record uses](#sweep-blobs-no-record-uses)
 - [Erase a person's file for good](#erase-a-persons-file-for-good)
