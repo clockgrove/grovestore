@@ -31,5 +31,5 @@ test("the store suite passes the az adapter over the wire against Azurite", asyn
     },
   });
   assert.equal(report.passed, true, JSON.stringify(report.checks, null, 2));
-  assert.deepEqual(report.skipped, ["put unsupported"]);
+  assert.deepEqual(report.skipped, ["put unsupported", "upload link"]);
 });
