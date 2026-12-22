@@ -139,6 +139,7 @@ On `s3`, `az` and `gs` a request that sends and receives no bytes for 30 s fails
 `vercel-blob` offers `put`, `get`, `has`, `stat`, `list`, `remove` and `removeIf`, streaming both ways in flat memory: one request up to 100 MiB, 8 MiB multipart parts above that, and nothing shows under the key unless the whole upload succeeded. It is registered by the main entry only, not the core (Workers) entry.
 
 - No `share` and no `uploadLink` (`describe()` reports them `unsupported`). Stream the blob through your own route, or use `s3`.
+- No files with names: `openFiles` and the `grovestore` file commands fail `unsupported`. Keep the hash and the name in the app's database.
 - `list({ after })` does not resume. The `fetch` and `idleTimeoutMs` options do not apply: the SDK uses the global fetch and retries up to 10 times (`VERCEL_BLOB_RETRIES` sets the count). `put({ refresh: true })` re-uploads the bytes.
 - Limits: a blob up to 5 TB, a pathname up to 950 characters, list pages of up to 1000. Vercel's CDN may serve an overwritten or deleted blob for up to 60 seconds.
 - A public store serves `https://<store id>.public.blob.vercel-storage.com/<pathname>` to anyone, and the hash pathname is guessable from the content. Prefer a private store for anything not meant to be public; private blobs need the token.

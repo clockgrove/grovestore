@@ -473,6 +473,7 @@ test("credentials come from the environment, a profile or the platform identity"
     "AWS_PROFILE",
     "AZURE_STORAGE_KEY",
     "AZURE_STORAGE_SAS_TOKEN",
+    "BLOB_READ_WRITE_TOKEN",
   ];
   const saved = names.map((name) => [name, process.env[name]] as const);
   const ask = (scheme: string, vars: Record<string, string>) => {
@@ -496,7 +497,11 @@ test("credentials come from the environment, a profile or the platform identity"
       kind: "sas",
       token: "t",
     });
-    for (const scheme of ["s3", "az", "gs"]) {
+    assert.deepEqual(await ask("vercel-blob", { BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_a_b" }), {
+      kind: "bearer",
+      token: "vercel_blob_rw_a_b",
+    });
+    for (const scheme of ["s3", "az", "gs", "vercel-blob"]) {
       assert.deepEqual(await ask(scheme, {}), { kind: "identity" });
     }
   } finally {

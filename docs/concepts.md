@@ -170,7 +170,7 @@ Files add records under `metadata/`, beside the blobs under `sha256/`:
 - `metadata/hashes/<hash>/<expiry>/<id>`: an empty marker per entry. It is written after the file and before the entry, so a crash between the two leaves at worst a marker with no entry and never an entry whose file is missing. A `put` whose entry write fails or is aborted keeps its marker, because the write may still land. A default sweep reads listings only and counts a marker with no expiry as a live entry, so a marker with no entry is never reported: it keeps its file from every sweep and from `erase`, and the file still shows in `withHash`, until a sweep with `checkMarkers: true` removes it (see [Expiry and sweeping](#expiry-and-sweeping)). A marker with an expiry lets its file go once that expiry passes.
 - `metadata/removing/<entry key>`: a short record that `remove`, `erase`, `removeName` and `put` with `replaces` write before they delete the entry and its marker, and delete last. It outlives the marker, so a removal that stopped half way can be finished: call `remove`, `erase` or `removeName` again with the same id or name, and the marker goes and, for `erase`, the file goes where no other entry uses it.
 
-A store used only by hash is unchanged. A backend keeps records through its optional `records` member (see [Adapters](reference.md#files-with-names)); `memory`, `file`, `s3`, `az` and `gs` have it. Without it, `openFiles` calls fail `unsupported`.
+A store used only by hash is unchanged. A backend keeps records through its optional `records` member (see [Adapters](reference.md#files-with-names)); `memory`, `file`, `s3`, `az` and `gs` have it; `vercel-blob`, `https` and `r2` do not. Without it, `openFiles` calls fail `unsupported`.
 
 ### Limits on names
 

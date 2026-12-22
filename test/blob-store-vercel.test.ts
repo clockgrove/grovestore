@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { type CredentialAnswer, openBlobStore, StoreError } from "../src/blob-store.ts";
 import { vercelBlobAdapter } from "../src/blob-store-vercel.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
+import { openFiles } from "../src/blob-store-files.ts";
+import { redact } from "../src/cli-common.ts";
 import { sha256Hex } from "../src/sha256.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { assertFlatMemory, MiB, measureRoundTrip, SIZES } from "./helpers/memory.ts";
@@ -302,5 +304,27 @@ test("vercel-blob refuses URIs it does not understand", async (t) => {
     "vercel-blob:///media",
   ]) {
     await assert.rejects(openBlobStore(bad, { credentialSources }), { kind: "invalid_input" }, bad);
+  }
+});
+
+test("vercel-blob keeps no named files and stores nothing when asked to", async (t) => {
+  const stub = await vercelStub(t);
+  const store = await openBlobStore(uri, { credentialSources: bearer(stub.token) });
+  await assert.rejects(openFiles(store).put("text", { name: "a.txt" }), {
+    kind: "unsupported",
+    details: { operation: "files" },
+  });
+  assert.deepEqual(stub.held(), []);
+});
+
+test("the command hides Vercel tokens in its output", (t) => {
+  for (const name of ["BLOB_READ_WRITE_TOKEN", "VERCEL_OIDC_TOKEN"]) {
+    const saved = process.env[name];
+    t.after(() => {
+      if (saved === undefined) delete process.env[name];
+      else process.env[name] = saved;
+    });
+    process.env[name] = `secret-of-${name}`;
+    assert.equal(redact(`failed with secret-of-${name}`), "failed with [redacted]");
   }
 });
