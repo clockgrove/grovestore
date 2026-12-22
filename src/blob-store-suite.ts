@@ -63,8 +63,24 @@ export function withStoreFaults(
           return backend.has(hash);
         },
       };
-      const { put, putStream, getStream, getRange, list, listEntries, remove, removeIf, share } =
-        backend;
+      const {
+        put,
+        putStream,
+        getStream,
+        getRange,
+        stat,
+        list,
+        listEntries,
+        remove,
+        removeIf,
+        share,
+      } = backend;
+      if (stat) {
+        wrapped.stat = async (hash) => {
+          check({ operation: "has", hash });
+          return stat.call(backend, hash);
+        };
+      }
       if (putStream) {
         wrapped.putStream = async (hash, source, options) => {
           check({ operation: "put", hash });
@@ -387,6 +403,40 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
             assert((await store.put(bytes)) === hash, `put is not idempotent for ${size} bytes`);
             assert(same(await store.get(hash), bytes), `bytes changed after a repeated put`);
           }
+        }
+      },
+    ],
+    [
+      "stat",
+      async () => {
+        const store = await open();
+        const lengths = [0, 1, 20];
+        const sizes = new Map<string, number>();
+        for (const length of lengths) {
+          sizes.set(await seed(store, dataFor(`round trip ${length}`, length)), length);
+        }
+        for (const [hash, length] of sizes) {
+          const found = await store.stat(hash);
+          assert(found.size === length, `stat reported ${found.size} bytes, expected ${length}`);
+          assert(
+            found.modifiedAt === undefined || Number.isFinite(found.modifiedAt),
+            "stat modifiedAt is not a finite number",
+          );
+        }
+        const absent = sha256(dataFor("absent", 32));
+        await rejectsWith("not_found", "stat of an absent hash", () => store.stat(absent));
+        if (store.listEntries) {
+          const seen = new Set<string>();
+          for await (const entry of store.listEntries()) {
+            const length = sizes.get(entry.hash);
+            if (length === undefined) continue;
+            seen.add(entry.hash);
+            assert(
+              entry.size === undefined || entry.size === length,
+              `listEntries reported ${entry.size} bytes, expected ${length}`,
+            );
+          }
+          assert(seen.size === sizes.size, "listEntries misses a blob the stat check stored");
         }
       },
     ],

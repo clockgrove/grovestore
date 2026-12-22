@@ -46,7 +46,7 @@ try {
 
 Every store has the same methods. Which of them work depends on the store.
 
-- **Always present:** `describe`, `put`, `get`, `has`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
+- **Always present:** `describe`, `put`, `get`, `has`, `stat`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
 - **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3` adapter offers `share`; `file` and `https` do not.
 
 ## Integrity
@@ -121,7 +121,7 @@ and a `learnedBy` that says how the state is known:
 | `probe`      | the adapter checked (a folder's permissions), or a call showed it (success or `forbidden`) |
 | `credential` | the credential answer listed which operations it permits                                   |
 
-The store keeps what it learns. A call that succeeds marks its operation `allowed`; one that fails `forbidden` marks it `denied`. The latest thing learned wins over the adapter's own report. `put`, `putStream` and `putFile` count as `put`; `get`, `getStream`, `getFile` and `getRangeUnverified` count as `get`.
+The store keeps what it learns. A call that succeeds marks its operation `allowed`; one that fails `forbidden` marks it `denied`. The latest thing learned wins over the adapter's own report. `put`, `putStream` and `putFile` count as `put`; `get`, `getStream`, `getFile` and `getRangeUnverified` count as `get`; `stat` counts as `has`.
 
 The description also carries `uri`, `scheme`, `identity`, `auth` (`none`, `local`, `bearer`, `basic`, `key`, `accountKey`, `serviceAccount`, `sas`, `profile` or `identity`) and, when the adapter knows, `versioning` (`on`, `off` or `unknown`: whether the store keeps old versions of an object).
 

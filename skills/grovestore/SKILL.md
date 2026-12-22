@@ -53,6 +53,7 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | a hash, and want to pipe it            | `getStream(hash)`                                | flat           |
 | a hash, and want only part of it       | `getRangeUnverified?(hash, { offset, length? })` | flat           |
 | a hash, and want small bytes           | `get(hash)`                                      | the whole blob |
+| a hash, and want its size              | `stat(hash)`: `{ size, modifiedAt? }`            | none           |
 
 `az`, `gs`, `s3` and `file` stores take writes. An `https` store is read only.
 
@@ -123,6 +124,8 @@ server.close();
 - Serve files from untrusted users as attachments, as here, so that an HTML or SVG file does not run on your site.
 
 ## Check for optional methods
+
+`stat` answers from metadata on the built-in stores, without reading the blob (an `https` host that sends no `Content-Length` fails `unsupported`; a custom adapter without `stat` costs a full read). To copy store to store, `stat` the source for the size and pipe `putStream(hash, await source.getStream(hash), { size })`.
 
 `list`, `listEntries`, `remove`, `removeIf` and `share` exist only on stores that offer them, so TypeScript marks them optional. Do not assert them with `!`; a different URI would then crash.
 

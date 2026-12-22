@@ -518,7 +518,8 @@ async function openBackend(
       return out;
     } catch (error) {
       const status = statusOf(error);
-      if (status === 416) return {};
+      // 416 to `bytes=0-0` is the one reply that says the blob is empty.
+      if (status === 416) return { ContentLength: 0 };
       if (status === 404) return undefined;
       throw fail(error, operation, true);
     }
@@ -644,6 +645,25 @@ async function openBackend(
     getStream,
     getRange,
     has: (hash) => exists(hash, "has"),
+    async stat(hash) {
+      const found:
+        | { ContentLength?: number; ContentRange?: string; LastModified?: Date }
+        | undefined = await inspect(hash, "stat");
+      if (!found) {
+        throw new StoreError("not_found", `The blob ${hash} is not in ${shown}`, {
+          details: { store: shown, operation: "stat", identity: current.id, hash },
+        });
+      }
+      const total = found.ContentRange ? /\/(\d+)$/.exec(found.ContentRange)?.[1] : undefined;
+      const size = total !== undefined ? Number(total) : (found.ContentLength ?? Number.NaN);
+      if (!Number.isSafeInteger(size)) {
+        throw fail(new Error("The store returned no usable blob size"), "stat");
+      }
+      const modifiedAt = found.LastModified?.getTime();
+      return modifiedAt === undefined || !Number.isFinite(modifiedAt)
+        ? { size }
+        : { size, modifiedAt };
+    },
     async put(hash, bytes) {
       const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
       try {
@@ -672,7 +692,7 @@ async function openBackend(
     },
     async *listEntries() {
       for await (const { hash, item } of objects())
-        yield { hash, identity: writeIdentity(item, "list") };
+        yield { hash, identity: writeIdentity(item, "list"), size: item.Size };
     },
     async removeIf(hash, condition) {
       const identity = await currentIdentity(hash);

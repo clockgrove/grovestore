@@ -200,18 +200,27 @@ function openRoot(root: string): StoreBackend {
     }
   }
 
-  async function observe(hash: string): Promise<WriteIdentity | undefined> {
+  async function observeSized(
+    hash: string,
+  ): Promise<{ identity: WriteIdentity; size: number } | undefined> {
     try {
       const info = await stat(join(dir, hash), { bigint: true });
       if (!info.isFile()) return;
       return {
-        modifiedAt: Number(info.mtimeMs),
-        generation: `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}`,
+        identity: {
+          modifiedAt: Number(info.mtimeMs),
+          generation: `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}`,
+        },
+        size: Number(info.size),
       };
     } catch (error) {
       if (codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR") return;
       throw mapError(error, { hash });
     }
+  }
+
+  async function observe(hash: string): Promise<WriteIdentity | undefined> {
+    return (await observeSized(hash))?.identity;
   }
 
   return {
@@ -244,6 +253,16 @@ function openRoot(root: string): StoreBackend {
       } catch (error) {
         const code = codeOf(error);
         if (code === "ENOENT" || code === "ENOTDIR") return false;
+        throw mapError(error, { hash });
+      }
+    },
+    async stat(hash) {
+      try {
+        // bigint, as in observe, so the write time matches listEntries'.
+        const info = await stat(join(dir, hash), { bigint: true });
+        if (!info.isFile()) throw Object.assign(new Error("not a file"), { code: "ENOENT" });
+        return { size: Number(info.size), modifiedAt: Number(info.mtimeMs) };
+      } catch (error) {
         throw mapError(error, { hash });
       }
     },
@@ -286,8 +305,8 @@ function openRoot(root: string): StoreBackend {
     remove,
     async *listEntries() {
       for await (const hash of list()) {
-        const identity = await observe(hash);
-        if (identity) yield { hash, identity };
+        const seen = await observeSized(hash);
+        if (seen) yield { hash, identity: seen.identity, size: seen.size };
       }
     },
     async removeIf(hash, condition) {

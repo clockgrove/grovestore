@@ -130,7 +130,7 @@ test("guarded removal creates a delete marker and the earlier version can be res
   const identity = { modifiedAt: head.LastModified.getTime(), etag: head.ETag };
   const entries = [];
   for await (const entry of store.listEntries()) entries.push(entry);
-  assert.deepEqual(entries, [{ hash, identity }]);
+  assert.deepEqual(entries, [{ hash, identity, size: bytes.length }]);
   assert.deepEqual(await store.removeIf(hash, { unchangedSince: identity }), { status: "removed" });
   assert.equal(await store.has(hash), false);
   const history = await client.send(new ListObjectVersionsCommand({ Bucket, Prefix: Key }));

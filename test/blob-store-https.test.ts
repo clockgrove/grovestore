@@ -17,7 +17,11 @@ interface Seen {
   redirect?: string;
 }
 
-function setup(files: Map<string, Uint8Array | number>, fail?: Error) {
+function setup(
+  files: Map<string, Uint8Array | number>,
+  fail?: Error,
+  headers?: Record<string, string>,
+) {
   const seen: Seen[] = [];
   const stub = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -31,7 +35,10 @@ function setup(files: Map<string, Uint8Array | number>, fail?: Error) {
     const entry = files.get(new URL(url).pathname);
     if (entry === undefined) return new Response(null, { status: 404 });
     if (typeof entry === "number") return new Response(null, { status: entry });
-    return new Response(init?.method === "HEAD" ? null : entry, { status: 200 });
+    return new Response(init?.method === "HEAD" ? null : entry, {
+      status: 200,
+      headers,
+    });
   }) as typeof fetch;
   const registry = new StoreRegistry({ builtIns: false, fetch: stub }).registerAdapter(
     httpsAdapter,
@@ -63,6 +70,42 @@ describe("https blob store adapter", () => {
     assert.equal(await store.has(hash), true);
     assert.equal(seen[0]?.method, "HEAD");
     assert.equal(await store.has(sha(new Uint8Array([1]))), false);
+  });
+
+  it("stat reads size and write time from HEAD headers without a GET", async () => {
+    const when = "Wed, 21 Oct 2015 07:28:00 GMT";
+    const { seen, registry } = setup(new Map([[path, bytes]]), undefined, {
+      "content-length": String(bytes.length),
+      "last-modified": when,
+    });
+    const stat = await (await registry.open(URI)).stat(hash);
+    assert.equal(stat.size, bytes.length);
+    assert.equal(stat.modifiedAt, Date.parse(when));
+    assert.deepEqual(
+      seen.map((s) => s.method),
+      ["HEAD"],
+    );
+  });
+
+  it("stat omits modifiedAt without Last-Modified", async () => {
+    const { registry } = setup(new Map([[path, bytes]]), undefined, { "content-length": "10" });
+    const stat = await (await registry.open(URI)).stat(hash);
+    assert.equal(stat.size, 10);
+    assert.equal(stat.modifiedAt, undefined);
+  });
+
+  it("stat of an absent blob is not_found", async () => {
+    const { registry } = setup(new Map());
+    await rejects((await registry.open(URI)).stat(hash), "not_found");
+  });
+
+  it("stat without Content-Length is unsupported and sends no GET", async () => {
+    const { seen, registry } = setup(new Map([[path, bytes]]));
+    await rejects((await registry.open(URI)).stat(hash), "unsupported");
+    assert.equal(
+      seen.some((s) => s.method === "GET"),
+      false,
+    );
   });
 
   it("rejects wrong bytes as hash_mismatch", async () => {

@@ -346,6 +346,18 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
             throw fail("has", error);
           }
         },
+        async stat(hash) {
+          try {
+            const [metadata] = await file(hash, "has").getMetadata();
+            const modifiedAt = Date.parse(String(metadata.updated));
+            return {
+              size: Number(metadata.size),
+              modifiedAt: Number.isNaN(modifiedAt) ? undefined : modifiedAt,
+            };
+          } catch (error) {
+            throw fail("has", error);
+          }
+        },
         async get(hash) {
           return collect(await getStream(hash));
         },

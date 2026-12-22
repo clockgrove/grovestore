@@ -12,12 +12,9 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 
 ## Copy every blob to another store
 
-Mirror a local folder into a bucket. `getFile` and `putFile` go through a temporary file, so memory stays flat for large blobs, and `has` skips blobs the target already holds. Both ends verify the hash.
+Mirror a local folder into a bucket. Each blob streams from one store to the other with no temporary file, so memory stays flat for large blobs and nothing is written to disk. `has` skips blobs the target already holds, and `stat` gives `putStream` the size without reading the blob. Both ends verify the hash. To show progress against a total, sum the `size` of each `listEntries()` entry first, where the store offers it.
 
 ```ts
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openBlobStore } from "@clockgrove/grovestore";
 import type { BlobStore, CredentialSource } from "@clockgrove/grovestore";
@@ -33,19 +30,12 @@ const fromEnvironment: CredentialSource = {
 
 async function copyAll(source: BlobStore, target: BlobStore): Promise<number> {
   if (!source.list) throw new Error(`${source.uri} cannot list its blobs`);
-  const scratch = await mkdtemp(join(tmpdir(), "copy-"));
   let copied = 0;
-  try {
-    for await (const hash of source.list()) {
-      if (await target.has(hash)) continue;
-      const path = join(scratch, hash);
-      await source.getFile(hash, path);
-      await target.putFile(path);
-      await rm(path);
-      copied++;
-    }
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
+  for await (const hash of source.list()) {
+    if (await target.has(hash)) continue;
+    const { size } = await source.stat(hash);
+    await target.putStream(hash, await source.getStream(hash), { size });
+    copied++;
   }
   return copied;
 }

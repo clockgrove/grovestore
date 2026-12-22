@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { sha256Hex as sha } from "../src/sha256.ts";
 import { describe, it } from "node:test";
 import {
+  bytesStream,
   type CredentialAnswer,
   type CredentialSource,
   openBlobStore,
@@ -77,6 +78,69 @@ describe("blob store", () => {
     assert.equal(await store.has(hash), true);
     assert.deepEqual(await store.get(hash), bytes);
     assert.equal(await store.has(sha(bytesOf("other"))), false);
+  });
+
+  it("stat returns what the backend reports without reading the blob", async () => {
+    const hash = sha(bytesOf("hello"));
+    const calls: string[] = [];
+    const backend = memBackend();
+    backend.stat = async () => ({ size: 5, modifiedAt: 1700000000000 });
+    backend.get = async () => {
+      calls.push("get");
+      return bytesOf("hello");
+    };
+    backend.getStream = async () => {
+      calls.push("getStream");
+      return bytesStream(bytesOf("hello"));
+    };
+    const store = await registryWith({ scheme: "mem", open: () => backend }).open("mem://x");
+    assert.deepEqual(await store.stat(hash), { size: 5, modifiedAt: 1700000000000 });
+    assert.deepEqual(calls, []);
+  });
+
+  it("stat counts the bytes of a backend without stat and reports no write time", async () => {
+    const store = await registryWith(memAdapter()).open("mem://x");
+    const hash = await store.put(bytesOf("hello"));
+    assert.deepEqual(await store.stat(hash), { size: 5 });
+    await rejectsKind(store.stat(sha(bytesOf("nope"))), "not_found");
+  });
+
+  it("stat refuses an invalid hash", async () => {
+    const store = await registryWith(memAdapter()).open("mem://x");
+    await rejectsKind(store.stat("abc"), "invalid_input");
+  });
+
+  it("stat fails hash_mismatch when a backend without stat holds other bytes", async () => {
+    const data = new Map<string, Uint8Array>();
+    const hash = sha(bytesOf("real"));
+    data.set(hash, bytesOf("real"));
+    const store = await registryWith(memAdapter({ corrupt: true, data })).open("mem://x");
+    await rejectsKind(store.stat(hash), "hash_mismatch");
+  });
+
+  it("stat fails unavailable when the backend reports a bad size or write time", async () => {
+    const hash = sha(bytesOf("hello"));
+    const bad = [
+      { size: -1 },
+      { size: 1.5 },
+      { size: Number.NaN },
+      { size: 5, modifiedAt: Number.NaN },
+    ];
+    for (const reported of bad) {
+      const backend = memBackend();
+      backend.stat = async () => reported;
+      const store = await registryWith({ scheme: "mem", open: () => backend }).open("mem://x");
+      await rejectsKind(store.stat(hash), "unavailable");
+    }
+  });
+
+  it("stat wraps a failure that is not a StoreError as unavailable", async () => {
+    const backend = memBackend();
+    backend.stat = async () => {
+      throw new Error("disk on fire");
+    };
+    const store = await registryWith({ scheme: "mem", open: () => backend }).open("mem://x");
+    await rejectsKind(store.stat(sha(bytesOf("hello"))), "unavailable");
   });
 
   it("opens through openBlobStore with given adapters", async () => {

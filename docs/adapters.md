@@ -19,6 +19,7 @@ An adapter serves one URI scheme. GroveStore has five built in, `az`, `file`, `g
 | Writes       | Write a temporary file in `<root>/sha256`, flush it to disk, then rename it onto the key. A blob already present is read and checked: a good one stays and its write time becomes now, a damaged one is replaced.                                               |
 | Streams      | Native. `putStream` renames its temporary file onto the key only after the stream ends cleanly and removes it on any failure. `getStream` opens the file first, so an absent blob fails `not_found` before a stream is returned.                                |
 | Range reads  | `getRangeUnverified` reads the file from `offset`. An absent blob fails `not_found` before a stream is returned.                                                                                                                                                |
+| `stat`       | The file's size and modification time, the same write time `listEntries` gives. `listEntries` also gives each blob's `size`.                                                                                                                                    |
 | `list`       | The names in `<root>/sha256` that are 64-character hashes, sorted. An absent folder lists nothing.                                                                                                                                                              |
 | `remove`     | `true` when a file was removed, `false` when there was none.                                                                                                                                                                                                    |
 | Identity     | The OS user name. `auth` is `local`. It asks no credential source.                                                                                                                                                                                              |
@@ -43,11 +44,13 @@ The folder is created on the first write. Build URIs from paths with `pathToFile
 | URI          | A username, password, query or fragment fails `invalid_input`. A trailing `/` is ignored.                                                                                                                           |
 | Transport    | The `fetch` option of `openBlobStore` or `StoreRegistry` replaces the global `fetch`, for tests or a proxy.                                                                                                         |
 
+`stat` sends a HEAD and reports `Content-Length` as `size`, and `Last-Modified` as `modifiedAt` when the host sends it. A host that sends no `Content-Length` makes `stat` fail `unsupported`.
+
 Any static host or CDN that serves the `<base>/sha256/<hash>` layout works, including a public bucket URL in front of a store written through `s3://`.
 
 ## Azure Blob and Google Cloud Storage
 
-Both adapters support `put`, `get` and `has`, including streaming and file transfers, and `getRangeUnverified` (`az` asks with `download(offset, count)`, `gs` with `createReadStream({ start, end })`). They publish at `<prefix>/sha256/<hash>` with a create-only condition, so even concurrent writes leave an existing object untouched. Omit the prefix to use `sha256/<hash>`. Leave credentials, query strings and fragments out of the URI.
+Both adapters support `put`, `get`, `has` and `stat`, including streaming and file transfers, and `getRangeUnverified` (`az` asks with `download(offset, count)`, `gs` with `createReadStream({ start, end })`). `stat` reads the blob's properties (`az`: `contentLength`, `lastModified`; `gs`: `size`, `updated`) without downloading it. They publish at `<prefix>/sha256/<hash>` with a create-only condition, so even concurrent writes leave an existing object untouched. Omit the prefix to use `sha256/<hash>`. Leave credentials, query strings and fragments out of the URI.
 
 | Store                          | Install                                    | Credential source answer                                                                                                                               |
 | ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -91,6 +94,7 @@ Any other option, a username or password, a fragment, a missing bucket or an inv
 | `share`         | Answers `not_found` when the blob is absent (a HEAD, with the ranged-GET fallback below), then signs a `GetObject` URL with `@aws-sdk/s3-request-presigner`. Only `host` is signed, so a plain GET with no headers reads it, from a browser or any HTTP client. The longest link is 604800 s (7 days), reported as `maxExpiresInS`. A credential whose `expiresAt` comes sooner shortens the link to its remaining whole seconds and sets `limitedBy: "credential"`; under 1 s left fails `expired`. `describe()` reports `share` as `unknown` until a call or a credential answer says more.                       |
 | Reads           | `getStream` streams the object; `get` collects it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Range reads     | `getRangeUnverified` sends `GetObject` with `Range`; a 416 is an empty range.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `stat`          | `HeadObject`: `ContentLength` is the `size`, `LastModified` the `modifiedAt`. `listEntries` also gives each blob's `size`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `has`, `remove` | Use `HeadObject`. A HEAD that fails 400 or 403 has no body to name the error, so the adapter asks again with a ranged GET (`Range: bytes=0-0`): 404 is absent, 206 or 416 (an empty object) is present, any other error is mapped by its code. A 403 `AccessDenied` here carries `details.mayBeAbsent: true`, because a bucket that denies listing answers 403 for an absent key.                                                                                                                                                                                                                                   |
 | `list`          | Pages through `ListObjectsV2` under `<prefix>/sha256/` and yields the keys that end in a 64-character hash.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Checksums       | With an `endpoint`, the client sends and validates checksums only when required (`WHEN_REQUIRED`), which R2 needs. On AWS the SDK defaults apply.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -159,6 +163,7 @@ The full shapes:
 ```ts
 import type {
   AuthKind,
+  BlobStat,
   CredentialAnswer,
   CredentialKind,
   OperationReport,
@@ -201,6 +206,7 @@ interface StoreBackend {
   getStream?(hash: string): Promise<ReadableStream<Uint8Array>>;
   getRange?(hash: string, range: ByteRange): Promise<RangeRead>; // { stream, start }
   list?(): AsyncIterable<string>;
+  stat?(hash: string): Promise<BlobStat>; // from metadata; throw a not_found StoreError when absent
   listEntries?(): AsyncIterable<StoreEntry>;
   removeIf?(hash: string, condition: RemoveCondition): Promise<RemoveResult>;
   remove?(hash: string): Promise<boolean>;
@@ -219,6 +225,7 @@ The store wraps your backend, so every adapter behaves the same:
 - `putStream(hash, source, { size })` gets a `source` that opens the verified body from its start. Call it again to restart a write. Its streams error `hash_mismatch` at their end instead of ending, so make nothing visible under the key unless a stream ended cleanly.
 - A backend with only `put` still serves `putStream` and `putFile` (the store collects the verified bytes). A backend with only `putStream` still serves `put`. A backend without `getStream` serves `getStream` and `getFile` from `get`.
 - `getRange(hash, { offset, length? })` returns `{ stream, start }`, where `start` is the byte the stream actually begins at: at most `offset`, and `0` when the server sent the whole blob. An `offset` at or past the end gives an empty stream with `start` equal to `offset`. An absent blob throws `not_found`. The store skips and trims to the range and does not verify it; a `start` past `offset` fails `unavailable`. With it, the store offers `getRangeUnverified` and `getFile` resumes a broken body.
+- A backend without `stat` still serves `stat`: the store reads the blob through the verified stream (`getStream`, or `get`) and counts its bytes, with no `modifiedAt`, so it costs a full read. Add `stat` to answer from metadata. The store rejects an answer whose `size` is not a non-negative integer or whose `modifiedAt` is not finite as `unavailable`. A call to `stat` counts as `has` for what the store learns.
 - A backend with neither `put` nor `putStream` makes every write fail `unsupported`.
 - Anything your backend or `open` throws that is not a `StoreError` becomes `unavailable` with the original as `cause`. A `StoreError` passes through unchanged.
 - `describe()` reports a method you lack as `unsupported` by `adapter`, and an operation you have but did not report as `unknown` by `adapter`.
@@ -248,7 +255,7 @@ const report = await runStoreSuite({
   },
 });
 console.log(report.passed); // true
-console.log(report.checks.length); // 18
+console.log(report.checks.length); // 19
 console.log(report.skipped.join(", ")); // put unsupported, share
 ```
 
@@ -262,6 +269,7 @@ The suite needs a `uri` it may write to when the adapter takes writes. Give `pla
 | `invalid hash`       | a malformed hash fails `invalid_input`                                                                                                                                                                                              |
 | `put unsupported`    | a store without writes fails `put` with `unsupported` (skipped when it takes writes)                                                                                                                                                |
 | `wrong bytes`        | planted wrong bytes fail `get` with `hash_mismatch` (needs `place`)                                                                                                                                                                 |
+| `stat`               | `stat` gives each stored blob's size, and fails `not_found` for an absent blob. Where `listEntries` gives a `size`, it is right                                                                                                     |
 | `list`               | `list` yields what was stored, as 64-character hashes. When available, `listEntries` gives each a modification time                                                                                                                 |
 | `long list`          | `list` and `listEntries` yield all of 1,001 blobs, so more than one page                                                                                                                                                            |
 | `remove`             | `remove` answers `true`, then `false`, and the blob is gone. When available, `removeIf` respects a cutoff, keeps a rewrite (needs `listEntries`) and deletes an unchanged blob                                                      |

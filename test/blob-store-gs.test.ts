@@ -355,3 +355,22 @@ test("gs getRangeUnverified reads an empty blob as empty and an absent blob as n
   const absent = sha256Hex(new TextEncoder().encode("absent"));
   await assert.rejects(store.getRangeUnverified(absent, { offset: 0 }), { kind: "not_found" });
 });
+
+test("gs stat gives a blob's length and write time without downloading it", async (t) => {
+  const { adapter, stats } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const bytes = new Uint8Array(1234).fill(3);
+  const before = Date.now() - 2000;
+  const hash = await store.put(bytes);
+  const sent = stats.sent;
+  const info = await store.stat(hash);
+  assert.equal(info.size, bytes.length);
+  assert.ok(info.modifiedAt !== undefined && info.modifiedAt >= before);
+  assert.equal(stats.sent, sent);
+});
+
+test("gs stat of an absent blob is not_found", async (t) => {
+  const { adapter } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  await assert.rejects(store.stat("0".repeat(64)), { kind: "not_found" });
+});

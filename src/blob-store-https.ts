@@ -110,6 +110,21 @@ export const httpsAdapter: StoreAdapter = {
         if (res.status === 404 || res.status === 410) return false;
         throw failure(res.status, `${base}/sha256/${hash}`);
       },
+      async stat(hash) {
+        const url = `${base}/sha256/${hash}`;
+        const res = await request("HEAD", hash);
+        if (res.status !== 200) throw failure(res.status, url);
+        const length = res.headers.get("content-length");
+        if (length === null || !/^\d+$/.test(length) || !Number.isSafeInteger(Number(length))) {
+          throw new StoreError("unsupported", "The host does not report the blob's size", {
+            details: { operation: "stat", url },
+          });
+        }
+        const modified = Date.parse(res.headers.get("last-modified") ?? "");
+        return Number.isNaN(modified)
+          ? { size: Number(length) }
+          : { size: Number(length), modifiedAt: modified };
+      },
     };
   },
 };

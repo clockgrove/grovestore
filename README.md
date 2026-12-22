@@ -64,6 +64,7 @@ Every store has the same methods. Reads work on every store; writes work on ever
 | `putStream` | a hash, a web `ReadableStream` and its size | flat on writable built-ins |
 | `getStream` | a hash, returns a web `ReadableStream`      | flat on all built-ins      |
 | `has`       | a hash, returns `true` or `false`           | none                       |
+| `stat`      | a hash, returns its size and write time     | none                       |
 
 `get` and `getFile` never return bytes that differ from the hash; they fail `hash_mismatch` instead. `getFile` moves the file into place only after the hash checks out, so the target path is untouched on failure. A stream from `getStream` errors `hash_mismatch` at its end instead of ending cleanly. `putStream` checks the bytes against the hash and size you give it and stores nothing when they differ.
 

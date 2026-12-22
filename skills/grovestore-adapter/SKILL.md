@@ -59,19 +59,20 @@ const failed = report.checks.filter((check) => check.status === "failed");
 console.log(failed.length, report.passed); // 0 true
 ```
 
-| Method                                       | Contract                                                                                                                                                                                                      |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `describe()`                                 | `identity` and `auth`. Never include a secret. Report `operations` only when you know them.                                                                                                                   |
-| `get(hash)`                                  | The bytes. Throw `not_found` when absent.                                                                                                                                                                     |
-| `has(hash)`                                  | `false` only when the blob is absent. Throw on a refusal or an outage, or callers take it for missing.                                                                                                        |
-| `put(hash, bytes)`                           | Store under `hash`. The same bytes again must succeed and change nothing.                                                                                                                                     |
-| `putStream(hash, source, { size })`          | Call `source()` for the body. See below.                                                                                                                                                                      |
-| `getStream(hash)`                            | A web stream. Throw `not_found` before returning it.                                                                                                                                                          |
-| `getRange?(hash, { offset, length? })`       | Return `{ stream, start }`; `start` is where the stream begins (at most `offset`, `0` for a whole blob). Empty stream at or past the end. `not_found` when absent. The store trims it and does not verify it. |
-| `list()`                                     | Hashes only. Page through all of them and skip other files.                                                                                                                                                   |
-| `listEntries()`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither.                                                                                                                                    |
-| `remove(hash)`                               | `true` when removed, `false` when there was none.                                                                                                                                                             |
-| `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.                                                                                                                   |
+| Method                                       | Contract                                                                                                                                                                                                                           |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `describe()`                                 | `identity` and `auth`. Never include a secret. Report `operations` only when you know them.                                                                                                                                        |
+| `get(hash)`                                  | The bytes. Throw `not_found` when absent.                                                                                                                                                                                          |
+| `has(hash)`                                  | `false` only when the blob is absent. Throw on a refusal or an outage, or callers take it for missing.                                                                                                                             |
+| `put(hash, bytes)`                           | Store under `hash`. The same bytes again must succeed and change nothing.                                                                                                                                                          |
+| `putStream(hash, source, { size })`          | Call `source()` for the body. See below.                                                                                                                                                                                           |
+| `getStream(hash)`                            | A web stream. Throw `not_found` before returning it.                                                                                                                                                                               |
+| `getRange?(hash, { offset, length? })`       | Return `{ stream, start }`; `start` is where the stream begins (at most `offset`, `0` for a whole blob). Empty stream at or past the end. `not_found` when absent. The store trims it and does not verify it.                      |
+| `list()`                                     | Hashes only. Page through all of them and skip other files.                                                                                                                                                                        |
+| `stat(hash)`                                 | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
+| `listEntries()`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither.                                                                                                                                                         |
+| `remove(hash)`                               | `true` when removed, `false` when there was none.                                                                                                                                                                                  |
+| `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.                                                                                                                                        |
 
 `removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter.
 
@@ -116,6 +117,8 @@ Keep secrets and signed URLs out of `message` and `details`.
 - Need a vendor SDK? Import it inside `open`, so apps that never use the scheme never load it.
 
 ## 5. Prove it
+
+`runStoreSuite` also checks `stat` sizes, `not_found` for an absent blob, and any `size` that `listEntries` gives.
 
 Run `runStoreSuite` in the project's own tests, as above, against an empty store it may write to. It needs no test framework. Assert `report.passed`, and print the failed checks' `name` and `error` when it is false.
 
