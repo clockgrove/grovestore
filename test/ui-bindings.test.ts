@@ -12,6 +12,7 @@ import { useFileListing as reactListing, useFileTransfer as reactTransfer } from
 import { fileListing, fileTransfer } from "../src/svelte.ts";
 import { UI_PACKAGES } from "../src/sdk.ts";
 import { useFileListing as vueListing, useFileTransfer as vueTransfer } from "../src/vue.ts";
+import { bundleEntry } from "./helpers/bundle.ts";
 
 let counter = 0;
 
@@ -99,17 +100,21 @@ describe("svelte", () => {
 
 describe("packaging", () => {
   const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
-  const importsOf = (path: string) =>
-    [...read(path).matchAll(/from\s+"([^"]+)"/g)].map((match) => match[1] as string);
-  const bare = (path: string) => importsOf(path).filter((name) => !name.startsWith("."));
 
-  it("keeps the framework out of the core and each wrapper to its own", () => {
-    for (const core of ["../src/browser.ts", "../src/browser-state.ts"]) {
-      assert.deepEqual(bare(core), []);
+  it("keeps the framework out of the core and each wrapper to its own", async () => {
+    // Bundled for a browser as an app would: a `node:` import fails the build, and a package
+    // other than the wrapper's own framework would be bundled or left external.
+    for (const [entry, external] of [
+      ["src/browser.ts", []],
+      ["src/browser-state.ts", []],
+      ["src/react.ts", ["react"]],
+      ["src/vue.ts", ["vue"]],
+      ["src/svelte.ts", ["svelte/store"]],
+    ] as const) {
+      const { externals, packages } = await bundleEntry(entry, [...external]);
+      assert.deepEqual(externals, external, `${entry} imports`);
+      assert.deepEqual(packages, [], `${entry} bundles`);
     }
-    assert.deepEqual(new Set(bare("../src/react.ts")), new Set(["react"]));
-    assert.deepEqual(new Set(bare("../src/vue.ts")), new Set(["vue"]));
-    assert.deepEqual(new Set(bare("../src/svelte.ts")), new Set(["svelte/store"]));
   });
 
   it("declares optional peers and entry points", () => {

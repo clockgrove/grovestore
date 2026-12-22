@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
 import { openBlobStore, openFiles, serveStore } from "../src/index.ts";
@@ -14,23 +14,16 @@ import {
   type Page,
   serveHandler,
 } from "./helpers/browser.ts";
+import { bundleEntry, define, root } from "./helpers/bundle.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
 const skip = browserSkip();
-const root = fileURLToPath(new URL("..", import.meta.url));
 const GIB = 1024 ** 3;
 const PART = 16 * 1024 * 1024;
 
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const pattern = (n: number) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + 7) & 255);
 const kB = (n: number) => Number((n / 1000).toFixed(1));
-
-const define = {
-  "process.env.NODE_ENV": '"production"',
-  __VUE_OPTIONS_API__: "true",
-  __VUE_PROD_DEVTOOLS__: "false",
-  __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: "false",
-};
 
 async function bundle(contents: string, extra: Record<string, unknown> = {}): Promise<string> {
   const out = await build({
@@ -258,6 +251,44 @@ describe("browser entry points in a real browser", { skip }, () => {
     }
   });
 
+  test("hashes on the page when a Content-Security-Policy refuses the worker", async () => {
+    const size = 3_000_000;
+    pages["/csp.html"] = {
+      type: "text/html",
+      body: html.replace(
+        "<script",
+        `<meta http-equiv="Content-Security-Policy" content="worker-src 'self'"><script`,
+      ),
+    };
+    const tab = await browser.open(`${server.url}/csp.html`);
+    try {
+      const r = await tab.evaluate<{
+        hash: string;
+        uploaded: string;
+        skipped: boolean;
+        downloaded: string;
+        equal: boolean;
+      }>(`(async () => {
+        const a = new Uint8Array(${size});
+        for (let i = 0; i < a.length; i++) a[i] = (i * 31 + 7) & 255;
+        const file = new File([a], "csp.bin");
+        const hash = await window.grove.hashFile(file);
+        const up = await window.client.upload(file);
+        const down = await window.client.download("csp.bin");
+        const got = new Uint8Array(await down.blob.arrayBuffer());
+        return { hash, uploaded: up.hash, skipped: up.skipped, downloaded: down.hash,
+          equal: got.length === a.length && got.every((b, i) => b === a[i]) };
+      })()`);
+      const want = sha(pattern(size));
+      assert.equal(r.hash, want);
+      assert.equal(r.uploaded, want);
+      assert.equal(r.downloaded, want);
+      assert.ok(r.equal);
+    } finally {
+      await tab.close();
+    }
+  });
+
   test("raises the server's typed errors", async () => {
     const eve = await failure(
       `window.grove.createFileClient({ baseUrl: "/files", headers: { "x-user": "eve" } }).download("first.bin")`,
@@ -416,18 +447,11 @@ describe("browser entry points in a real browser", { skip }, () => {
 
   test("states its bundled size", async (t) => {
     const size = async (entry: string, external: string[] = []) => {
-      const out = await build({
-        entryPoints: [join(root, entry)],
-        bundle: true,
-        minify: true,
-        format: "esm",
-        platform: "browser",
-        write: false,
-        external,
-        define,
-        logLevel: "silent",
-      });
-      const bytes = out.outputFiles?.[0]?.contents ?? new Uint8Array();
+      const { bytes, externals, packages } = await bundleEntry(entry, external);
+      // Each entry builds for a browser (a `node:` import fails the build) and leaves to the
+      // app only its own framework, bundling no other package.
+      assert.deepEqual(externals, external, `${entry} imports`);
+      assert.deepEqual(packages, [], `${entry} bundles`);
       return { min: bytes.length, gzip: gzipSync(bytes, { level: 9 }).length };
     };
     const browserSize = await size("src/browser.ts");
@@ -437,7 +461,7 @@ describe("browser entry points in a real browser", { skip }, () => {
     for (const [entry, external] of [
       ["src/react.ts", ["react"]],
       ["src/vue.ts", ["vue"]],
-      ["src/svelte.ts", ["svelte"]],
+      ["src/svelte.ts", ["svelte/store"]],
     ] as const) {
       const s = await size(entry, [...external]);
       t.diagnostic(`${entry} minified ${kB(s.min)} kB, gzipped ${kB(s.gzip)} kB`);

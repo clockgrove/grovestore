@@ -19,6 +19,10 @@ export function findBrowser(): string | undefined {
     "/usr/bin/firefox",
     "/snap/bin/firefox",
     "/Applications/Firefox.app/Contents/MacOS/firefox",
+    // Firefox's Windows installer does not add its folder to PATH.
+    ...[process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA]
+      .filter((d): d is string => Boolean(d))
+      .map((d) => join(d, "Mozilla Firefox", "firefox.exe")),
   ];
   return candidates.find((c) => {
     try {

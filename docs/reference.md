@@ -689,7 +689,7 @@ On a runtime without local files (the core on Workers), a file upload is held in
 
 ## Browser client
 
-`@clockgrove/grovestore/browser` is the client for the routes `serveStore` answers. It runs in a page, bundles no store and no adapter, and needs no framework. Recipe: [Upload and show files from a browser](recipes.md#upload-and-show-files-from-a-browser). Minified and gzipped, the `browser` entry point bundles to at most 5.0 kB; the `react`, `vue` and `svelte` entry points add about 0.2 kB to that, their framework not counted. `test/browser.test.ts` measures both.
+`@clockgrove/grovestore/browser` is the client for the routes `serveStore` answers. It runs in a page, bundles no store and no adapter, and needs no framework. Recipe: [Upload and show files from a browser](recipes.md#upload-and-show-files-from-a-browser). Minified and gzipped, the `browser` entry point bundles to at most 5.5 kB; the `react`, `vue` and `svelte` entry points add about 0.2 kB to that, their framework not counted. `test/browser.test.ts` measures both.
 
 `createFileClient(options: FileClientOptions): FileClient`:
 
@@ -699,7 +699,7 @@ On a runtime without local files (the core on Workers), a file upload is held in
 | `fetch`     | The `fetch` to use; default the global one. With the default in a browser, an upload goes through `XMLHttpRequest` for byte progress |
 | `headers`   | `HeadersInit`, or a function returning one (or a promise of one), called for every request, for a token                              |
 | `worker`    | Hash in a Web Worker when the browser has one; default `true`. Without one, hashing runs on the calling thread                       |
-| `chunkSize` | Bytes hashed per slice; default 1 MiB                                                                                                |
+| `chunkSize` | Bytes hashed per slice; default 4 MiB                                                                                                |
 
 | Method                                 | Does                                                                                                                                                                                                                                                                                                                                   |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

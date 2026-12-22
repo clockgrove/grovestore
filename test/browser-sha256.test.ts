@@ -51,6 +51,8 @@ function fakeWorker() {
   new Function("self", "postMessage", HASH_WORKER_SOURCE)(self, (m: (typeof messages)[number]) =>
     messages.push(m),
   );
+  // It announces itself once it runs, so the page can tell a refused load from a failure.
+  assert.deepEqual(messages.splice(0), [{ type: "ready" }]);
   return { messages, send: (data: unknown) => self.onmessage?.({ data }) };
 }
 

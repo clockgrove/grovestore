@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import { openBlobStore, openFiles, serveStore } from "../src/index.ts";
 import {
   createFileClient,
@@ -212,22 +209,5 @@ describe("observable state", () => {
     );
     assert.equal(state.loading, false);
     assert.equal(state.truncated, false);
-  });
-});
-
-describe("browser bundle", () => {
-  it("imports no node: module", () => {
-    const root = resolve(dirname(fileURLToPath(import.meta.url)), "../src/browser.ts");
-    const seen = new Set<string>();
-    const visit = (path: string) => {
-      if (seen.has(path)) return;
-      seen.add(path);
-      const source = readFileSync(path, "utf8");
-      assert.doesNotMatch(source, /["']node:/, path);
-      for (const match of source.matchAll(/from\s+["'](\.[^"']+)["']/g))
-        visit(resolve(dirname(path), match[1] as string));
-    };
-    visit(root);
-    assert.ok(seen.size >= 4);
   });
 });

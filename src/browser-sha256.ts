@@ -155,6 +155,8 @@ function workerMain(
       post({ type: "error", message: error instanceof Error ? error.message : String(error) });
     }
   };
+  // Tells the page the script runs: an `error` before this is a refused load (a CSP, say).
+  post({ type: "ready" });
 }
 
 /** Source of a classic (module-less) worker that hashes files or chunk streams. */

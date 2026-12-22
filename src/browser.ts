@@ -158,6 +158,7 @@ export async function hashFile(file: Blob, options: HashOptions = {}): Promise<s
   const spawned = options.worker === false ? undefined : spawnWorker();
   if (!spawned) return hashBlob(file, { chunkSize, signal, onProgress: report });
   const { worker, dispose } = spawned;
+  let heard = false;
   return new Promise<string>((resolve, reject) => {
     const finish = (settle: () => void) => {
       signal?.removeEventListener("abort", onAbort);
@@ -168,13 +169,21 @@ export async function hashFile(file: Blob, options: HashOptions = {}): Promise<s
     signal?.addEventListener("abort", onAbort, { once: true });
     worker.onmessage = (event) => {
       const msg = event.data;
+      heard = true;
       if (msg.type === "progress") report(msg.loaded as number);
       else if (msg.type === "done") finish(() => resolve(msg.hash as string));
       else if (msg.type === "error")
         finish(() => reject(new StoreError("unavailable", msg.message ?? "Hashing failed")));
     };
-    worker.onerror = (event) =>
+    worker.onerror = (event) => {
+      // Before the worker has spoken, the browser refused to run it (a CSP's `worker-src`,
+      // which Firefox reports here rather than throwing from `new Worker`): hash here instead.
+      if (!heard)
+        return finish(() =>
+          hashBlob(file, { chunkSize, signal, onProgress: report }).then(resolve, reject),
+        );
       finish(() => reject(new StoreError("unavailable", event.message ?? "Hashing failed")));
+    };
     worker.postMessage({ type: "file", file, chunkSize });
   });
 }
@@ -196,27 +205,53 @@ function createStreamHasher(useWorker: boolean): StreamHasher {
     };
   }
   const { worker, dispose } = spawned;
+  // Chunks wait here until the worker says it runs; if the browser refuses it first (a CSP's
+  // `worker-src`, reported as an `error` event in Firefox), they are hashed on this thread.
+  let pending: Uint8Array[] | undefined = [];
+  let local: ReturnType<typeof createSha256> | undefined;
+  let ended = false;
+  let settle!: { resolve(hash: string): void; reject(error: unknown): void };
   const result = new Promise<string>((resolve, reject) => {
-    worker.onmessage = (event) => {
-      const msg = event.data;
-      if (msg.type === "done") resolve(msg.hash as string);
-      else if (msg.type === "error")
-        reject(new StoreError("unavailable", msg.message ?? "Hashing failed"));
-    };
-    worker.onerror = (event) =>
-      reject(new StoreError("unavailable", event.message ?? "Hashing failed"));
+    settle = { resolve, reject };
   });
   result.catch(() => {});
+  const post = (bytes: Uint8Array) => worker.postMessage({ type: "chunk", bytes }, [bytes.buffer]);
+  worker.onmessage = (event) => {
+    const msg = event.data;
+    if (msg.type === "ready") {
+      for (const bytes of pending ?? []) post(bytes);
+      pending = undefined;
+      if (ended) worker.postMessage({ type: "end" });
+    } else if (msg.type === "done") settle.resolve(msg.hash as string);
+    else if (msg.type === "error")
+      settle.reject(new StoreError("unavailable", msg.message ?? "Hashing failed"));
+  };
+  worker.onerror = (event) => {
+    if (pending && !local) {
+      dispose();
+      local = createSha256();
+      for (const bytes of pending) local.update(bytes);
+      pending = undefined;
+      if (ended) settle.resolve(local.digest());
+      return;
+    }
+    settle.reject(new StoreError("unavailable", event.message ?? "Hashing failed"));
+  };
   return {
     update(bytes) {
-      const copy = bytes.slice();
-      worker.postMessage({ type: "chunk", bytes: copy }, [copy.buffer]);
+      if (local) local.update(bytes);
+      else if (pending) pending.push(bytes.slice());
+      else post(bytes.slice());
     },
     finish() {
-      worker.postMessage({ type: "end" });
+      ended = true;
+      if (local) settle.resolve(local.digest());
+      else if (!pending) worker.postMessage({ type: "end" });
       return result;
     },
-    dispose,
+    dispose() {
+      if (!local) dispose();
+    },
   };
 }
 
