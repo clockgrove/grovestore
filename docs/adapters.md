@@ -258,7 +258,7 @@ const report = await runStoreSuite({
   },
 });
 console.log(report.passed); // true
-console.log(report.checks.length); // 24
+console.log(report.checks.length); // 25
 console.log(report.skipped.join(", ")); // put unsupported, share
 ```
 
@@ -280,6 +280,7 @@ The suite needs a `uri` it may write to when the adapter takes writes. Give `pla
 | `stream mismatch`       | wrong bytes or a wrong size fail `hash_mismatch` and leave the key empty or unchanged                                                                                                                                               |
 | `upload in progress`    | a 12 MiB blob is absent until its upload ends, then reads back the same                                                                                                                                                             |
 | `broken upload`         | a source that breaks part-way fails `invalid_input` and leaves nothing under the key                                                                                                                                                |
+| `put unhashed`          | `putStreamUnhashed` stores 0 B and 1 MiB streams and returns their hash and size; a stream that breaks, passes `maxSize` or is aborted leaves nothing under the key and no temporary file                                           |
 | `share`                 | a shared link reads back the exact bytes; an absent hash fails `not_found`; an `expiresInS` of 0, or above `maxExpiresInS`, fails `invalid_input` (skipped when the store offers no `share`)                                        |
 | `get stream`            | `getStream` returns the bytes, fails `not_found` when absent, and errors on planted wrong bytes                                                                                                                                     |
 | `range`                 | `getRangeUnverified` returns slices, to-end, past-end and empty ranges, fails `not_found` when absent and `invalid_input` for a bad range, and returns planted wrong bytes unverified (skipped when the store offers no range read) |
