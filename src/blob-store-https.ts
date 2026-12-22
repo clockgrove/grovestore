@@ -1,4 +1,4 @@
-import type { AdapterContext, StoreAdapter, StoreBackend } from "./blob-store.ts";
+import type { AdapterContext, CallOptions, StoreAdapter, StoreBackend } from "./blob-store.ts";
 import { StoreError } from "./blob-store.ts";
 
 const READ_ONLY = { state: "allowed", learnedBy: "adapter" } as const;
@@ -43,12 +43,23 @@ export const httpsAdapter: StoreAdapter = {
     while (path.endsWith("/")) path = path.slice(0, -1);
     const base = `${uri.origin}${path}`;
 
-    async function request(method: "GET" | "HEAD", hash: string): Promise<Response> {
+    async function request(
+      method: "GET" | "HEAD",
+      hash: string,
+      options?: CallOptions,
+    ): Promise<Response> {
       const url = `${base}/sha256/${hash}`;
       let res: Response;
       try {
-        res = await context.fetch(url, { method, redirect: "follow", headers: {} });
+        res = await context.fetch(url, {
+          method,
+          redirect: "follow",
+          headers: {},
+          ...(options?.signal ? { signal: options.signal } : {}),
+        });
       } catch (cause) {
+        if (cause instanceof StoreError) throw cause;
+        if (options?.signal?.aborted) throw options.signal.reason;
         throw new StoreError("unavailable", "The store could not be reached", {
           details: { status: undefined, url },
           cause,
@@ -57,8 +68,8 @@ export const httpsAdapter: StoreAdapter = {
       return res;
     }
 
-    async function open(hash: string): Promise<Response> {
-      const res = await request("GET", hash);
+    async function open(hash: string, options?: CallOptions): Promise<Response> {
+      const res = await request("GET", hash, options);
       if (res.status !== 200) {
         await res.body?.cancel();
         throw failure(res.status, `${base}/sha256/${hash}`);
@@ -74,16 +85,16 @@ export const httpsAdapter: StoreAdapter = {
           operations: { get: READ_ONLY, has: READ_ONLY },
         };
       },
-      async get(hash) {
-        const res = await open(hash);
+      async get(hash, options) {
+        const res = await open(hash, options);
         return new Uint8Array(await res.arrayBuffer());
       },
-      async getStream(hash) {
-        const res = await open(hash);
+      async getStream(hash, options) {
+        const res = await open(hash, options);
         return res.body ?? new Blob([]).stream();
       },
-      async has(hash) {
-        const res = await request("HEAD", hash);
+      async has(hash, options) {
+        const res = await request("HEAD", hash, options);
         if (res.status === 200) return true;
         if (res.status === 404 || res.status === 410) return false;
         throw failure(res.status, `${base}/sha256/${hash}`);
