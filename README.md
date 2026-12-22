@@ -152,6 +152,20 @@ if (store.list && store.remove) {
 }
 ```
 
+### Store files with names
+
+Give a saved file a name, content type, metadata and expiry with `openFiles`. Saving a name again adds an entry; reading by name returns every save, newest first.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+const saved = await files.put("# Summary", { name: "reports/summary.md" });
+console.log((await files.get(saved.id)).name); // reports/summary.md
+```
+
+Costs, limits and sweeping: [Files with names](docs/concepts.md#files-with-names).
+
 ### Keep Git LFS media in your own store
 
 The package's `grovestore` command makes any store the home of a Git repository's LFS media, such as a bucket or a shared folder. `grovestore lfs setup <store-uri>` turns it on for one clone, and `git push` and `git lfs pull` then work as before. See [Git LFS](docs/git-lfs.md).
@@ -236,14 +250,14 @@ Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whol
 
 ## Documentation
 
-| Doc                                | What it covers                                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, `describe()`, errors and credential sources            |
-| [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling |
-| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                            |
-| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                           |
-| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
-| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |
+| Doc                                | What it covers                                                                                                             |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, files with names, `describe()`, errors and credential sources |
+| [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling        |
+| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                                   |
+| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                  |
+| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                          |
+| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                                |
 
 ## Agent skills
 
