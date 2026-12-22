@@ -441,6 +441,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
       });
       return {
         shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
+        shareResponseHeaders: true,
         async describe() {
           return {
             identity,
@@ -462,7 +463,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
                   : {},
           };
         },
-        async share(hash, { expiresInS, signal }) {
+        async share(hash, { expiresInS, contentType, contentDisposition, signal }) {
           if (answer.kind === "sas") {
             throw new StoreError(
               "forbidden",
@@ -500,6 +501,8 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             blobName: `${prefix}/${hash}`,
             permissions: sdk.BlobSASPermissions.parse("r"),
             expiresOn,
+            ...(contentType === undefined ? {} : { contentType }),
+            ...(contentDisposition === undefined ? {} : { contentDisposition }),
           };
           let sas: { toString(): string };
           if (federated) {

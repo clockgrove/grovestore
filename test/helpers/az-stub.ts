@@ -234,6 +234,8 @@ export async function azStub(
       expiresOn: new Date(se),
       permissions: BlobSASPermissions.parse(sp),
       ...(q.get("st") ? { startsOn: new Date(q.get("st") as string) } : {}),
+      ...(q.get("rsct") ? { contentType: q.get("rsct") as string } : {}),
+      ...(q.get("rscd") ? { contentDisposition: q.get("rscd") as string } : {}),
     };
     const matches = (made: { signature: string }) => made.signature === sig;
     let signed: boolean;
@@ -263,7 +265,10 @@ export async function azStub(
     if (!blocks) return new Response(null, { status: 404 });
     const parts: Uint8Array[] = [];
     for await (const chunk of read(blocks)) parts.push(chunk);
-    return new Response(Buffer.concat(parts), { status: 200 });
+    const headers = new Headers();
+    if (q.get("rsct")) headers.set("content-type", q.get("rsct") as string);
+    if (q.get("rscd")) headers.set("content-disposition", q.get("rscd") as string);
+    return new Response(Buffer.concat(parts), { status: 200, headers });
   };
   return {
     transport,
