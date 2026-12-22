@@ -7,7 +7,7 @@
 
 **Use one API to store files in a local folder, Azure Blob Storage, Google Cloud Storage, AWS S3 or Cloudflare R2 and to read verified bytes from any of them or an HTTPS host.**
 
-GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, S3 and R2 stores hand out time-limited share links, and every failure is a typed error you can branch on. Azure and Google Cloud stores write, read and check for blobs; they cannot list, delete or share them ([Stores](#stores)).
+GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, S3, R2 and Google Cloud stores hand out time-limited share links, and every failure is a typed error you can branch on. Azure stores write, read and check for blobs; they cannot list, delete or share them ([Stores](#stores)).
 
 ## Quick start
 
@@ -44,7 +44,7 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 | `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
 | `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
 | `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has`                         | `accountKey`, `sas`, `identity` |
-| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has`                         | `serviceAccount`, `identity`    |
+| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has` `list` `remove` `share` | `serviceAccount`, `identity`    |
 | your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks          |
 
 Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL reads back through `https://`. URI forms and each adapter's exact behavior: [docs/adapters.md](docs/adapters.md).
@@ -115,7 +115,7 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 ### Share a file for a limited time
 
-`share(hash, { expiresInS })` on an `s3` store signs a link that anyone can open with a plain GET, from a browser or any HTTP client, until it expires. It needs no key on the reader's side. The longest link is 7 days (604800 s), and `describe()` reports it as `maxExpiresInS`. When the signing credential lapses sooner than you asked, the link is shortened to match and says so with `limitedBy: "credential"`. A hash the store does not hold fails `not_found`. Details: [Share a blob](docs/concepts.md#share-a-blob).
+`share(hash, { expiresInS })` on an `s3` or `gs` store signs a link that anyone can open with a plain GET, from a browser or any HTTP client, until it expires. It needs no key on the reader's side. The longest link is 7 days (604800 s), and `describe()` reports it as `maxExpiresInS`. When the signing credential lapses sooner than you asked, the link is shortened to match and says so with `limitedBy: "credential"`. A `gs` store signed through an `identity` credential makes links of at most 12 hours (43200 s) and never shortens them; a `gs` credential that cannot sign, such as user credentials from `gcloud auth application-default login`, fails `unsupported`. A hash the store does not hold fails `not_found`. Details: [Share a blob](docs/concepts.md#share-a-blob).
 
 ### Keep secrets out of your code
 
@@ -176,7 +176,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 - An `https` store sends requests to the URI's host and follows its redirects (to a CDN, say).
 - An `s3` store sends object requests to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller. A share link is signed locally.
 - An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`.
-- A `gs` store sends object requests to the named bucket through the Google Cloud Storage API.
+- A `gs` store sends object requests to the named bucket through the Google Cloud Storage API. A share link from a `serviceAccount` credential is signed locally; one from an `identity` credential sends one extra request to `iamcredentials.googleapis.com` to sign it.
 
 For authentication, cloud SDKs may contact identity services to obtain or refresh credentials. With a [profile or platform identity](docs/concepts.md#profiles-and-platform-identities), they can also read local settings and environment variables.
 
