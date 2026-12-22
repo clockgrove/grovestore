@@ -11,6 +11,8 @@ export {
 } from "./blob-store-core.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
 export { memoryAdapter } from "./blob-store-memory.ts";
+export { createR2Adapter } from "./blob-store-r2.ts";
+export type { R2BucketBinding } from "./blob-store-r2.ts";
 export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
 export type {
   AdapterContext,

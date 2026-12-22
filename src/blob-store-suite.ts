@@ -17,7 +17,7 @@ import {
   type StoreErrorKind,
   type StoreOperation,
   StoreRegistry,
-} from "./blob-store.ts";
+} from "./blob-store-core.ts";
 
 export interface FaultCall {
   operation: StoreOperation | "open" | "describe";
