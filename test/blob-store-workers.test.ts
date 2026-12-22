@@ -152,6 +152,7 @@ test("the Workers entry loads without Node's file modules and serves a custom ad
       modules[`${PACKAGE_DIR}/${path}`] = { type: "esm", contents };
     mf = new Miniflare({
       telemetry: { enabled: false },
+      cf: false, // no download of request.cf data: the test reaches no host
       workers: [
         {
           config: {
