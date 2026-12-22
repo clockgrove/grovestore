@@ -40,6 +40,7 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 | URI                               | Backend                  | Operations                                             | Auth                            |
 | --------------------------------- | ------------------------ | ------------------------------------------------------ | ------------------------------- |
 | `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`                      | `local` (the OS user)           |
+| `memory:`                         | the process's memory     | `put` `get` `has` `list` `remove`                      | `local` (the process)           |
 | `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                                            | `none`, never sends one         |
 | `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` `uploadLink` | `key`, `profile`, `identity`    |
 | `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` `uploadLink` | `key`, `profile`, `identity`    |
@@ -115,7 +116,7 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 ### Share a file for a limited time
 
-`share(hash, { expiresInS })` on an `s3`, `az` or `gs` store signs a link that anyone can open with a plain GET, from a browser or any HTTP client, until it expires. It needs no key on the reader's side. The longest link is 7 days (604800 s), and `describe()` reports it as `maxExpiresInS`. When the signing credential lapses sooner than you asked, the link is shortened to match and says so with `limitedBy: "credential"`. A hash the store does not hold fails `not_found`. On `az` the link is read-only (a SAS URL), and what signs it depends on the credential: an account key or an identity can, a SAS token cannot. A `gs` store signed through an `identity` credential makes links of at most 12 hours (43200 s) and never shortens them; a `gs` credential that cannot sign, such as user credentials from `gcloud auth application-default login`, fails `unsupported`. Details: [Share a blob](docs/concepts.md#share-a-blob) and [Azure Blob](docs/adapters.md#azure-list-remove-and-share).
+`share(hash, { expiresInS })` on an `s3`, `az` or `gs` store signs a link that anyone can open with a plain GET, from a browser or any HTTP client, until it expires. It needs no key on the reader's side. The longest link is 7 days (604800 s), and `describe()` reports it as `maxExpiresInS`. When the signing credential lapses sooner than you asked, the link is shortened to match and says so with `limitedBy: "credential"`. A hash the store does not hold fails `not_found`. On `az` the link is read-only (a SAS URL), and what signs it depends on the credential: an account key or an identity can, a SAS token cannot. A `gs` store signed through an `identity` credential makes links of at most 12 hours (43200 s) and never shortens them; a `gs` credential that cannot sign, such as user credentials from `gcloud auth application-default login`, fails `unsupported`. `share` also takes `contentType`, `fileName` and `disposition` (`"inline"` or `"attachment"`), which the link answers with as `Content-Type` and `Content-Disposition`. A browser shows a file inline from the bucket's origin, where HTML or SVG can run script, so serve untrusted uploads with `disposition: "attachment"` (the default whenever you give a `fileName`) and use `inline` only for content you trust, with a fixed safe type such as `image/png`. Details: [Share a blob](docs/concepts.md#share-a-blob) and [Azure Blob](docs/adapters.md#azure-list-remove-and-share).
 
 ### Let a browser upload straight to the bucket
 
@@ -127,7 +128,7 @@ GroveStore asks your credential sources in order. The bucket example above suppl
 
 ### List and remove
 
-`list` and `remove` exist on stores that offer them (`file`, `s3`, `az` and `gs`). Check for the method before you call it:
+`list` and `remove` exist on stores that offer them (`file`, `memory`, `s3`, `az` and `gs`). Check for the method before you call it:
 
 ```ts
 import { pathToFileURL } from "node:url";
@@ -188,21 +189,21 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 
 ## Requirements
 
-- Node 26 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
+- Node 24 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
 - No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store.
 - ESM only, with its own type declarations.
-- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
+- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
 
-Of the maintained Node lines (22, 24 and 26), 26 is the oldest on which the whole test suite passes, so `engines` names `node >=26`.
+Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whole test suite passes, so `engines` names `node >=24`.
 
 | Runtime                   | Status        | Notes                                                                                                                                                                                                       |
 | ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Node 26                   | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
-| Node 24                   | Not supported | The whole suite fails. Its built-in `fetch` does not apply backpressure to a streamed request body, so a `gs` upload holds the whole body in memory.                                                        |
-| Node 22                   | Not supported | The same `gs` failure. An `s3` `getStream` aborted mid-body also raises an uncaught `ERR_INVALID_STATE` error.                                                                                              |
+| Node 24                   | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 22                   | Not supported | An `s3` `getStream` aborted mid-body raises an uncaught `ERR_INVALID_STATE` error.                                                                                                                          |
 | Deno 2.9                  | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
 | Bun 1.5                   | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
-| AWS Lambda                | Untested      | A managed Node runtime older than 26 is not supported (see the Node lines). A Node 26 runtime or a container image with Node 26 has not been tried.                                                         |
+| AWS Lambda                | Untested      | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried.                                                         |
 | Browsers and edge workers | Not supported | The package imports `node:` modules such as `node:fs`. No Node compatibility layer has been tried.                                                                                                          |
 
 ## Documentation
@@ -211,7 +212,7 @@ Of the maintained Node lines (22, 24 and 26), 26 is the oldest on which the whol
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, `describe()`, errors and credential sources            |
 | [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling |
-| [Adapters](docs/adapters.md)       | all five built-in adapters in detail; write your own adapter and prove it                                           |
+| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                            |
 | [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                           |
 | [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
 | [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |

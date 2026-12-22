@@ -36,7 +36,7 @@
   },
   "packageManager": "pnpm@12.18.0",
   "engines": {
-    "node": ">=26"
+    "node": ">=24"
   },
   "scripts": {
     "check": "biome check . && tsc --noEmit",
@@ -98,6 +98,7 @@
     "@biomejs/biome": "2.6.11",
     "@google-cloud/storage": "9.1.0",
     "@types/node": "26.6.12",
+    "azurite": "3.38.0",
     "google-auth-library": "11.4.1",
     "miniflare": "5.20261216.0",
     "typescript": "7.0.2"

@@ -2,7 +2,7 @@
 name: grovestore-git-lfs
 description: Keep a Git repository's Git LFS media in your own bucket or shared folder (S3, Cloudflare R2, Azure Blob, Google Cloud Storage or a file path) instead of the Git host's LFS storage, with the grovestore lfs command. Use this whenever someone wants to move LFS objects off GitHub or GitLab, cut LFS storage or bandwidth cost, set up a custom LFS transfer agent, fetch LFS media in CI from a bucket, or debug a clone where grovestore lfs setup was run and git push, git lfs pull or checkout fails.
 license: MIT
-compatibility: Needs @clockgrove/grovestore 1.1 or later, Node 26 or later, Git and Git LFS.
+compatibility: Needs @clockgrove/grovestore 1.1 or later, Node 24 or later, Git and Git LFS.
 ---
 
 # Git LFS media in a GroveStore store
@@ -20,7 +20,7 @@ Tell the user what the move costs, because it affects everyone on the repository
 
 ## Set up
 
-1. Check the versions: `node --version` (26 or later) and `git lfs version`. Run `git lfs install` if Git LFS is new on the machine.
+1. Check the versions: `node --version` (24 or later) and `git lfs version`. Run `git lfs install` if Git LFS is new on the machine.
 2. Install `@clockgrove/grovestore` globally with npm. For a cloud store, install its SDK globally too. `setup` prints the `npm install` command for what is missing; add `--global` to it. For S3 and R2 that is `npm install @aws-sdk/client-s3@^3.1194.0 @aws-sdk/lib-storage@^3.1194.0 @aws-sdk/s3-request-presigner@^3.1194.0`, with `--global`.
 3. Provide credentials in the environment, as [below](#credentials).
 4. Take the case that fits:

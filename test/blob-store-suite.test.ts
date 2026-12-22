@@ -75,6 +75,7 @@ test("the store suite passes the https adapter against a stubbed server", async 
   assert.deepEqual(report.skipped, [
     "list",
     "long list",
+    "resume list",
     "remove",
     "share",
     "upload link",
@@ -105,6 +106,7 @@ test("the https suite skips the checks that need seeding when nothing can place 
     "wrong bytes",
     "list",
     "long list",
+    "resume list",
     "remove",
     "share",
     "upload link",

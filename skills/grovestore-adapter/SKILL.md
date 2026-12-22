@@ -8,7 +8,7 @@ license: MIT
 
 An adapter is a `scheme` and an `open(uri, context)` that returns a backend: a few methods that move bytes. The store wraps the backend with hash checks, typed errors, streaming and `describe()`. So keep the backend thin and let `runStoreSuite` prove it.
 
-GroveStore needs Node 26 or later and ESM. First check that a built-in does not already do the job. `s3` takes an `endpoint` for R2, and `https` reads any host with the `<base>/sha256/<hash>` layout.
+GroveStore needs Node 24 or later and ESM. First check that a built-in does not already do the job. `s3` takes an `endpoint` for R2, and `https` reads any host with the `<base>/sha256/<hash>` layout.
 
 ## 1. Write the backend
 
@@ -20,10 +20,10 @@ import type { StoreAdapter } from "@clockgrove/grovestore";
 
 const stores = new Map<string, Map<string, Uint8Array>>();
 
-const memoryAdapter: StoreAdapter = {
-  scheme: "memory",
+const mapAdapter: StoreAdapter = {
+  scheme: "map",
   open(uri) {
-    if (!uri.host) throw new StoreError("invalid_input", "Expected memory://<name>");
+    if (!uri.host) throw new StoreError("invalid_input", "Expected map://<name>");
     const blobs = stores.get(uri.host) ?? new Map<string, Uint8Array>();
     stores.set(uri.host, blobs);
     return {
@@ -31,7 +31,7 @@ const memoryAdapter: StoreAdapter = {
       async get(hash) {
         const bytes = blobs.get(hash);
         if (!bytes) throw new StoreError("not_found", "The store has no blob with that hash");
-        return bytes;
+        return bytes.slice();
       },
       has: async (hash) => blobs.has(hash),
       async put(hash, bytes) {
@@ -45,12 +45,12 @@ const memoryAdapter: StoreAdapter = {
   },
 };
 
-const store = await openBlobStore("memory://scratch", { adapters: [memoryAdapter] });
+const store = await openBlobStore("map://scratch", { adapters: [mapAdapter] });
 console.log(await store.has(await store.put(new Uint8Array([1])))); // true
 
 const report = await runStoreSuite({
-  adapter: memoryAdapter,
-  uri: "memory://suite",
+  adapter: mapAdapter,
+  uri: "map://suite",
   place: async (hash, bytes) => {
     stores.get("suite")?.set(hash, bytes);
   },
@@ -68,16 +68,16 @@ console.log(failed.length, report.passed); // 0 true
 | `putStream(hash, source, { size })`          | Call `source()` for the body. See below.                                                                                                                                                                                           |
 | `getStream(hash)`                            | A web stream. Throw `not_found` before returning it.                                                                                                                                                                               |
 | `getRange?(hash, { offset, length? })`       | Return `{ stream, start }`; `start` is where the stream begins (at most `offset`, `0` for a whole blob). Empty stream at or past the end. `not_found` when absent. The store trims it and does not verify it.                      |
-| `list()`                                     | Hashes only. Page through all of them and skip other files.                                                                                                                                                                        |
+| `list(options?)`                             | Hashes only. Page through all of them and skip other files. To let callers resume, honour `options.after` (yield only hashes greater than it, ascending) and set `resumesList: true`; the store then reports `operations.list.resumes` and rejects an invalid `after`. Without it `after` fails `unsupported`. |
 | `stat(hash)`                                 | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
-| `listEntries()`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither.                                                                                                                                                         |
+| `listEntries(options?)`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither. `listEntries` honours `after` like `list`. |
 | `remove(hash)`                               | `true` when removed, `false` when there was none.                                                                                                                                                                                  |
-| `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.                                                                                                                                        |
+| `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life. Set `shareResponseHeaders: true` to also get `contentType` and `contentDisposition`; without it a share asking for them fails `unsupported`.                                                                                                                                        |
 | `uploadLink(hash, { size, expiresInS })`                | Optional. A signed `PUT` link `{ url, method: "PUT", headers, expiresAt, expiresInS, limitedBy? }` for exactly `size` bytes; offer it only if the service can refuse another size, an overwrite and other bytes. Set `uploadMaxExpiresInS`. |
 
-`removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter.
+`removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter. A caller's `put` or `putStream` may pass `refresh: true` in `options`: a backend with `removeIf` should then make a held blob's write time current, or document that its puts always do.
 
-Every method also gets a trailing `options` with the caller's `signal` (`putStream` gets `{ size, signal }`, `share` gets `{ expiresInS, signal }`, `uploadLink` gets `{ size, expiresInS, signal }`). Ignoring it is safe: the store rejects an aborted call with the signal's reason itself and errors the stream `source()` hands you, so a conforming backend never commits an aborted write, and adapters written for 1.1 work unchanged. Read `options.signal` to stop work early, such as passing it to a client.
+Every method also gets a trailing `options` with the caller's `signal` (`putStream` gets `{ size, signal }`, `share` gets `{ expiresInS, signal }`, plus `contentType` and `contentDisposition` with `shareResponseHeaders`, and `uploadLink` gets `{ size, expiresInS, signal }`). Ignoring it is safe: the store rejects an aborted call with the signal's reason itself and errors the stream `source()` hands you, so a conforming backend never commits an aborted write, and adapters written for 1.1 work unchanged. Read `options.signal` to stop work early, such as passing it to a client.
 
 The store validates hashes, computes them on `put`, verifies every read and strips credentials from URIs. Do not repeat that work.
 
@@ -141,13 +141,14 @@ If a check fails, fix the adapter:
 | `range`                     | `getRange` slices, past-end, empty and absent cases, or placed wrong bytes are not returned as they are |
 | `list`                      | names other than hashes                                                                                 |
 | `long list`                 | only the first page of names is read                                                                    |
+| `resume list`               | with `resumesList` set: a list that is not ascending, or an `after` that is ignored or not exclusive (skipped without it) |
 | `upload in progress`        | bytes are written straight to the key, or large blobs are cut off or dropped                            |
 | `broken upload`             | a failed write is not undone, or the source's `StoreError` is replaced                                  |
 | `describe`                  | a method exists that `operations` reports as `unsupported`, or the reverse                              |
 
 ## Register it
 
-An adapter meant for Cloudflare Workers or another runtime with no file system must not import `node:fs` or `node:fs/promises`. Open it through `@clockgrove/grovestore/core`, which registers `https` and `s3`.
+An adapter meant for Cloudflare Workers or another runtime with no file system must not import `node:fs` or `node:fs/promises`. Open it through `@clockgrove/grovestore/core`, which registers `https`, `memory` and `s3`.
 
 Pass it per store with `openBlobStore(uri, { adapters: [myAdapter] })`, or once with `new StoreRegistry().registerAdapter(myAdapter)`. An adapter with a built-in's scheme replaces it.
 

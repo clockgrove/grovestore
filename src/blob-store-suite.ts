@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { contentDispositionFor } from "./blob-store-core.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 import {
   type BlobStore,
@@ -52,6 +53,10 @@ export function withStoreFaults(
         ...(backend.uploadMaxExpiresInS === undefined
           ? {}
           : { uploadMaxExpiresInS: backend.uploadMaxExpiresInS }),
+        ...(backend.resumesList === undefined ? {} : { resumesList: backend.resumesList }),
+        ...(backend.shareResponseHeaders === undefined
+          ? {}
+          : { shareResponseHeaders: backend.shareResponseHeaders }),
         async describe(options) {
           check({ operation: "describe" });
           return backend.describe(options);
@@ -564,6 +569,62 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       },
     ],
     [
+      "resume list",
+      async () => {
+        const store = await open();
+        if (!store.list && !store.listEntries) throw new Skip("the store offers no list");
+        if ((await store.describe()).operations.list.resumes !== true) {
+          throw new Skip("the store does not resume listings");
+        }
+        const seeded = [
+          await seed(store, dataFor("resume list 1", 20)),
+          await seed(store, dataFor("resume list 2", 21)),
+          await seed(store, dataFor("resume list 3", 22)),
+        ].sort();
+        const after = seeded[1] as string;
+        const listings: [string, (after?: string) => AsyncIterable<string>][] = [];
+        const { list, listEntries } = store;
+        if (list)
+          listings.push(["list", (from) => list(from === undefined ? {} : { after: from })]);
+        if (listEntries) {
+          listings.push([
+            "listEntries",
+            async function* (from) {
+              for await (const entry of listEntries(from === undefined ? {} : { after: from })) {
+                yield entry.hash;
+              }
+            },
+          ]);
+        }
+        for (const [name, run] of listings) {
+          const collect = async (from?: string) => {
+            const hashes: string[] = [];
+            for await (const hash of run(from)) hashes.push(hash);
+            return hashes;
+          };
+          const full = await collect();
+          for (let i = 1; i < full.length; i++) {
+            assert(
+              (full[i - 1] as string) < (full[i] as string),
+              `${name} is not in strictly ascending order`,
+            );
+          }
+          const expected = full.filter((hash) => hash > after);
+          const resumed = await collect(after);
+          assert(
+            resumed.length === expected.length && resumed.every((hash, i) => hash === expected[i]),
+            `${name} after ${after} yielded ${resumed.length} hashes, expected ${expected.length} in the same order`,
+          );
+          const highest = full[full.length - 1] as string;
+          const past = await collect(highest);
+          assert(past.length === 0, `${name} after the highest hash yielded ${past.length} hashes`);
+          await rejectsWith("invalid_input", `${name} after not-a-hash`, () =>
+            collect("not-a-hash"),
+          );
+        }
+      },
+    ],
+    [
       "remove",
       async () => {
         const store = await open();
@@ -654,6 +715,39 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         await rejectsWith("invalid_input", "share with expiresInS 0", () =>
           share(hash, { expiresInS: 0 }),
         );
+        await rejectsWith("invalid_input", "share with an unknown option", () =>
+          share(hash, { expiresInS: 60, bogus: true } as never),
+        );
+        await rejectsWith("invalid_input", "share with disposition download", () =>
+          share(hash, { expiresInS: 60, disposition: "download" } as never),
+        );
+        const fileName = 'a "b"\nç.txt';
+        const typed = await share(hash, {
+          expiresInS: 60,
+          contentType: "text/plain; charset=utf-8",
+          fileName,
+          disposition: "attachment",
+        }).catch((error: unknown) => {
+          if (isStoreError(error) && error.kind === "unsupported") return undefined;
+          throw error;
+        });
+        if (typed) {
+          const answer = await (options.fetch ?? fetch)(typed.url);
+          assert(answer.ok, `reading the typed link gave status ${answer.status}`);
+          assert(
+            same(new Uint8Array(await answer.arrayBuffer()), bytes),
+            "the typed link served different bytes",
+          );
+          assert(
+            answer.headers.get("content-type") === "text/plain; charset=utf-8",
+            `the typed link answered content-type ${answer.headers.get("content-type")}`,
+          );
+          assert(
+            answer.headers.get("content-disposition") ===
+              contentDispositionFor("attachment", fileName),
+            `the typed link answered content-disposition ${answer.headers.get("content-disposition")}`,
+          );
+        }
         const max = (await store.describe()).operations.share.maxExpiresInS;
         if (typeof max === "number") {
           assert(

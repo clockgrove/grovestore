@@ -707,7 +707,7 @@ test("gs describe reports list and remove as unknown, then what a call learned",
   const { store, stats, place } = await openStub(t);
   const unknown = { state: "unknown", learnedBy: "adapter" };
   let { operations } = await store.describe();
-  assert.deepEqual(operations.list, unknown);
+  assert.deepEqual(operations.list, { ...unknown, resumes: true });
   assert.deepEqual(operations.remove, unknown);
   const bytes = Buffer.from("described");
   const hash = sha256Hex(bytes);
@@ -716,12 +716,12 @@ test("gs describe reports list and remove as unknown, then what a call learned",
   assert.equal(await store.remove(hash), true);
   ({ operations } = await store.describe());
   const allowed = { state: "allowed", learnedBy: "probe" };
-  assert.deepEqual(operations.list, allowed);
+  assert.deepEqual(operations.list, { ...allowed, resumes: true });
   assert.deepEqual(operations.remove, allowed);
   stats.status = 403;
   await assert.rejects(all(store.list()), { kind: "forbidden" });
   ({ operations } = await store.describe());
-  assert.deepEqual(operations.list, { state: "denied", learnedBy: "probe" });
+  assert.deepEqual(operations.list, { state: "denied", learnedBy: "probe", resumes: true });
 });
 
 const shareBytes = Buffer.from("shared bytes");
@@ -836,4 +836,79 @@ test("gs describe reports share as unknown, then what a share learned", async (t
   const after = (await store.describe()).operations;
   assert.deepEqual(after.share, { state: "allowed", learnedBy: "probe", maxExpiresInS: 604800 });
   assert.deepEqual(after, { ...before, share: after.share, ...{} });
+});
+
+test("gs retries get, has and a create-only put after a 503 and a 429", async (t) => {
+  const { adapter, place, stats, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const held = Buffer.from("held bytes");
+  const heldHash = sha256Hex(held);
+  await place(heldHash, held);
+  const fresh = Buffer.from("fresh bytes");
+  const freshHash = sha256Hex(fresh);
+  const attempt = async <T>(call: () => Promise<T>, requests: number) => {
+    knobs.requests = 0;
+    knobs.failNext = [503, 429];
+    const started = Date.now();
+    const result = await call();
+    assert.ok(Date.now() - started < 5000);
+    assert.equal(knobs.requests, requests);
+    assert.deepEqual(knobs.failNext, []);
+    return result;
+  };
+  assert.deepEqual(Buffer.from(await attempt(() => store.get(heldHash), 3)), held);
+  assert.equal(await attempt(() => store.has(heldHash), 3), true);
+  assert.equal(await attempt(() => store.put(fresh), 4), freshHash);
+  assert.equal(stats.writes, 1);
+  assert.deepEqual(Buffer.from(await store.get(freshHash)), fresh);
+});
+
+test("gs retries at most 3 tries, then fails unavailable", async (t) => {
+  const { adapter, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  knobs.failNext = [503, 503, 503, 503];
+  const started = Date.now();
+  await assert.rejects(store.has("0".repeat(64)), (error: unknown) => {
+    assert.ok(error instanceof StoreError);
+    assert.equal(error.kind, "unavailable");
+    assert.equal((error.details as { status?: number }).status, 503);
+    return true;
+  });
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(knobs.requests, 3);
+  assert.deepEqual(knobs.failNext, [503]);
+});
+
+test("gs retries a create-only put whose final request got a 503", async (t) => {
+  const { adapter, stats, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const bytes = Buffer.from("retried final request");
+  const hash = sha256Hex(bytes);
+  knobs.failNext = [0, 503];
+  assert.equal(await store.put(bytes), hash);
+  assert.equal(stats.writes, 1);
+  assert.equal(stats.created, 2);
+  assert.deepEqual(Buffer.from(await store.get(hash)), bytes);
+});
+
+test("gs does not retry a stream that cannot be read again, and stores nothing", async (t) => {
+  const { adapter, stats, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const bytes = Buffer.from("one-shot bytes");
+  const hash = sha256Hex(bytes);
+  knobs.failNext = [0, 503];
+  await assert.rejects(
+    store.putStream(hash, new Blob([bytes]).stream(), { size: bytes.length }),
+    (error: unknown) => {
+      assert.ok(error instanceof StoreError);
+      assert.equal(error.kind, "unavailable");
+      assert.equal(error.details?.status, 503);
+      return true;
+    },
+  );
+  assert.equal(stats.writes, 0);
+  assert.equal(stats.created, 1);
+  assert.equal(await store.has(hash), false);
+  await store.putStream(hash, new Blob([bytes]).stream(), { size: bytes.length });
+  assert.deepEqual(Buffer.from(await store.get(hash)), bytes);
 });

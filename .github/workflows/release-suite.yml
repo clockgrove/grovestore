@@ -3,7 +3,9 @@ name: Release suite
 # What a change's `ci` check leaves out: lint, type check and tests on Linux, macOS and Windows. Runs
 # before each release, weekly so a platform break surfaces within a week, and by hand. Never a required
 # check: per-change CI stays Linux-only and fast. On Linux it also runs the s3 adapter and Git LFS against a live
-# Cloudflare R2 bucket from the R2_* secrets, under a run-unique prefix it removes afterwards.
+# Cloudflare R2 bucket from the R2_* secrets, under a run-unique prefix it removes afterwards. It also runs the live
+# AWS S3, Azure Blob and Google Cloud Storage tests from their secrets (AWS_S3_*, AZURE_STORAGE_*, GCS_*), each under
+# a run-unique prefix removed afterwards, warning and skipping when one is absent.
 # Its own runs, not a release's, also test the newest cloud SDKs the peer ranges allow, which is what users install.
 on:
   schedule:
@@ -68,6 +70,25 @@ jobs:
           done
           node --test test/blob-store-r2.test.ts
 
+      - name: Test the s3, az and gs adapters against live AWS S3, Azure Blob and Google Cloud Storage
+        if: runner.os == 'Linux'
+        env:
+          AWS_S3_BUCKET: ${{ secrets.AWS_S3_BUCKET }}
+          AWS_S3_REGION: ${{ secrets.AWS_S3_REGION }}
+          AWS_S3_ACCESS_KEY_ID: ${{ secrets.AWS_S3_ACCESS_KEY_ID }}
+          AWS_S3_SECRET_ACCESS_KEY: ${{ secrets.AWS_S3_SECRET_ACCESS_KEY }}
+          AZURE_STORAGE_ACCOUNT: ${{ secrets.AZURE_STORAGE_ACCOUNT }}
+          AZURE_STORAGE_CONTAINER: ${{ secrets.AZURE_STORAGE_CONTAINER }}
+          AZURE_STORAGE_KEY: ${{ secrets.AZURE_STORAGE_KEY }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+          GCS_SERVICE_ACCOUNT_KEY: ${{ secrets.GCS_SERVICE_ACCOUNT_KEY }}
+        run: |
+          # Warn rather than fail: a test whose variables are absent skips.
+          for name in AWS_S3_BUCKET AWS_S3_REGION AWS_S3_ACCESS_KEY_ID AWS_S3_SECRET_ACCESS_KEY AZURE_STORAGE_ACCOUNT AZURE_STORAGE_CONTAINER AZURE_STORAGE_KEY GCS_BUCKET GCS_SERVICE_ACCOUNT_KEY; do
+            if [ -z "${!name}" ]; then echo "::warning::$name is not set; its live test skips"; fi
+          done
+          node --test test/blob-store-aws.test.ts test/blob-store-azure.test.ts test/blob-store-gcs.test.ts
+
   newest-sdks:
     name: newest cloud SDKs
     if: github.workflow == 'Release suite' # skipped when the release workflow calls this one
@@ -96,10 +117,19 @@ jobs:
       - name: Type-check
         run: corepack pnpm exec tsc --noEmit
 
-      - name: Test the cloud adapters and Git LFS, with a live R2 bucket
+      - name: Test the cloud adapters and Git LFS, with live R2, AWS S3, Azure Blob and Google Cloud Storage stores
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-        run: node --test test/blob-store-s3.test.ts test/blob-store-az.test.ts test/blob-store-gs.test.ts test/blob-store-r2.test.ts test/lfs.test.ts
+          AWS_S3_BUCKET: ${{ secrets.AWS_S3_BUCKET }}
+          AWS_S3_REGION: ${{ secrets.AWS_S3_REGION }}
+          AWS_S3_ACCESS_KEY_ID: ${{ secrets.AWS_S3_ACCESS_KEY_ID }}
+          AWS_S3_SECRET_ACCESS_KEY: ${{ secrets.AWS_S3_SECRET_ACCESS_KEY }}
+          AZURE_STORAGE_ACCOUNT: ${{ secrets.AZURE_STORAGE_ACCOUNT }}
+          AZURE_STORAGE_CONTAINER: ${{ secrets.AZURE_STORAGE_CONTAINER }}
+          AZURE_STORAGE_KEY: ${{ secrets.AZURE_STORAGE_KEY }}
+          GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
+          GCS_SERVICE_ACCOUNT_KEY: ${{ secrets.GCS_SERVICE_ACCOUNT_KEY }}
+        run: node --test test/blob-store-s3.test.ts test/blob-store-az.test.ts test/blob-store-gs.test.ts test/blob-store-r2.test.ts test/blob-store-aws.test.ts test/blob-store-azure.test.ts test/blob-store-gcs.test.ts test/lfs.test.ts

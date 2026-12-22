@@ -2,5 +2,6 @@
 autoInstallPeers: false
 packages: []
 allowBuilds:
+  protobufjs: false
   sharp: false
   workerd: false

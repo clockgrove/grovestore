@@ -129,6 +129,23 @@ test("directory bucket guards keep a same-ETag rewrite between LIST and DELETE",
   assert.deepEqual(await store.get(hash), bytes);
 });
 
+test("directory buckets do not offer resuming a listing", async () => {
+  const stub = createS3Stub("aws");
+  const store = await new StoreRegistry({ builtIns: false })
+    .registerAdapter(createS3Adapter({ requestHandler: stub }))
+    .registerCredentialSource(keySource())
+    .open("s3://bucket--use1-az1--x-s3/pre/fix");
+  assert.ok(store.list);
+  const list = store.list.bind(store);
+  assert.equal((await store.describe()).operations.list.resumes, undefined);
+  const error = await failure(
+    (async () => {
+      for await (const _ of list({ after: "0".repeat(64) }));
+    })(),
+  );
+  assert.equal(error.kind, "unsupported");
+});
+
 test("guarded deletion surfaces OperationAborted conflicts", async () => {
   const { store, stub } = await open("aws");
   assert.ok(store.removeIf);

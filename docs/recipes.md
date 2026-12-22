@@ -5,8 +5,10 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 - [Copy every blob to another store](#copy-every-blob-to-another-store)
 - [Read through a local cache](#read-through-a-local-cache)
 - [Accept an upload that names its hash](#accept-an-upload-that-names-its-hash)
+- [Pass a blob between tools](#pass-a-blob-between-tools)
 - [Read from a CDN](#read-from-a-cdn)
 - [Show what a scoped key permits](#show-what-a-scoped-key-permits)
+- [Find what changed since the last pass](#find-what-changed-since-the-last-pass)
 - [Read part of a blob](#read-part-of-a-blob)
 - [Put a deadline on a call](#put-a-deadline-on-a-call)
 - [Test your error handling](#test-your-error-handling)
@@ -119,6 +121,69 @@ console.log(await store.has(forgedHash)); // false
 ```
 
 In a Node HTTP server, `Readable.toWeb(request)` from `node:stream` turns the request body into the web stream `putStream` takes. When the client does not send a hash, write the body to a temporary file and use `putFile`, which hashes the file first.
+
+## Pass a blob between tools
+
+One tool stores a blob and hands another a [blob reference](concepts.md#blob-references): JSON text with the hash, size, content type and store. The receiver checks the store against the list it was configured to open before it opens anything, then checks the hash and the size.
+
+```ts
+import { readFile, writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+import { isStoreError, openBlobStore, parseHash } from "@clockgrove/grovestore";
+
+async function send(): Promise<void> {
+  const store = await openBlobStore(pathToFileURL("outbox").href);
+  const bytes = new TextEncoder().encode("hello");
+  const hash = await store.put(bytes);
+  const reference = {
+    hash: `sha256:${hash}`,
+    size: bytes.length,
+    contentType: "text/plain",
+    store: store.uri,
+  };
+  await writeFile("reference.json", JSON.stringify(reference));
+}
+
+async function receive(text: string, allowed: string[]): Promise<Uint8Array> {
+  const ref = JSON.parse(text);
+  if (
+    typeof ref.hash !== "string" ||
+    typeof ref.size !== "number" ||
+    typeof ref.contentType !== "string" ||
+    typeof ref.store !== "string"
+  ) {
+    throw new Error("not a blob reference");
+  }
+  if (!allowed.includes(new URL(ref.store).href))
+    throw new Error(`store not on the list: ${ref.store}`);
+  const store = await openBlobStore(ref.store);
+  const bytes = await store.get(parseHash(ref.hash));
+  if (bytes.length !== ref.size) throw new Error("size differs from the reference");
+  return bytes;
+}
+
+await send();
+const text = await readFile("reference.json", "utf8");
+const allowed = [pathToFileURL("outbox").href];
+
+console.log(new TextDecoder().decode(await receive(text, allowed))); // hello
+
+const elsewhere = JSON.stringify({ ...JSON.parse(text), store: "s3://someone-elses-bucket/media" });
+try {
+  await receive(elsewhere, allowed);
+} catch (error) {
+  console.log((error as Error).message); // store not on the list: s3://someone-elses-bucket/media
+}
+
+try {
+  await receive(JSON.stringify({ ...JSON.parse(text), hash: "sha256:nope" }), allowed);
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+  console.log(error.kind); // invalid_input
+}
+```
+
+The reference grants nothing: the receiver opens the store with its own credential sources, so a store it may not open stays closed whatever the reference says.
 
 ## Let a browser upload a blob
 
@@ -273,6 +338,97 @@ console.log(operations.put.state, operations.put.learnedBy); // denied credentia
 ```
 
 The list describes the key; it does not enforce anything. The bucket's own permissions decide what a call can do, and a call's outcome updates `describe()`.
+
+## Find what changed since the last pass
+
+Report the blobs added, removed and rewritten since the previous listing, with no blob read. The previous pass is a snapshot file with one line per blob: its hash and write identity. `listEntries()` and the snapshot are both in ascending hash order, so one merge walk compares them and writes the new snapshot as it goes. A checkpoint file holds the last hash, the counts and the snapshot's length so far. An interrupted pass calls `listEntries({ after })` and carries on from there instead of starting over. A rewritten blob has the same hash and a different write identity.
+
+```ts
+import { createReadStream } from "node:fs";
+import { access, mkdtemp, open, readFile, rename, rm, truncate, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+import { openBlobStore } from "@clockgrove/grovestore";
+import type { BlobStore } from "@clockgrove/grovestore";
+
+interface Progress {
+  after?: string;
+  bytes: number;
+  added: number;
+  removed: number;
+  rewritten: number;
+}
+
+async function pass(store: BlobStore, dir: string): Promise<string> {
+  if (!store.listEntries) throw new Error(`${store.uri} cannot list entries`);
+  const [previous, next, checkpoint] = ["previous", "next", "checkpoint"].map((n) => join(dir, n));
+  const progress: Progress = await readFile(checkpoint, "utf8").then(JSON.parse, () => ({
+    bytes: 0,
+    added: 0,
+    removed: 0,
+    rewritten: 0,
+  }));
+  const { after } = progress;
+  await truncate(next, progress.bytes).catch(() => writeFile(next, ""));
+
+  const lines = await access(previous).then(
+    () => createInterface({ input: createReadStream(previous) })[Symbol.asyncIterator](),
+    () => (async function* (): AsyncGenerator<string> {})(),
+  );
+  let old = await lines.next();
+  const advance = async () => {
+    do old = await lines.next();
+    while (!old.done && after !== undefined && old.value.slice(0, 64) <= after);
+  };
+  while (!old.done && after !== undefined && old.value.slice(0, 64) <= after)
+    old = await lines.next();
+
+  const out = await open(next, "a");
+  let count = 0;
+  for await (const { hash, identity } of store.listEntries(after ? { after } : {})) {
+    const line = `${hash} ${JSON.stringify(identity)}`;
+    while (!old.done && old.value.slice(0, 64) < hash) {
+      progress.removed++;
+      await advance();
+    }
+    if (!old.done && old.value.slice(0, 64) === hash) {
+      if (old.value !== line) progress.rewritten++;
+      await advance();
+    } else {
+      progress.added++;
+    }
+    await out.appendFile(`${line}\n`);
+    progress.bytes += Buffer.byteLength(line) + 1;
+    progress.after = hash;
+    if (++count % 1000 === 0) await writeFile(checkpoint, JSON.stringify(progress));
+  }
+  while (!old.done) {
+    progress.removed++;
+    await advance();
+  }
+  await out.close();
+  // Drop the checkpoint first: a crash before the rename then restarts the pass instead of resuming a stale one.
+  await rm(checkpoint, { force: true });
+  await rename(next, previous);
+  return `added ${progress.added} removed ${progress.removed} rewritten ${progress.rewritten}`;
+}
+
+const dir = await mkdtemp(join(tmpdir(), "changes-"));
+const store = await openBlobStore(pathToFileURL(join(dir, "blobs")).href);
+const [one] = await Promise.all(
+  ["one", "two", "three"].map((text) => store.put(new TextEncoder().encode(text))),
+);
+console.log(await pass(store, dir)); // added 3 removed 0 rewritten 0
+
+await store.put(new TextEncoder().encode("four"));
+await store.remove?.(one);
+console.log(await pass(store, dir)); // added 1 removed 1 rewritten 0
+console.log(await pass(store, dir)); // added 0 removed 0 rewritten 0
+```
+
+A new hash can sort anywhere, so `after` resumes an interrupted pass; it does not find new blobs on its own. Each pass reads the whole listing and no blob. S3 and GCS return up to 1,000 names per request and Azure up to 5,000, so a pass over 1,000,000 blobs is about 1,000 list requests on S3 or GCS and 200 on Azure. A `file` pass is one directory read plus one stat per blob for `listEntries`: 6.2 s for 200,000 blobs. On the cloud stores memory stays at one entry at a time, because the snapshot is streamed; a `file` store holds the names after `after` while it sorts them, about 230 bytes each ([measured](adapters.md#file-a-local-folder)). Check `(await store.describe()).operations.list.resumes` before relying on `after`.
 
 ## Read part of a blob
 
