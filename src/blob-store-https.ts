@@ -4,8 +4,8 @@ import type {
   CallOptions,
   StoreAdapter,
   StoreBackend,
-} from "./blob-store.ts";
-import { StoreError } from "./blob-store.ts";
+} from "./blob-store-core.ts";
+import { StoreError } from "./blob-store-core.ts";
 
 const READ_ONLY = { state: "allowed", learnedBy: "adapter" } as const;
 
