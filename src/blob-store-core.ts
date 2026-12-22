@@ -1484,9 +1484,9 @@ function wrapBackendAsStore(
       });
     }
     const token = resume === undefined ? undefined : parseToken(resume);
-    let size: number;
+    let statted: number;
     try {
-      size = await files.size(path);
+      statted = await files.size(path);
     } catch (error) {
       throwIfAborted(signal);
       throw new StoreError("invalid_input", "The file cannot be read", {
@@ -1499,7 +1499,7 @@ function wrapBackendAsStore(
       Math.max(
         requested ?? DEFAULT_PART_BYTES,
         parts.minPartBytes,
-        Math.ceil(size / parts.maxParts),
+        Math.ceil(statted / parts.maxParts),
       );
     if (token === undefined && partSize > parts.maxPartBytes) {
       throw new StoreError("invalid_input", "The file is too large for the store's parts", {
@@ -1517,6 +1517,8 @@ function wrapBackendAsStore(
       });
     }
     const hash = local.sha256;
+    // The single read decides the size; the stat only sized the parts.
+    const size = local.parts.reduce((sum, part) => sum + part.size, 0);
     const changed = (): StoreError =>
       new StoreError("hash_mismatch", "The file changed since the upload began", {
         details: {
@@ -1527,24 +1529,52 @@ function wrapBackendAsStore(
         },
       });
     if (token && (token.hash !== hash || token.size !== size)) throw changed();
+    if (!token && local.parts.length > parts.maxParts) throw changed();
     const progress = progressReporter(options.onProgress, size);
-    const held = async () => {
-      const present = await raceAbort(signal, () =>
-        learn("has", () => guarded(() => backend.has(hash, { signal }))),
-      );
-      if (present) progress?.finish(size, size, true);
-      return present;
+    const held = () =>
+      raceAbort(signal, () => learn("has", () => guarded(() => backend.has(hash, { signal }))));
+    const dropParts = async (id: string) => {
+      if (!parts.removesParts) return;
+      const settle = AbortSignal.timeout(ABORT_SETTLE_MS);
+      await raceAbort(settle, () =>
+        guarded(() => parts.abandon(hash, id, { signal: settle })),
+      ).catch(noop);
     };
     let id: string;
     let stored: StoredPart[] = [];
     if (token) {
-      if (await held()) return hash;
+      if (await held()) {
+        if (refresh) {
+          await send(
+            hash,
+            () =>
+              verified(
+                files.read(path),
+                hash,
+                size,
+                (error) => sourceFailure(error, { operation: "putFile", hash, path }),
+                signal,
+              ),
+            size,
+            signal,
+            refresh,
+            progress,
+          );
+        } else progress?.finish(size, size, true);
+        await dropParts(token.id);
+        return hash;
+      }
       id = token.id;
       stored = await raceAbort(signal, () => guarded(() => parts.listParts(hash, id, { signal })));
     } else {
-      if (!refresh && (await held())) return hash;
-      id = await raceAbort(signal, () =>
-        learn("put", () => guarded(() => parts.begin(hash, size, { signal }))),
+      if (!refresh && (await held())) {
+        progress?.finish(size, size, true);
+        return hash;
+      }
+      id = await raceAbort(
+        signal,
+        () => learn("put", () => guarded(() => parts.begin(hash, size, { signal }))),
+        (late) => void dropParts(late),
       );
       const issued: UploadToken = { v: 1, store: shown, hash, size, partSize, id };
       try {
@@ -1558,15 +1588,15 @@ function wrapBackendAsStore(
     }
     const have = new Set<number>();
     for (const part of stored) {
-      const mine = local.parts[part.number - 1];
+      const mine = Number.isSafeInteger(part.number) ? local.parts[part.number - 1] : undefined;
+      if (!mine) continue;
+      // The whole file matches the token, so a stored part that differs is a bad part to send again.
       if (
-        !Number.isSafeInteger(part.number) ||
-        !mine ||
         part.size !== mine.size ||
         (part.sha256 !== undefined && part.sha256 !== mine.sha256) ||
         (part.md5 !== undefined && part.md5 !== mine.md5)
       ) {
-        throw changed();
+        continue;
       }
       if (part.sha256 !== undefined || part.md5 !== undefined) have.add(part.number);
     }

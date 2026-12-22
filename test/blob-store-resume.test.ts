@@ -154,7 +154,7 @@ test("a file changed after the pause fails changed and stores nothing", async ()
   });
 });
 
-test("a tampered stored part fails changed", async () => {
+test("a tampered stored part is sent again and the file reads back", async () => {
   const bytes = data(3000, 6);
   await withFile(bytes, async (path) => {
     const o = await open();
@@ -162,13 +162,34 @@ test("a tampered stored part fails changed", async () => {
     const { hash, id } = JSON.parse(token);
     const bad = data(1000, 9);
     await o.parts.sendPart(hash, id, { number: 1, bytes: bad, sha256: sha(bad), md5: "" });
-    await assert.rejects(o.store.putFile(path, { resume: token }), (error) => {
-      assert.ok(error instanceof StoreError);
-      assert.equal(error.kind, "hash_mismatch");
-      assert.equal(error.details.reason, "changed");
-      return true;
-    });
-    assert.equal(await o.store.has(hash), false);
+    o.sent.length = 0;
+    assert.equal(await o.store.putFile(path, { resume: token }), hash);
+    assert.deepEqual(o.sent, [1, 3]);
+    assert.deepEqual(await o.store.get(hash), bytes);
+  });
+});
+
+test("a resume of a held blob removes the upload's parts", async () => {
+  const bytes = data(3000, 8);
+  await withFile(bytes, async (path) => {
+    const o = await open();
+    const token = await pause(o, path, 1000, 1);
+    const { hash, id } = JSON.parse(token);
+    await o.store.put(bytes);
+    assert.equal(await o.store.putFile(path, { resume: token, refresh: true }), hash);
+    await assert.rejects(
+      o.parts.listParts(hash, id),
+      (error) => error instanceof StoreError && error.kind === "not_found",
+    );
+  });
+});
+
+test("a resumable put of an empty file stores it", async () => {
+  await withFile(new Uint8Array(0), async (path) => {
+    const o = await open();
+    const hash = await o.store.putFile(path, { onResumeToken: () => {} });
+    assert.equal(hash, sha(new Uint8Array(0)));
+    assert.deepEqual(await o.store.get(hash), new Uint8Array(0));
   });
 });
 

@@ -566,6 +566,8 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           }),
         sendPart: (hash, id, part, { signal } = {}) =>
           run("put", signal, async () => {
+            // Put Block may reject an empty block; complete commits an empty list for an empty file.
+            if (part.bytes.byteLength === 0) return;
             await blob(hash).stageBlock(
               blockId(id, part.number, part.sha256),
               part.bytes as Uint8Array<ArrayBuffer>,
@@ -576,6 +578,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         complete: (hash, id, all, { signal, refresh } = {}) =>
           run("put", signal, async () => {
             const ids = [...all]
+              .filter((part) => part.size > 0)
               .sort((a, b) => a.number - b.number)
               .map((part) => blockId(id, part.number, part.sha256 as string));
             const commit = async () => {

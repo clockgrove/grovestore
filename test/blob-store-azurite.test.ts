@@ -153,6 +153,14 @@ test("a paused resumable upload continues in a new store with only the missing b
     assert.equal(await store.has(sha256Of(second)), false);
     assert.equal(await store.has(sha256Of(changed)), false);
     assert.equal(await (await open()).abandonUpload?.(secondToken), false);
+
+    const emptyPath = join(dir, "empty.bin");
+    await writeFile(emptyPath, new Uint8Array(0));
+    const emptyHash = sha256Of(new Uint8Array(0));
+    staged.length = 0;
+    assert.equal(await (await open()).putFile(emptyPath, { onResumeToken: () => {} }), emptyHash);
+    assert.equal(staged.length, 0);
+    assert.deepEqual(await reader.get(emptyHash), new Uint8Array(0));
   } finally {
     await cleanup(dir);
   }
