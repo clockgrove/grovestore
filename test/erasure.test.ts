@@ -97,7 +97,6 @@ const backends: [string, (t: TestContext) => Promise<Opened>][] = [
     },
   ],
 ];
-const local = backends.slice(0, 2);
 
 for (const [name, open] of backends) {
   test(`${name}: erase with keepWrittenWithinMs 0 deletes the blob, the entry and every link to it`, async (t) => {
@@ -145,7 +144,7 @@ for (const [name, open] of backends) {
   });
 }
 
-for (const [name, open] of local) {
+for (const [name, open] of backends) {
   test(`${name}: the default keeps a just-written blob, a second erase finds nothing, the follow-up removes it`, async (t) => {
     const { store } = await open(t);
     const files = openFiles(store);
@@ -167,9 +166,11 @@ for (const [name, open] of local) {
     const data = bytes(`newer ${name}`);
     const entry = await files.put(data, { name: "newer/one" });
     await files.erase(entry.id);
+    // S3 and Azure report write times in whole seconds, so the newer put must land a second later.
+    const gap = name === "memory" || name === "file" ? 20 : 1100;
     await sleep(20);
     const cutoff = Date.now();
-    await sleep(20);
+    await sleep(gap);
     await files.put(data, { name: "newer/two" });
     assert.deepEqual(await store.removeIf?.(entry.hash, { notWrittenAfter: cutoff }), {
       status: "kept",

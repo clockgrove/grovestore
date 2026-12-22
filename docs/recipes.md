@@ -4,6 +4,7 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 
 - [Copy every blob to another store](#copy-every-blob-to-another-store)
 - [Sweep blobs no record uses](#sweep-blobs-no-record-uses)
+- [Erase a person's file for good](#erase-a-persons-file-for-good)
 - [Read through a local cache](#read-through-a-local-cache)
 - [Accept an upload that names its hash](#accept-an-upload-that-names-its-hash)
 - [Pass a blob between tools](#pass-a-blob-between-tools)
@@ -116,6 +117,32 @@ console.log(await store.has(kept)); // true
 ```
 
 A failed removal comes back as a result with `ok: false` and does not stop the sweep; pass `stopOnError: true` to stop at the first one. To cap a sweep's time, pass `signal: AbortSignal.timeout(ms)`.
+
+## Erase a person's file for good
+
+Erase every entry stored under a person's file name, then name what still holds the bytes. The steps, the checks and what each store can promise are on the [erasure](erasure.md) page; this program is its steps 2 to 4 for one name. `keepWrittenWithinMs: 0` is safe only when no `put` of the same bytes can be in flight ([step 3](erasure.md#steps)).
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const files = openFiles(store);
+await files.put("ana's scan, first draft", { name: "ana/scan.pdf" });
+await files.put("ana's scan", { name: "ana/scan.pdf" });
+await files.put("ana's scan", { name: "team/scan.pdf" }); // the same bytes under another name
+
+const left = new Set<string>();
+for (const entry of await Array.fromAsync(files.byName("ana/scan.pdf"))) {
+  const { fileDeleted } = await files.erase(entry.id, { keepWrittenWithinMs: 0 });
+  if (!fileDeleted) left.add(entry.hash);
+}
+for (const hash of left) {
+  const users = await Array.fromAsync(files.withHash(hash));
+  console.log(users.map((ref) => ref.name)); // [ 'team/scan.pdf' ]
+}
+```
+
+A hash left here is [shared bytes](erasure.md#shared-bytes): erase those entries too to erase it for everyone. Then close upload links, check the reads fail and look outside the store, as the page's steps 6 to 8 say.
 
 ## Read through a local cache
 

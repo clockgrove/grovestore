@@ -16,7 +16,7 @@ Other things can keep bytes readable after an `erase`:
 
 ## Steps
 
-1. **Check the bucket settings.** On `s3`, `describe().versioning` is `on`, `off` or `unknown`. `on` means a delete leaves earlier versions (see [versioned buckets](#versioned-buckets)). Soft delete and locks are not reported: read them in the provider's console (see [soft delete](#soft-delete) and [locks and retention](#locks-and-retention)). Check: you can say which of the three is on for the bucket.
+1. **Check the bucket settings.** On `s3`, `describe().versioning` is `on`, `off` or `unknown`. `on` means a delete leaves earlier versions (see [versioned buckets](#versioned-buckets)). `off` is also what a bucket whose versioning is suspended reports, and such a bucket still holds the versions written while versioning was on: if versioning was ever turned on, delete those versions the same way. Soft delete and locks are not reported: read them in the provider's console (see [soft delete](#soft-delete) and [locks and retention](#locks-and-retention)). Check: you can say which of the three is on for the bucket.
 2. **Find everything that uses the hash.** `files.withHash(hash)` lists the entries that use it. A blob stored with plain `store.put` and named by your own records has no entry, so check those records too. To erase for everyone, erase every entry and drop your own records. Check: `withHash` yields nothing once you have erased them all.
 3. **Stop writes of the same bytes, or choose `keepWrittenWithinMs`.** A `put` of the same bytes in flight may have stored the blob but not yet its marker, and a delete in that gap loses its file. Use `keepWrittenWithinMs: 0` only when no write of the same bytes can be in flight, for example when your app holds its own lock around the `put` and the `erase` of that content. A `put` whose blob write and marker write are further apart than `keepWrittenWithinMs` is outside the guarantee.
 4. **Erase each entry.** Call `files.erase(id, { keepWrittenWithinMs })` for each. Check: the last call returns `fileDeleted: true`.
@@ -174,7 +174,7 @@ What the tests prove, and where they have run:
 | ---------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------ |
 | Plain erase (hash, id, share link)                         | R2           | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage |
 | Shared bytes                                               | none         | `memory`, `file`, S3, R2 over S3, Azure, Google Cloud Storage                              |
-| Fresh file and a put in flight                             | none         | `memory`, `file`                                                                           |
+| Fresh file and a put in flight                             | none         | `memory`, `file`, S3, R2 over S3, Azure, Google Cloud Storage                              |
 | Unused upload link stores the bytes again until it expires | none         | S3                                                                                         |
 
 - The local tests are in `test/erasure.test.ts` and run on every build.
@@ -187,7 +187,7 @@ What the tests prove, and where they have run:
 
 On a versioned bucket a delete adds a delete marker and leaves the earlier versions restorable. `refresh` adds a version too (see [`put`](reference.md#put)).
 
-- **S3.** [Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html) keeps noncurrent versions after `erase`. [Delete each version by its version id](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html), or add a [lifecycle rule that expires noncurrent versions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-configuration-examples.html). GroveStore cannot delete a version.
+- **S3.** [Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html) keeps noncurrent versions after `erase`. [Delete each version by its version id](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html), or add a [lifecycle rule that expires noncurrent versions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-configuration-examples.html). GroveStore cannot delete a version. [Suspending versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/VersionSuspendedBehavior.html) keeps the versions already written, and `describe().versioning` then reports `off`.
 - **R2.** R2 has [no object versioning in its S3 API](https://developers.cloudflare.com/r2/api/s3/api/), and `describe().versioning` is `off`.
 - **Azure.** [Blob versioning](https://learn.microsoft.com/en-us/azure/storage/blobs/versioning-overview) keeps previous versions. Delete them, or use a [lifecycle rule](https://learn.microsoft.com/en-us/azure/storage/blobs/lifecycle-management-overview).
 - **Google Cloud Storage.** [Object versioning](https://cloud.google.com/storage/docs/object-versioning) keeps noncurrent versions. [Delete them by generation](https://cloud.google.com/storage/docs/using-versioned-objects), or use a [lifecycle rule](https://cloud.google.com/storage/docs/lifecycle).
