@@ -41,6 +41,8 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 - **An edit is a new hash.** Store the new bytes, then update the record. There is no overwrite.
 - **Equal files share one blob.** Two records can point at the same hash, so deleting one record must not delete the blob while another needs it. See [Delete safely](#delete-safely).
 
+`parseHash(text)` turns uppercase hex, `sha256:<hex>` or `sha256-<base64>` (the integrity form other tools print) into the store's lowercase hex hash. Malformed input fails `invalid_input`. Store methods take only the lowercase form, so convert before the call.
+
 ## Pick a method
 
 | You have                               | Use                                              | Memory         |
@@ -55,7 +57,7 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | a hash, and want small bytes           | `get(hash)`                                      | the whole blob |
 | a hash, and want its size              | `stat(hash)`: `{ size, modifiedAt? }`            | none           |
 
-`az`, `gs`, `s3` and `file` stores take writes. An `https` store is read only.
+`az`, `gs`, `s3`, `file` and `memory` stores take writes. An `https` store is read only.
 
 A `file` store removes temporary files (`.<hash>.<uuid>.tmp` in `sha256`) more than 1 hour old on a write, which clears a killed writer's leftovers; a running write keeps its file fresh.
 
@@ -137,17 +139,18 @@ server.close();
 | `s3` (S3, R2)       | yes                                      | yes     |
 | `az`                | yes                                      | yes     |
 | `gs`                | yes                                      | yes     |
+| `memory`            | yes                                      | no      |
 | `https`             | no                                       | no      |
 
 When an app must work on stores without `share`, stream the blob through its own route instead.
 
-`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. The longest life is 604800 seconds, and 43200 seconds on a `gs` store with an `identity` credential. Use the returned `expiresAt`: a temporary credential can shorten the link. On `az` a SAS token cannot share (`forbidden`); an account key or an identity can. A `gs` credential that cannot sign (user credentials from `gcloud auth application-default login`) fails `unsupported`. See [references/cloud-stores.md](references/cloud-stores.md).
+`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. Options `contentType` (such as `image/png`), `fileName` and `disposition` (`"inline"` or `"attachment"`) set the headers the link answers with; a `fileName` alone means `attachment`. Any other option, or a malformed one, fails `invalid_input` with `details.option`. A browser shows an inline file from the bucket's origin, where HTML or SVG can run script, so share untrusted uploads with `disposition: "attachment"`, and use `inline` only for trusted content with a fixed safe type, never a type from the uploader and never `text/html` or `image/svg+xml` for user content. The longest life is 604800 seconds, and 43200 seconds on a `gs` store with an `identity` credential. Use the returned `expiresAt`: a temporary credential can shorten the link. On `az` a SAS token cannot share (`forbidden`); an account key or an identity can. A `gs` credential that cannot sign (user credentials from `gcloud auth application-default login`) fails `unsupported`. See [references/cloud-stores.md](references/cloud-stores.md).
 
 ## Workers and runtimes with no disk
 
 In Cloudflare Workers, turn on the `nodejs_compat` compatibility flag and import `@clockgrove/grovestore`; Wrangler resolves its `workerd` condition to the core. Other disk-free runtimes import `@clockgrove/grovestore/core`.
 
-- The core registers `https` and `s3` (bundle the AWS SDK packages with the Worker for `s3`). Pass your own adapters with `adapters: [...]`. `file`, `az` and `gs` are not in it.
+- The core registers `https`, `memory` and `s3` (bundle the AWS SDK packages with the Worker for `s3`). Pass your own adapters with `adapters: [...]`. `file`, `az` and `gs` are not in it.
 - Use `put`, `putStream`, `get` and `getStream`. `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
 - `putStreamUnhashed` is not on a core store at all (it needs a disk for its temporary file), and the core exports no `PutUnhashedOptions` or `StoredBlob`. Hash the bytes yourself and use `putStream` or `put`.
 - `withStoreFaults`, `runStoreSuite` and `SDK_PACKAGES` are not exported by the core.
@@ -216,11 +219,11 @@ for await (const { hash } of store.listEntries()) {
 console.log(await store.has(kept)); // true
 ```
 
-On a `file` store, storing bytes it already holds makes their write time current, so the sweep keeps them. On S3, R2 and Google Cloud Storage it does not: an upload can reuse an old orphan just before the sweep deletes it. Use the same lock there.
+On a `file` or `memory` store, storing bytes it already holds makes their write time current, so the sweep keeps them. On S3, R2 and Google Cloud Storage it does not: an upload can reuse an old orphan just before the sweep deletes it. Use the same lock there.
 
 ## Test code that uses a store
 
-Use a real `file` store in a temporary folder; it needs no mock and behaves like the others. To test failure paths, wrap the adapter with `withStoreFaults`, which makes chosen calls fail with a chosen kind:
+Use a real `file` store in a temporary folder, or a `memory:` store when the test needs no folder; neither needs a mock and both behave like the others. To test failure paths, wrap the adapter with `withStoreFaults`, which makes chosen calls fail with a chosen kind:
 
 ```ts
 import { pathToFileURL } from "node:url";

@@ -3,12 +3,14 @@ export {
   DEFAULT_IDLE_TIMEOUT_MS,
   isStoreError,
   openBlobStore,
+  parseHash,
   STORE_ERROR_KINDS,
   STORE_OPERATIONS,
   StoreError,
   StoreRegistry,
 } from "./blob-store-core.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
+export { memoryAdapter } from "./blob-store-memory.ts";
 export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
 export type {
   AdapterContext,
@@ -31,6 +33,8 @@ export type {
   RemoveResult,
   SharedLink,
   ShareOptions,
+  ShareDisposition,
+  BackendShareOptions,
   StoreAdapter,
   StoreBackend,
   StoreDescription,

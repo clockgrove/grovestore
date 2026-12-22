@@ -7,6 +7,7 @@ export {
   DEFAULT_IDLE_TIMEOUT_MS,
   isStoreError,
   openBlobStore,
+  parseHash,
   STORE_ERROR_KINDS,
   STORE_OPERATIONS,
   StoreError,
@@ -34,6 +35,8 @@ export type {
   RemoveResult,
   SharedLink,
   ShareOptions,
+  ShareDisposition,
+  BackendShareOptions,
   StoreAdapter,
   StoreBackend,
   StoreDescription,
@@ -51,6 +54,7 @@ export const azAdapter: StoreAdapter = azure;
 export const gsAdapter: StoreAdapter = google;
 export { fileAdapter } from "./blob-store-file.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
+export { memoryAdapter } from "./blob-store-memory.ts";
 export {
   createS3Adapter,
   s3Adapter,
