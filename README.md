@@ -37,15 +37,15 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 
 ## Stores
 
-| URI                               | Backend                  | Operations                                | Auth                            |
-| --------------------------------- | ------------------------ | ----------------------------------------- | ------------------------------- |
-| `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)           |
-| `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one         |
-| `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
-| `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
-| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has` `list` `remove` `share` | `accountKey`, `sas`, `identity` |
-| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has` `list` `remove` `share` | `serviceAccount`, `identity`    |
-| your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks          |
+| URI                               | Backend                  | Operations                                             | Auth                            |
+| --------------------------------- | ------------------------ | ------------------------------------------------------ | ------------------------------- |
+| `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`                      | `local` (the OS user)           |
+| `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                                            | `none`, never sends one         |
+| `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` `uploadLink` | `key`, `profile`, `identity`    |
+| `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` `uploadLink` | `key`, `profile`, `identity`    |
+| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has` `list` `remove` `share`              | `accountKey`, `sas`, `identity` |
+| `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has` `list` `remove` `share`              | `serviceAccount`, `identity`    |
+| your scheme                       | your adapter             | what your adapter offers                               | what your adapter asks          |
 
 Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL reads back through `https://`. URI forms and each adapter's exact behavior: [docs/adapters.md](docs/adapters.md).
 
@@ -117,6 +117,10 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 `share(hash, { expiresInS })` on an `s3`, `az` or `gs` store signs a link that anyone can open with a plain GET, from a browser or any HTTP client, until it expires. It needs no key on the reader's side. The longest link is 7 days (604800 s), and `describe()` reports it as `maxExpiresInS`. When the signing credential lapses sooner than you asked, the link is shortened to match and says so with `limitedBy: "credential"`. A hash the store does not hold fails `not_found`. On `az` the link is read-only (a SAS URL), and what signs it depends on the credential: an account key or an identity can, a SAS token cannot. A `gs` store signed through an `identity` credential makes links of at most 12 hours (43200 s) and never shortens them; a `gs` credential that cannot sign, such as user credentials from `gcloud auth application-default login`, fails `unsupported`. Details: [Share a blob](docs/concepts.md#share-a-blob) and [Azure Blob](docs/adapters.md#azure-list-remove-and-share).
 
+### Let a browser upload straight to the bucket
+
+`uploadLink(hash, { size, expiresInS })` on an `s3` store signs a link for one `PUT` of exactly `size` bytes under `hash`, so a browser sends the file to the bucket and the bytes never pass through your server. The link signs a no-overwrite header and the SHA-256, and the bucket refuses other sizes. What the service enforces differs per service, so the app confirms the bytes with a verified read before it uses them. `az` and `gs` offer no `uploadLink`: `describe()` reports `upload` as `unsupported`. Details and a runnable recipe: [Let a browser upload a blob](docs/recipes.md#let-a-browser-upload-a-blob) and [Upload links](docs/concepts.md#upload-links).
+
 ### Keep secrets out of your code
 
 GroveStore asks your credential sources in order. The bucket example above supplies a key. To use a signed-in AWS profile, return `{ kind: "profile", profile: "development" }` from your source. For the platform identity on S3, Azure or Google Cloud, return `{ kind: "identity" }`. The vendor SDK resolves and renews the credential. See [Profiles and platform identities](docs/concepts.md#profiles-and-platform-identities) for the extra SDK package to install.
@@ -174,7 +178,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 
 - A `file` store touches only its folder.
 - An `https` store sends requests to the URI's host and follows its `https` redirects (to a CDN, say) and refuses any other scheme. Blocking internal addresses stays your job ([details](docs/adapters.md#reading-from-a-host-you-do-not-fully-trust)).
-- An `s3` store sends object requests to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller. A share link is signed locally.
+- An `s3` store sends object requests to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller. A share link or an upload link is signed locally.
 - An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`. A share link is signed locally with an account key; with an identity, the store first requests a user delegation key from the account.
 - A `gs` store sends object requests to the named bucket through the Google Cloud Storage API. A share link from a `serviceAccount` credential is signed locally; one from an `identity` credential sends one extra request to `iamcredentials.googleapis.com` to sign it.
 

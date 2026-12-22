@@ -78,7 +78,11 @@ Return `undefined` when a variable is missing. An answer with empty strings turn
 
 An `identity` link can read only what the identity can read, and it is not shortened when the token lapses. Reading needs `r` in a SAS and writing `c` or `w`.
 
+`az` has no `uploadLink`, and `describe()` reports `upload` as `unsupported`: a SAS signs no request header, so it cannot bind the body's size or SHA-256, and Azure checks only an MD5 or CRC64 the client sends. Receive the bytes in the app and `putStream`, or use an `s3` store.
+
 Prefer `identity` in production where the platform has one: there is no secret to store or rotate.
+
+`gs` has no `uploadLink` either (`upload` is `unsupported`): Cloud Storage checks only MD5 and CRC32C, never SHA-256, so other bytes could sit under the key, and no later link could replace them. Receive the bytes in the app and `putStream`, or use an `s3` store.
 
 What `gs` `share` needs from each credential:
 
