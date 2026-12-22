@@ -747,10 +747,7 @@ async function openBackend(
             Bucket: bucket,
             Prefix: prefix,
             ContinuationToken: token,
-            // Directory buckets do not support StartAfter; callers skip client-side.
-            ...(token === undefined && startAfter !== undefined && !directoryBucket
-              ? { StartAfter: startAfter }
-              : {}),
+            ...(token === undefined && startAfter !== undefined ? { StartAfter: startAfter } : {}),
           }),
           { abortSignal: signal },
         );
@@ -826,7 +823,8 @@ async function openBackend(
 
   return {
     shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
-    resumesList: true,
+    // Directory buckets list keys out of order and take no StartAfter, so `after` is unsupported there.
+    resumesList: !directoryBucket,
     async describe({ signal } = {}) {
       signal?.throwIfAborted();
       if (provider) await credentials();

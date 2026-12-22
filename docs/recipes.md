@@ -355,8 +355,9 @@ async function pass(store: BlobStore, dir: string): Promise<string> {
     await advance();
   }
   await out.close();
-  await rename(next, previous);
+  // Drop the checkpoint first: a crash before the rename then restarts the pass instead of resuming a stale one.
   await rm(checkpoint, { force: true });
+  await rename(next, previous);
   return `added ${progress.added} removed ${progress.removed} rewritten ${progress.rewritten}`;
 }
 
