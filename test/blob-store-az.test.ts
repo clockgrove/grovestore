@@ -10,6 +10,7 @@ import type { CredentialAnswer } from "../src/blob-store.ts";
 import { openBlobStore, StoreError } from "../src/blob-store.ts";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
+import type { IHttpClient } from "@azure/storage-blob";
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { CEILING, measureRoundTrip, SIZES } from "./helpers/memory.ts";
@@ -724,4 +725,121 @@ test("az describe reports list and remove as offered on an account key store", a
   for (const op of ["list", "remove"] as const) {
     assert.notEqual(operations[op].state, "unsupported");
   }
+});
+
+const withEndpoint = (
+  endpoint: string,
+  httpClient?: IHttpClient,
+  base = "az://acct/container/pre",
+) =>
+  openBlobStore(`${base}?endpoint=${encodeURIComponent(endpoint)}`, {
+    adapters: [createAzAdapter(httpClient)],
+    credentialSources: sources(key),
+  });
+
+const recording = (inner: IHttpClient, strip = "") => {
+  const urls: string[] = [];
+  const client: IHttpClient = {
+    async sendRequest(request) {
+      urls.push(request.url);
+      const url = new URL(request.url);
+      if (strip) url.pathname = url.pathname.slice(strip.length);
+      request.url = url.href;
+      return inner.sendRequest(request);
+    },
+  };
+  return { urls, client };
+};
+
+test("az opens a store on an endpoint with the account in the path and round trips", async (t) => {
+  const stub = await azStub(t);
+  const { urls, client } = recording(stub.transport, "/devstoreaccount1");
+  const store = await withEndpoint("http://127.0.0.1:10000/devstoreaccount1/", client);
+  const bytes = Uint8Array.of(4, 5, 6);
+  const hash = await store.put(bytes);
+  assert.deepEqual(new Uint8Array(await store.get(hash)), bytes);
+  assert.ok(urls.length > 0);
+  for (const url of urls) {
+    assert.ok(url.startsWith("http://127.0.0.1:10000/devstoreaccount1/container/pre/"), url);
+  }
+});
+
+test("az reaches a local server through the endpoint option alone", async (t) => {
+  const seen: string[] = [];
+  const server = await localServer(t, (req, res) => {
+    seen.push(req.url ?? "");
+    res.writeHead(404, { "x-ms-error-code": "BlobNotFound" }).end();
+  });
+  const store = await withEndpoint(`${server}/devstoreaccount1`);
+  assert.equal(await store.has("a".repeat(64)), false);
+  assert.ok(seen[0]?.startsWith("/devstoreaccount1/container/pre/sha256/"), seen[0]);
+});
+
+test("az builds links on the endpoint of Azure Government, Azure China and a custom domain", async (t) => {
+  for (const [endpoint, origin] of [
+    ["https://acct.blob.core.usgovcloudapi.net", "https://acct.blob.core.usgovcloudapi.net"],
+    ["https://acct.blob.core.chinacloudapi.cn/", "https://acct.blob.core.chinacloudapi.cn"],
+    ["https://files.example.com", "https://files.example.com"],
+  ] as const) {
+    const stub = await azStub(t);
+    const { urls, client } = recording(stub.transport);
+    const store = await withEndpoint(endpoint, client);
+    const hash = await store.put(Uint8Array.of(1, 2));
+    assert.ok(
+      urls.every((u) => u.startsWith(`${origin}/container/pre/`)),
+      urls.join(),
+    );
+    const link = await store.share?.(hash, { expiresInS: 60 });
+    assert.ok(link?.url.startsWith(`${origin}/container/pre/sha256/${hash}?`), link?.url);
+  }
+});
+
+test("az accepts a plain http endpoint only for a loopback host", async () => {
+  for (const ok of [
+    "http://localhost:10000/acct",
+    "http://LOCALHOST",
+    "http://127.0.0.2",
+    "http://127.255.0.1:1",
+    "http://[::1]:10000/acct",
+    "https://example.com",
+    "https://10.0.0.1/acct",
+  ]) {
+    await withEndpoint(ok);
+  }
+  for (const bad of [
+    "http://example.com",
+    "http://10.0.0.1",
+    "http://127.0.0.1.example.com",
+    "http://[::2]",
+    "ftp://127.0.0.1",
+    "not a url",
+  ]) {
+    await assert.rejects(withEndpoint(bad), { kind: "invalid_input" }, bad);
+  }
+  await assert.rejects(withEndpoint("http://example.com"), /loopback/);
+});
+
+test("az rejects an endpoint with credentials, query or fragment and any other option", async () => {
+  for (const bad of [
+    "https://u:p@example.com",
+    "https://example.com?x=1",
+    "https://example.com#f",
+    "https://example.com/?",
+  ]) {
+    await assert.rejects(withEndpoint(bad), { kind: "invalid_input" }, bad);
+  }
+  await assert.rejects(
+    openBlobStore("az://acct/container?region=x", {
+      adapters: [createAzAdapter()],
+      credentialSources: sources(key),
+    }),
+    (e) => e instanceof StoreError && e.kind === "invalid_input" && /region/.test(e.message),
+  );
+  await assert.rejects(
+    openBlobStore("az://acct/container?endpoint=https://example.com#f", {
+      adapters: [createAzAdapter()],
+      credentialSources: sources(key),
+    }),
+    { kind: "invalid_input" },
+  );
 });
