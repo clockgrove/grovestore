@@ -207,7 +207,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 - An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`. A share link is signed locally with an account key; with an identity, the store first requests a user delegation key from the account.
 - A `gs` store sends object requests to the named bucket through the Google Cloud Storage API. A share link from a `serviceAccount` credential is signed locally; one from an `identity` credential sends one extra request to `iamcredentials.googleapis.com` to sign it.
 
-In Cloudflare Workers and other runtimes with no file system, the [core entry](docs/reference.md#runtimes-without-a-file-system) loads no file modules and opens no folder.
+In Cloudflare Workers and other runtimes with no file system, the [core entry](docs/reference.md#runtimes-without-a-file-system) loads no file modules and opens no folder. An `r2` store uses the Worker's R2 binding and sends no request outside Cloudflare.
 
 For authentication, cloud SDKs may contact identity services to obtain or refresh credentials. With a [profile or platform identity](docs/concepts.md#profiles-and-platform-identities), they can also read local settings and environment variables.
 
@@ -216,7 +216,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 - Node 24 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
 - No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store.
 - ESM only, with its own type declarations.
-- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`, and so does a stream given to `put`, which needs a file system to wait in; pass bytes or a `Blob`, or `putStream` when the hash and size are known. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
+- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass, such as `createR2Adapter(env.BUCKET)` for an R2 binding with no S3 keys ([a Worker that stores and serves a file](docs/adapters.md#r2-an-r2-binding-in-a-worker)); `putFile` and `getFile` fail `unsupported`, and so does a stream given to `put`, which needs a file system to wait in; pass bytes or a `Blob`, or `putStream` when the hash and size are known. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
 
 Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whole test suite passes, so `engines` names `node >=24`.
 

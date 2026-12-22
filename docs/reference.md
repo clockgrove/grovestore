@@ -38,6 +38,7 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 | `gsAdapter`               | adapter  | The built-in `gs` adapter                                                                                      |
 | `s3Adapter`               | adapter  | The built-in `s3` adapter                                                                                      |
 | `createS3Adapter`         | function | Builds an `s3` adapter with a custom SDK request handler                                                       |
+| `createR2Adapter`         | function | Builds an `r2` adapter over a Worker's R2 binding (`R2BucketBinding`)                                          |
 | `SDK_PACKAGES`            | constant | Optional SDK packages and version ranges by scheme and credential kind                                         |
 | `runStoreSuite`           | function | Runs the conformance checks against an adapter                                                                 |
 | `withStoreFaults`         | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                 |
@@ -370,16 +371,17 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 | `azAdapter`                             | `az`     | [Azure Blob](adapters.md#azure-blob-and-google-cloud-storage)           |
 | `gsAdapter`                             | `gs`     | [Google Cloud Storage](adapters.md#azure-blob-and-google-cloud-storage) |
 | `s3Adapter`, `createS3Adapter(options)` | `s3`     | [s3](adapters.md#s3-aws-s3-and-cloudflare-r2)                           |
+| `createR2Adapter(bucket)`               | `r2`     | [r2](adapters.md#r2-an-r2-binding-in-a-worker)                          |
 
-`createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All six are registered by default; you need these exports only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
+`createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All but `createR2Adapter` are registered by default (`r2` needs a binding, so pass `createR2Adapter(env.BUCKET)` in `adapters`); you need the others only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
 
 ## Runtimes without a file system
 
 `@clockgrove/grovestore/core` is the entry for runtimes with no disk. Under the `workerd` condition, `@clockgrove/grovestore` resolves to it too, so Wrangler needs no alias. Node keeps the full entry. The core needs the Workers `nodejs_compat` flag, because it uses `node:crypto` for SHA-256. It never loads `node:fs` or `node:fs/promises`.
 
-It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
+It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter`, `createR2Adapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
 
-`openBlobStore` and `new StoreRegistry()` register `https`, `memory` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`. `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call. `put` of a stream fails `unsupported` too (see [Put sources](#put-sources)). `put` of any other source, `putStream`, `blob`, `readonly`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
+`openBlobStore` and `new StoreRegistry()` register `https`, `memory` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`; an `r2` store needs `createR2Adapter(env.BUCKET)` there ([r2](adapters.md#r2-an-r2-binding-in-a-worker)). `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call. `put` of a stream fails `unsupported` too (see [Put sources](#put-sources)). `put` of any other source, `putStream`, `blob`, `readonly`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
 
 ## runStoreSuite
 
