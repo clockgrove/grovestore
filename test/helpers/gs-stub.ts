@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
-import { appendFile, rename, stat, writeFile } from "node:fs/promises";
+import { appendFile, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -12,7 +12,17 @@ export async function gsStub(t: TestContext, prefix = "pre") {
   const dir = await tempDir("gs");
   const objects = new Set<string>();
   const sessions = new Map<string, { hash: string; size: number; crc: CRC32C }>();
-  const stats = { received: 0, sent: 0, writes: 0, status: 0, reason: "", signed: 0 };
+  const stats = {
+    received: 0,
+    sent: 0,
+    writes: 0,
+    status: 0,
+    reason: "",
+    signed: 0,
+    created: 0,
+    deleted: 0,
+    dribbleMs: 0,
+  };
   const adc = {
     exchanges: 0,
     reject: false,
@@ -39,6 +49,14 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         }),
       );
     }
+    const session = sessions.get(pathname);
+    if (req.method === "DELETE" && session) {
+      sessions.delete(pathname);
+      stats.deleted++;
+      await rm(join(dir, pathname), { force: true });
+      res.writeHead(499);
+      return res.end();
+    }
     if (!req.headers.authorization?.startsWith("Bearer ")) return fail(401, "required");
     stats.signed++;
     if (stats.status) return fail(stats.status);
@@ -55,12 +73,12 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         return fail(400);
       const path = "/session-" + sessions.size;
       sessions.set(path, { hash, size: 0, crc: new CRC32C() });
+      stats.created++;
       adc.onSession?.();
       res.writeHead(200, { Location: endpoint + path });
       res.end();
       return;
     }
-    const session = sessions.get(pathname);
     if (req.method === "PUT" && session) {
       const path = join(dir, pathname);
       await appendFile(path, "");
@@ -97,6 +115,21 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       body.on("data", (chunk) => {
         stats.sent += chunk.length;
       });
+      if (stats.dribbleMs) {
+        res.writeHead(200);
+        const bytes = await readFile(join(dir, hash));
+        let i = 0;
+        const timer = setInterval(() => {
+          if (i < bytes.length) res.write(bytes.subarray(i++, i));
+          else {
+            clearInterval(timer);
+            res.end();
+          }
+        }, stats.dribbleMs);
+        res.on("close", () => clearInterval(timer));
+        body.destroy();
+        return;
+      }
       body.pipe(res);
     } else {
       res.writeHead(200, { "Content-Type": "application/json" });

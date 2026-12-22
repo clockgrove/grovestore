@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { type CredentialAnswer, openBlobStore, StoreError } from "../src/blob-store.ts";
-import { gsAdapter } from "../src/blob-store-gs.ts";
+import { createGsAdapter, gsAdapter } from "../src/blob-store-gs.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { sha256Hex } from "../src/sha256.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
@@ -37,7 +39,14 @@ test("gs passes the store suite through the SDK and a stubbed transport", async 
     [],
   );
   assert.equal(report.passed, true);
-  assert.deepEqual(report.skipped, ["put unsupported", "list", "long list", "remove", "share"]);
+  assert.deepEqual(report.skipped, [
+    "put unsupported",
+    "list",
+    "long list",
+    "remove",
+    "share",
+    "abort list",
+  ]);
   assert.ok(stats.signed > 0);
 });
 
@@ -305,4 +314,107 @@ test("gs does not send a large blob the bucket holds", async (t) => {
   await assert.rejects(store.putStream(hash, other, { size: bytes.length }), {
     kind: "hash_mismatch",
   });
+});
+
+const big = new Uint8Array(24 * 1024 * 1024).fill(3);
+const reason = new Error("stop");
+
+async function pausingSource(size: number, paused: PromiseWithResolvers<void>) {
+  const hash = sha256Hex(big.subarray(0, size));
+  let sent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (sent >= size / 2) {
+        paused.resolve();
+        await new Promise(() => {});
+      }
+      controller.enqueue(big.subarray(sent, sent + 1024 * 1024));
+      sent += 1024 * 1024;
+    },
+  });
+  return { hash, body };
+}
+
+test("gs abort during putStream rejects with the reason, cancels the session and leaves nothing", async (t) => {
+  const { adapter, stats } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const paused = Promise.withResolvers<void>();
+  const { hash, body } = await pausingSource(big.length, paused);
+  const controller = new AbortController();
+  const result = store.putStream(hash, body, { size: big.length, signal: controller.signal });
+  const settled = assert.rejects(result, (error) => error === reason);
+  await paused.promise;
+  controller.abort(reason);
+  await settled;
+  assert.equal(stats.created, 1);
+  assert.equal(stats.deleted, 1);
+  assert.equal(stats.writes, 0);
+  assert.equal(await store.has(hash), false);
+});
+
+test("gs aborted calls reject, in flight or before they start", async (t) => {
+  const { adapter, place } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const bytes = new Uint8Array(4 * 1024 * 1024).fill(5);
+  const hash = sha256Hex(bytes);
+  await place(hash, bytes);
+  const early = AbortSignal.abort(reason);
+  await assert.rejects(store.get(hash, { signal: early }), (error) => error === reason);
+  await assert.rejects(store.has(hash, { signal: early }), (error) => error === reason);
+  await assert.rejects(store.put(bytes, { signal: early }), (error) => error === reason);
+  const controller = new AbortController();
+  const stream = await store.getStream(hash, { signal: controller.signal });
+  const reader = stream.getReader();
+  await reader.read();
+  controller.abort(reason);
+  await assert.rejects(
+    (async () => {
+      for (;;) if ((await reader.read()).done) return;
+    })(),
+    (error) => error === reason,
+  );
+});
+
+async function silentServer(t: TestContext) {
+  const server = createServer(() => {});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.close();
+    server.closeAllConnections();
+    await once(server, "close");
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing address");
+  return "http://127.0.0.1:" + address.port;
+}
+
+test("gs fails a call to a server that never answers after the idle timeout", async (t) => {
+  const endpoint = await silentServer(t);
+  const store = await openBlobStore(uri, {
+    adapters: [createGsAdapter(endpoint)],
+    credentialSources,
+    idleTimeoutMs: 500,
+  });
+  const hash = "a".repeat(64);
+  for (const call of [() => store.has(hash), () => store.get(hash)]) {
+    const started = Date.now();
+    await assert.rejects(call(), { kind: "unavailable", details: { timeoutMs: 500 } });
+    assert.ok(Date.now() - started < 3000);
+  }
+});
+
+test("gs does not cut off a download that keeps making progress", async (t) => {
+  const { adapter, stats } = await gsStub(t);
+  const store = await openBlobStore(uri, {
+    adapters: [adapter],
+    credentialSources,
+    idleTimeoutMs: 500,
+  });
+  const bytes = Buffer.from("fourteen bytes");
+  const hash = await store.put(bytes);
+  stats.dribbleMs = 150;
+  const started = Date.now();
+  assert.deepEqual(Buffer.from(await store.get(hash)), bytes);
+  assert.ok(Date.now() - started > 1500);
 });

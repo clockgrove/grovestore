@@ -1,8 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeStream } from "node:stream/web";
-import type { gaxios } from "google-auth-library";
+import type { GoogleAuth, gaxios } from "google-auth-library";
 import {
+  type CallOptions,
   bytesStream,
   collect,
   drain,
@@ -135,6 +137,59 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         }
       }
       checkExpiry("open");
+      // The SDK's HTTP goes through context.fetch, which watches for idle requests, and ends with the call's signal.
+      const calls = new AsyncLocalStorage<AbortSignal>();
+      /** Gaxios hands node streams to a fetch and reads node streams from it; context.fetch speaks web streams. */
+      async function nodeBodies(input: string | URL | Request, init: RequestInit = {}) {
+        const body = init.body as unknown;
+        const sent =
+          body && typeof body === "object" && "pipe" in body
+            ? { ...init, body: Readable.toWeb(body as Readable), duplex: "half" }
+            : init;
+        const response = await context.fetch(input, sent as RequestInit);
+        const raw = response.body;
+        if (raw) {
+          let node: Readable | undefined;
+          Object.defineProperty(response, "body", {
+            get: () => (node ??= Readable.fromWeb(raw as NodeStream<Uint8Array>)),
+            configurable: true,
+          });
+        }
+        return response;
+      }
+      function route<T extends GoogleAuth>(auth: T): T {
+        const send = auth.request.bind(auth);
+        auth.request = (opts: gaxios.GaxiosOptions) => {
+          const signal = calls.getStore();
+          return send({
+            ...opts,
+            fetchImplementation: nodeBodies as gaxios.GaxiosOptions["fetchImplementation"],
+            signal:
+              signal && opts.signal
+                ? AbortSignal.any([signal, opts.signal])
+                : (signal ?? opts.signal),
+          });
+        };
+        return auth;
+      }
+      /** Runs `run` so an abort of `signal` ends it and rejects with the signal's reason. */
+      async function scoped<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+        if (!signal) return run();
+        if (signal.aborted) throw signal.reason;
+        let onAbort: (() => void) | undefined;
+        const aborted = new Promise<never>((_, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+        aborted.catch(() => {});
+        try {
+          return await Promise.race([calls.run(signal, run), aborted]);
+        } catch (error) {
+          throw signal.aborted ? signal.reason : error;
+        } finally {
+          if (onAbort) signal.removeEventListener("abort", onAbort);
+        }
+      }
       const options = {
         apiEndpoint,
         retryOptions: { autoRetry: false },
@@ -178,7 +233,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           if (!(await client.getAccessToken()).token) throw new Error();
           const email =
             label ?? (await authClient.getCredentials().catch(() => undefined))?.client_email;
-          const storage = new Storage({ ...options, authClient });
+          const storage = new Storage({ ...options, authClient: route(authClient) });
           identity = email ?? "Application Default Credentials";
           return { bucket: storage.bucket(uri.host), client };
         } catch {
@@ -197,6 +252,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         });
         // A local emulator can authenticate signed requests without a Google token exchange.
         if (apiEndpoint) storage.storageTransport.authClient.useJWTAccessWithScope = true;
+        route(storage.storageTransport.authClient);
         return { bucket: storage.bucket(uri.host), client: undefined };
       }
       let session =
@@ -206,7 +262,9 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         return session.bucket.file(prefix + hash);
       }
       function fail(operation: StoreOperation, error: unknown) {
-        if (error instanceof StoreError) return error;
+        for (let e = error, depth = 0; e && depth < 5; e = (e as Error).cause, depth++) {
+          if (e instanceof StoreError) return e;
+        }
         const { status, reason } = gsFailure(error);
         const kind: StoreErrorKind =
           status === 404
@@ -227,12 +285,14 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           },
         );
       }
-      async function getStream(hash: string) {
+      async function getStream(hash: string, { signal }: CallOptions = {}) {
         const stream = file(hash, "get").createReadStream({ decompress: false, validation: false });
         const iterator = stream[Symbol.asyncIterator]();
+        const stop = () => stream.destroy(signal?.reason);
+        signal?.addEventListener("abort", stop, { once: true });
         try {
           // Wait for the response so a missing object rejects getStream itself.
-          const first = await iterator.next();
+          const first = await scoped(signal, () => iterator.next());
           return new ReadableStream<Uint8Array>({
             start(controller) {
               if (first.done) controller.close();
@@ -244,46 +304,84 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
                 if (next.done) controller.close();
                 else controller.enqueue(next.value);
               } catch (error) {
-                controller.error(fail("get", error));
+                controller.error(signal?.aborted ? signal.reason : fail("get", error));
               }
+              if (stream.destroyed) signal?.removeEventListener("abort", stop);
             },
             cancel() {
+              signal?.removeEventListener("abort", stop);
               stream.destroy();
             },
           });
         } catch (error) {
+          signal?.removeEventListener("abort", stop);
+          stream.destroy();
+          if (signal?.aborted) throw signal.reason;
           throw fail("get", error);
         }
       }
       /** Whether the bucket holds an object of this size; false when it cannot tell. */
-      async function holds(hash: string, size: number) {
+      async function holds(hash: string, size: number, signal?: AbortSignal) {
         try {
-          const [metadata] = await file(hash, "put").getMetadata();
+          const [metadata] = await scoped(signal, () => file(hash, "put").getMetadata());
           return Number(metadata.size) === size;
         } catch {
+          if (signal?.aborted) throw signal.reason;
           return false;
         }
       }
-      async function upload(hash: string, source: StreamSource, { size }: { size: number }) {
+      /** Deletes an unfinished resumable session; the session URI needs no abort signal. */
+      async function cancelSession(uri: string) {
+        await context
+          .fetch(uri, { method: "DELETE", headers: { "Content-Length": "0" } })
+          .then((response) => response.body?.cancel())
+          .catch(() => {});
+      }
+      async function upload(
+        hash: string,
+        source: StreamSource,
+        { size, signal }: { size: number; signal?: AbortSignal },
+      ) {
+        let sessionUri: string | undefined;
+        let cancelled = false;
+        let writer: ReturnType<ReturnType<typeof file>["createWriteStream"]> | undefined;
         try {
+          if (signal?.aborted) throw signal.reason;
           // Ask first for a large blob: a held name is refused only after every byte was sent.
-          if (size > ASK_FIRST_BYTES && (await holds(hash, size))) return await drain(source());
+          if (size > ASK_FIRST_BYTES && (await holds(hash, size, signal)))
+            return await drain(source());
           // A single streaming request avoids retaining previous chunk requests for retries.
-          const writer = file(hash, "put").createWriteStream({
+          const target = file(hash, "put").createWriteStream({
             resumable: true,
             preconditionOpts: { ifGenerationMatch: 0 },
             metadata: { contentType: "application/octet-stream" },
           });
-          await pipeline(Readable.fromWeb(source() as NodeStream<Uint8Array>), writer);
+          writer = target;
+          target.on("uri", (uri: string) => {
+            sessionUri = uri;
+            if (cancelled) void cancelSession(uri);
+          });
+          await scoped(signal, () =>
+            pipeline(Readable.fromWeb(source() as NodeStream<Uint8Array>), target, {
+              ...(signal ? { signal } : {}),
+            }),
+          );
         } catch (error) {
+          writer?.destroy();
           const { status, reason } = gsFailure(error);
-          if (status === 412 && reason === "conditionNotMet") return;
+          const conflict = status === 412 && reason === "conditionNotMet";
+          if (!conflict) {
+            cancelled = true;
+            if (sessionUri) await cancelSession(sessionUri);
+          }
+          if (signal?.aborted) throw signal.reason;
+          if (conflict) return;
           throw fail("put", error);
         }
       }
-      async function put(hash: string, bytes: Uint8Array) {
+      async function put(hash: string, bytes: Uint8Array, options: CallOptions = {}) {
         const source = () => bytesStream(bytes);
-        const size = { size: bytes.byteLength };
+        const size = { size: bytes.byteLength, signal: options.signal };
         try {
           return await upload(hash, source, size);
         } catch (error) {
@@ -298,7 +396,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         await upload(hash, source, size);
       }
       return {
-        async describe() {
+        async describe(_options?: CallOptions) {
           const expiry = session.client?.credentials.expiry_date;
           return {
             auth: answer.kind,
@@ -306,16 +404,17 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
             expiresAt: expiry == null ? expiresAt : new Date(expiry),
           };
         },
-        async has(hash) {
+        async has(hash, { signal } = {}) {
           try {
-            const [exists] = await file(hash, "has").exists();
+            const [exists] = await scoped(signal, () => file(hash, "has").exists());
             return exists;
           } catch (error) {
+            if (signal?.aborted) throw signal.reason;
             throw fail("has", error);
           }
         },
-        async get(hash) {
-          return collect(await getStream(hash));
+        async get(hash, { signal } = {}) {
+          return collect(await getStream(hash, { signal }));
         },
         getStream,
         putStream: upload,
