@@ -1290,7 +1290,12 @@ async function fileHead(
   signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (files.readRange) return files.readRange(path, 0, HEAD_BYTES, signal);
-  const reader = files.read(path).getReader();
+  return streamHead(files.read(path));
+}
+
+/** Internal: the first HEAD_BYTES bytes of a stream, which is cancelled after them. */
+export async function streamHead(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let have = 0;
   try {

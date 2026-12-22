@@ -323,6 +323,55 @@ describe("openFiles", () => {
     assert.equal(claimed.contentType, "image/png");
   });
 
+  it("judges the name, the claim and the original bytes of a compressed file", async () => {
+    const inner = await openBlobStore("memory:");
+    const seen: Array<{ name?: string; claimedType?: string; body: string }> = [];
+    const store = withRules(inner, {
+      types: ["text/plain"],
+      names: /^[a-z]+\.txt$/,
+      checks: [
+        async (file) => {
+          seen.push({
+            ...(file.name === undefined ? {} : { name: file.name }),
+            ...(file.claimedType === undefined ? {} : { claimedType: file.claimedType }),
+            body: await new Response(file.stream()).text(),
+          });
+          return file.name !== "virus.txt";
+        },
+      ],
+    });
+    const files = openFiles(store);
+    const note = "a note that repeats, a note that repeats, a note that repeats, a note";
+    await assert.rejects(files.put(note, { name: "Bad.EXE", compress: true }), refused("name"));
+    await assert.rejects(
+      files.put(note, { name: "a.txt", contentType: "image/png", compress: true }),
+      refused("type"),
+    );
+    await assert.rejects(
+      files.put(note, { name: "virus.txt", contentType: "text/plain", compress: true }),
+      refused("check"),
+    );
+    for (const name of ["Bad.EXE", "a.txt", "virus.txt"])
+      assert.equal(await files.latest(name), undefined, name);
+    const listed: string[] = [];
+    for await (const hash of inner.list?.() ?? []) listed.push(hash);
+    assert.deepEqual(listed, []);
+
+    const entry = await files.put(note, {
+      name: "a.txt",
+      contentType: "text/plain",
+      compress: true,
+    });
+    assert.equal(entry.encoding, "gzip");
+    assert.equal(entry.contentType, "text/plain");
+    assert.equal(await new Response(await files.read(entry)).text(), note);
+    assert.deepEqual(seen.at(-1), { name: "a.txt", claimedType: "text/plain", body: note });
+    assert.deepEqual(
+      seen.map((file) => file.name),
+      ["virus.txt", "a.txt"],
+    );
+  });
+
   it("leaves a store without rules alone", async () => {
     const files = openFiles(await openBlobStore("memory:"));
     const entry = await files.put(png, { name: "a.png" });

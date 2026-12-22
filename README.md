@@ -136,7 +136,7 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 ### Limit what is stored and shared
 
-`withRules(store, rules)` sets an app's limits once, for size, type, names and links, and every call through the result follows them. A refusal is a `RuleError` with a `rule` and nothing is stored. `uploadHandler(store)` brings the same rules to direct browser uploads. Details: [Rules](docs/reference.md#rules) and [Limit what a store takes](docs/recipes.md#limit-what-a-store-takes).
+`withRules(store, rules)` sets an app's limits once, for size, type, names and links, and every call through the result follows them. A refusal is a `RuleError` with a `rule` and nothing is stored. Direct browser uploads through `serveStore` follow the same rules. Details: [Rules](docs/reference.md#rules) and [Limit what a store takes](docs/recipes.md#limit-what-a-store-takes).
 
 ```ts
 import { mkdtemp } from "node:fs/promises";

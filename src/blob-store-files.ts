@@ -19,7 +19,7 @@ import {
   writeZip,
 } from "./blob-store-zip.ts";
 import type { BulkInputs } from "./blob-store-bulk.ts";
-import { FOUND_TYPE, type FoundType, rulesOf } from "./blob-store-rules.ts";
+import { FOUND_TYPE, type FoundType, RULES_CHECKED, rulesOf } from "./blob-store-rules.ts";
 import { checkName, decode, globOf, invalid, listingPrefixes } from "./blob-store-files-names.ts";
 
 /** A stored file as its record tells it. */
@@ -526,14 +526,35 @@ export function openFiles(store: BlobStore): FileStore {
       let size: number;
       let packed: Awaited<ReturnType<typeof putGzip>> | undefined;
       const found: FoundType = {};
+      const rules = rulesOf(store);
       if (compress) {
-        packed = await putGzip(store, source, { ...rest, signal });
+        // The rules judge the claim and the original bytes; the gzip they become is then stored unchecked.
+        const claim = {
+          ...(contentType === undefined ? {} : { contentType }),
+          ...(name === undefined ? {} : { name }),
+        };
+        if (rules) rules.checkClaim({ ...(name === undefined ? {} : { name }) });
+        packed = await putGzip(
+          store,
+          source,
+          rules
+            ? {
+                ...rest,
+                signal,
+                putOptions: { [RULES_CHECKED]: true },
+                async inspect(content) {
+                  const type = await rules.checkContent(content, claim);
+                  if (type !== undefined) found.type = type;
+                },
+              }
+            : { ...rest, signal },
+        );
         hash = packed.hash;
         size = packed.size;
       } else {
         hash = await store.put(
           source,
-          rulesOf(store)
+          rules
             ? ({
                 ...rest,
                 signal,

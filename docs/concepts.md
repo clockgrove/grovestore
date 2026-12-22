@@ -452,7 +452,7 @@ A download answers `Range`, `ETag` (the hash) and `If-None-Match`. The recipes r
 
 The rules that read content run after the bytes are hashed and before any are sent, so a stream waits in `put`'s temporary file and memory stays flat. The type judged against `types` is what the first bytes show (`detectType` knows the common image, audio, video, archive, font and document formats), and a claimed type counts only when the bytes agree with it or show no known format. With `types` set, content whose type is unknown and unclaimed is refused. A check returns `false` to refuse, or throws to fail the call with its own error.
 
-Rules bound what one store takes and shares; they hold only for calls through the wrapped store, and a link made before the rules, or by another store over the same place, is not covered. For a direct upload the bytes never pass through the app, so `uploadHandler(store)` confirms them after they arrive: it reads the blob verified, applies the rules and removes content they refuse. The app puts its own authentication in front of the handler. See [Rules](reference.md#rules) and [Limit what a store takes](recipes.md#limit-what-a-store-takes).
+Rules bound what one store takes and shares; they hold only for calls through the wrapped store, and a link made before the rules, or by another store over the same place, is not covered. For a direct upload the bytes never pass through the app, so `serveStore` checks the claim before it signs the link and confirms the bytes after they arrive: it reads the blob verified and applies the rules and checks before the file entry is written. See [Rules](reference.md#rules) and [Limit what a store takes](recipes.md#limit-what-a-store-takes).
 
 ## describe(): what this store lets you do
 

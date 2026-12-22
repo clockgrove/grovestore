@@ -23,8 +23,6 @@ export type {
   StoreRules,
 } from "./blob-store-rules.ts";
 export { detectType } from "./blob-store-sniff.ts";
-export { uploadHandler } from "./blob-store-upload-handler.ts";
-export type { UploadHandlerOptions } from "./blob-store-upload-handler.ts";
 export { openFiles } from "./blob-store-files.ts";
 export { serveStore } from "./blob-store-serve.ts";
 export type {

@@ -97,15 +97,22 @@ export interface FoundType {
 /** Internal option of a rules store's put: where to record the settled type. */
 export const FOUND_TYPE: unique symbol = Symbol("grovestore.foundType");
 
+/** Internal option of putStream: the caller already checked this content against `rulesOf(store)`, so the rules stores pass it on unchecked. */
+export const RULES_CHECKED: unique symbol = Symbol("grovestore.rulesChecked");
+
 /** Internal: the rules of a store, for code that checks content the store did not receive through put. */
 export interface RuleSet {
-  readonly needsContent: boolean;
   checkClaim(claim: { size?: number; type?: string; name?: string }): void;
-  inspector(claim: Claim, found?: FoundType): Inspector;
-  checkLink(expiresInS: number): void;
   checkContent(content: InspectedContent, claim: Claim): Promise<string | undefined>;
   /** Whether the rules refuse these bytes whatever type is claimed and with no name: true for content no caller could store. */
   refusesBytes(content: InspectedContent): Promise<boolean>;
+}
+
+/** One wrapper's own rules: what its calls use beyond what `rulesOf` gives. */
+interface OwnRules extends RuleSet {
+  readonly needsContent: boolean;
+  inspector(claim: Claim, found?: FoundType): Inspector;
+  checkLink(expiresInS: number): void;
 }
 
 /** A refusal of the rules: a RuleError, or a check's own invalid_input error. */
@@ -149,7 +156,7 @@ function checkRules(rules: StoreRules): void {
   }
 }
 
-function makeRuleSet(rules: StoreRules): RuleSet {
+function makeRuleSet(rules: StoreRules): OwnRules {
   const { maxSize, matchType, names, maxLinkLifeS } = rules;
   const types = rules.types?.map(normalType);
   const checks = rules.checks ? [...rules.checks] : [];
@@ -310,14 +317,9 @@ function chain(own: Inspector, outer: Inspector | undefined): Inspector {
 /** The rules of a store wrapped in more rules: the inner ones apply first, then the outer ones. */
 function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
   return {
-    needsContent: inner.needsContent || outer.needsContent,
     checkClaim(claim) {
       inner.checkClaim(claim);
       outer.checkClaim(claim);
-    },
-    checkLink(expiresInS) {
-      inner.checkLink(expiresInS);
-      outer.checkLink(expiresInS);
     },
     async checkContent(content, claim) {
       await inner.checkContent(content, claim);
@@ -325,9 +327,6 @@ function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
     },
     async refusesBytes(content) {
       return (await inner.refusesBytes(content)) || outer.refusesBytes(content);
-    },
-    inspector(claim, found) {
-      return chain(outer.inspector(claim, found), inner.inspector(claim));
     },
   };
 }
@@ -377,6 +376,8 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
       stream: ReadableStream<Uint8Array>,
       options: PutStreamOptions,
     ): Promise<string> {
+      if ((options as { [RULES_CHECKED]?: boolean } | undefined)?.[RULES_CHECKED])
+        return store.putStream(hash, stream, options);
       const size = options?.size;
       if (typeof size === "number") set.checkClaim({ size });
       if (!set.needsContent || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)

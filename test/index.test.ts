@@ -40,7 +40,6 @@ import type {
   StreamSource,
   TierChoice,
   TieredStoreOptions,
-  UploadHandlerOptions,
   UploadLink,
   UploadLinkOptions,
   StoreSuiteCheck,
@@ -88,7 +87,6 @@ export type ExportedTypes = [
   StreamSource,
   TierChoice,
   TieredStoreOptions,
-  UploadHandlerOptions,
   UploadLink,
   UploadLinkOptions,
   StoreSuiteCheck,
@@ -134,7 +132,6 @@ test("the package entry exports the documented runtime values", async () => {
     "s3Adapter",
     "serveStore",
     "syncStores",
-    "uploadHandler",
     "withRules",
     "withStoreFaults",
   ]);
