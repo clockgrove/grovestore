@@ -115,6 +115,7 @@ test("the package entry exports the documented runtime values", async () => {
     "runMany",
     "runStoreSuite",
     "s3Adapter",
+    "serveStore",
     "syncStores",
     "withStoreFaults",
   ]);

@@ -130,6 +130,10 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 `uploadLink(hash, { size, expiresInS })` on an `s3` store signs a link for one `PUT` of exactly `size` bytes under `hash`, so a browser sends the file to the bucket and the bytes never pass through your server. The link signs a no-overwrite header and the SHA-256, and the bucket refuses other sizes. What the service enforces differs per service, so the app confirms the bytes with a verified read before it uses them. `az` and `gs` offer no `uploadLink`: `describe()` reports `upload` as `unsupported`. Details and a runnable recipe: [Let a browser upload a blob](docs/recipes.md#let-a-browser-upload-a-blob) and [Upload links](docs/concepts.md#upload-links).
 
+### Serve files over HTTP
+
+`serveStore(files, { authorize })` gives a Next.js route, a Hono or Express app or a Cloudflare Worker a handler for download, upload, list and remove. Every call is refused until your `authorize` function allows it, a change from another origin is refused and a download is an attachment. Runnable programs for each host: [Serve files over HTTP](docs/recipes.md#serve-files-over-http).
+
 ### Keep secrets out of your code
 
 GroveStore asks your credential sources in order. The bucket example above supplies a key. To use a signed-in AWS profile, return `{ kind: "profile", profile: "development" }` from your source. For the platform identity on S3, Azure or Google Cloud, return `{ kind: "identity" }`. The vendor SDK resolves and renews the credential. See [Profiles and platform identities](docs/concepts.md#profiles-and-platform-identities) for the extra SDK package to install.
