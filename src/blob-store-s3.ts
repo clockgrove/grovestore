@@ -2,6 +2,8 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type {
   AdapterContext,
+  Original,
+  OriginalStore,
   CredentialAnswer,
   CredentialKind,
   ByteRange,
@@ -1275,10 +1277,102 @@ async function openBackend(
     },
   };
 
+  const ownAreas = [listPrefix, metadataPrefix];
+  const originals: OriginalStore = {
+    async list(keyPrefix, { cursor, signal } = {}) {
+      signal?.throwIfAborted();
+      let page: import("@aws-sdk/client-s3").ListObjectsV2CommandOutput;
+      try {
+        page = await client.send(
+          new sdk.s3.ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: keyPrefix,
+            MaxKeys: 1000,
+            ...(cursor !== undefined ? { ContinuationToken: cursor } : {}),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw fail(error, "list", false, signal);
+      }
+      const items: Original[] = [];
+      for (const item of page.Contents ?? []) {
+        const key = item.Key;
+        if (key === undefined || ownAreas.some((area) => key.startsWith(area))) continue;
+        if (key.endsWith("/") && item.Size === 0) continue;
+        items.push({ key, size: item.Size ?? 0, identity: writeIdentity(item, "list") });
+      }
+      return {
+        items,
+        ...(page.IsTruncated && page.NextContinuationToken !== undefined
+          ? { cursor: page.NextContinuationToken }
+          : {}),
+      };
+    },
+    async read(key, { signal } = {}) {
+      let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;
+      try {
+        out = await client.send(new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: key }), {
+          abortSignal: signal,
+        });
+      } catch (error) {
+        throw fail(error, "get", false, signal);
+      }
+      if (!out.Body) throw fail(new Error("The store answered with no body"), "get");
+      return {
+        stream: timedBody(out.Body, signal),
+        identity: writeIdentity(out, "get"),
+        size: out.ContentLength ?? 0,
+        ...(out.ContentType !== undefined ? { contentType: out.ContentType } : {}),
+        ...(out.Metadata !== undefined && Object.keys(out.Metadata).length > 0
+          ? { metadata: out.Metadata }
+          : {}),
+      };
+    },
+    async copy(key, identity, hash, { signal } = {}) {
+      try {
+        const head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
+          abortSignal: signal,
+        });
+        if ((head.ContentLength ?? 0) > COPY_MAX_BYTES) {
+          throw new StoreError(
+            "unsupported",
+            `The object ${key} in ${shown} is over 5 GiB, so it cannot be copied`,
+            {
+              details: {
+                store: shown,
+                operation: "put",
+                identity: current.id,
+                size: head.ContentLength,
+              },
+            },
+          );
+        }
+        await client.send(
+          new sdk.s3.CopyObjectCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            CopySource: `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`,
+            ...(identity.etag !== undefined ? { CopySourceIfMatch: identity.etag } : {}),
+            MetadataDirective: "REPLACE",
+            ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+          }),
+          { abortSignal: signal },
+        );
+        return "copied";
+      } catch (error) {
+        if (error instanceof StoreError) throw error;
+        const status = statusOf(error);
+        if (!signal?.aborted && (status === 412 || status === 404)) return "changed";
+        throw fail(error, "put", false, signal);
+      }
+    },
+  };
+
   return {
     parts,
-    // Directory buckets list keys out of order and take no StartAfter, so they keep no records.
-    ...(directoryBucket ? {} : { records }),
+    // Directory buckets list keys out of order and take no StartAfter, so they keep no records or originals.
+    ...(directoryBucket ? {} : { records, originals }),
     shareMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     uploadMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     // Directory buckets list keys out of order and take no StartAfter, so `after` is unsupported there.
