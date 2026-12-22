@@ -150,6 +150,19 @@ describe("grovestore mcp", () => {
     }
   });
 
+  it("redacts a credential that a tool result would carry", async () => {
+    const secret = "SENTINEL-secret-key-1a2b3c";
+    const { uri, hashes } = await newStore(`the key is ${secret}`);
+    const { client, stderr } = await connect(uri, [], { AWS_SECRET_ACCESS_KEY: secret });
+    try {
+      const read = await client.callTool({ name: "read_blob", arguments: { hash: hashes[0] } });
+      assert.equal(JSON.parse(textOf(read)).text, "the key is [redacted]");
+    } finally {
+      await client.close();
+    }
+    assert.ok(!stderr().includes(secret));
+  });
+
   it("refuses bad arguments with the usage", async () => {
     const result = await runPackedCli(["mcp"], { env });
     assert.equal(result.code, 2);

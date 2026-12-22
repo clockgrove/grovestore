@@ -27,7 +27,7 @@ import {
   errorLine,
   openStore,
   quietPipes,
-  redact,
+  refuseCredentialLink,
   USAGE,
   writeBytes,
   writeError,
@@ -166,6 +166,7 @@ async function copyOf(
     contentType: entry.contentType,
     metadata: entry.metadata,
     compress: entry.encoding === "gzip",
+    expiresAt: entry.expiresAt,
     replaces,
   });
 }
@@ -195,8 +196,8 @@ async function runCommand(
         .map(([key, list]) => `${key}\t${list.length}`)
         .join("\t"),
     );
-    const removes = plan.removeEntries.length + plan.removeFiles.length > 0;
-    if (mirror && !yes && removes) {
+    const changes = Object.values(plan).some((list) => list.length > 0);
+    if (mirror && !yes && changes) {
       await writeError("grovestore: nothing was changed; rerun with --yes to mirror");
       return EXIT_NOT_DONE;
     }
@@ -304,14 +305,14 @@ async function runCommand(
         fileName: entry.name?.split("/").pop() || undefined,
         contentType: entry.contentType,
       });
+      refuseCredentialLink(link.url);
       const result = {
         id: entry.id,
         url: link.url,
         expiresAt: link.expiresAt,
         ...(entry.encoding ? { encoding: entry.encoding } : {}),
       };
-      // The link is the result asked for: it is the one line not redacted.
-      await writeShare(ctx, result);
+      await show(ctx, result, [result.id, result.url, result.expiresAt.toISOString()].join("\t"));
       return EXIT_DONE;
     }
     case "import": {
@@ -364,19 +365,6 @@ async function runCommand(
     }
   }
   return EXIT_USAGE;
-}
-
-async function writeShare(
-  ctx: Context,
-  result: { id: string; url: string; expiresAt: Date; encoding?: string },
-): Promise<void> {
-  const { url, ...rest } = result;
-  const line = ctx.json
-    ? jsonOf({ ...rest, url: "\u0000" })
-    : [result.id, "\u0000", result.expiresAt.toISOString()].join("\t");
-  const [before = "", after = ""] = line.split("\u0000");
-  const full = `${redact(before)}${ctx.json ? JSON.stringify(url).slice(1, -1) : url}${redact(after)}`;
-  await writeBytes(new TextEncoder().encode(`${full}\n`));
 }
 
 /** Runs one file command; resolves to the exit code. */

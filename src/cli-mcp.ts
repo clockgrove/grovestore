@@ -1,6 +1,13 @@
 import { createRequire } from "node:module";
 import { parseArgs } from "node:util";
-import { USAGE, errorLine, openStore, quietPipes, redact } from "./cli-common.ts";
+import {
+  USAGE,
+  errorLine,
+  openStore,
+  quietPipes,
+  redact,
+  refuseCredentialLink,
+} from "./cli-common.ts";
 import { AGENT_SDK_PACKAGES, installCommand } from "./sdk.ts";
 
 const READ_TOOLS = ["read_blob", "read_range", "check_blob", "list_blobs"];
@@ -9,11 +16,17 @@ function packageVersion(): string {
   return (createRequire(import.meta.url)("../package.json") as { version: string }).version;
 }
 
-/** The result as JSON text with credentials hidden everywhere except a share link, which is the output asked for. */
-function resultText(result: Record<string, unknown>): string {
-  if (typeof result.url !== "string") return redact(JSON.stringify(result));
-  const [before = "", after = ""] = JSON.stringify({ ...result, url: "\u0000" }).split("\u0000");
-  return `${redact(before)}${JSON.stringify(result.url).slice(1, -1)}${redact(after)}`;
+/** The result as JSON text with credentials hidden; a share link that would carry one becomes a failure. */
+function resultText(result: Record<string, unknown>): { text: string; failed: boolean } {
+  if (typeof result.url === "string") {
+    try {
+      refuseCredentialLink(result.url);
+    } catch (error) {
+      const message = (error as Error).message;
+      return { text: JSON.stringify({ error: { kind: "unsupported", message } }), failed: true };
+    }
+  }
+  return { text: redact(JSON.stringify(result)), failed: "error" in result };
 }
 
 function positiveInteger(value: string | undefined): number | undefined {
@@ -89,10 +102,10 @@ export async function runMcp(args: string[]): Promise<number> {
             : {},
       },
       async (input: unknown, extra: { signal?: AbortSignal }) => {
-        const result = await t.call(input, { signal: extra.signal });
+        const { text, failed } = resultText(await t.call(input, { signal: extra.signal }));
         return {
-          content: [{ type: "text" as const, text: resultText(result) }],
-          ...("error" in result ? { isError: true } : {}),
+          content: [{ type: "text" as const, text }],
+          ...(failed ? { isError: true } : {}),
         };
       },
     );

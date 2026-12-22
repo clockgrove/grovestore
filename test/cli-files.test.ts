@@ -94,6 +94,18 @@ describe("grovestore file commands", () => {
     assert.equal((await run(["get", uri, "three"])).stdout.toString(), "payload");
   });
 
+  it("keeps a file's expiry when it is copied or moved", async () => {
+    const { uri } = await newStore();
+    const stored = await run(["put", uri, "exp", "-", "--expires", "2030-01-01", "--json"], "e");
+    assert.equal(stored.code, 0, stored.stderr);
+    const expiresAt = json(stored.stdout)[0].expiresAt;
+    assert.equal(expiresAt, "2030-01-01T00:00:00.000Z");
+    const copied = await run(["cp", uri, "exp", "exp2", "--json"]);
+    assert.equal(json(copied.stdout)[0].expiresAt, expiresAt);
+    const moved = await run(["mv", uri, "exp", "exp3", "--yes", "--json"]);
+    assert.equal(json(moved.stdout)[0].expiresAt, expiresAt);
+  });
+
   it("removes only with --yes", async () => {
     const { uri } = await newStore();
     const id = await put(uri, "gone", "x");
@@ -170,6 +182,19 @@ describe("grovestore file commands", () => {
     assert.equal(lines((await run(["ls", target.uri])).stdout).length, 1);
   });
 
+  it("copies nothing on a mirror without --yes, even one that only copies", async () => {
+    const source = await newStore();
+    const target = await newStore();
+    await put(source.uri, "a", "a");
+    const shown = await run(["sync", source.uri, target.uri, "--mirror"]);
+    assert.equal(shown.code, 5, shown.stderr);
+    assert.match(shown.stderr, /nothing was changed/);
+    assert.equal(lines((await run(["ls", target.uri])).stdout).length, 0);
+    assert.equal((await run(["sync", source.uri, target.uri, "--mirror", "--yes"])).code, 0);
+    assert.equal(lines((await run(["ls", target.uri])).stdout).length, 1);
+    assert.equal((await run(["sync", source.uri, target.uri, "--mirror"])).code, 0);
+  });
+
   it("imports a plain file beside the store's own", async () => {
     const { uri, dir } = await newStore();
     await put(uri, "own", "x");
@@ -230,5 +255,41 @@ describe("grovestore file commands", () => {
       env: { ...env, AWS_SECRET_ACCESS_KEY: secret },
     });
     assert.ok(!echoed.stderr.includes(secret));
+  });
+
+  it("redacts a credential that a name or an error would echo", async () => {
+    const secret = "SENTINEL-secret-key-1a2b3c";
+    const token = "SENTINEL-session-token-4d5e6f";
+    const withSecrets = { ...env, AWS_SECRET_ACCESS_KEY: secret, AWS_SESSION_TOKEN: token };
+    const { uri } = await newStore();
+    const stored = await runPackedCli(["put", uri, `notes-${secret}`, "-"], {
+      input: "x",
+      env: withSecrets,
+    });
+    assert.equal(stored.code, 0, stored.stderr);
+    assert.match(stored.stdout.toString(), /\tnotes-\[redacted\]/);
+    const listed = await runPackedCli(["ls", uri, "--json"], { env: withSecrets });
+    assert.equal(json(listed.stdout)[0].name, "notes-[redacted]");
+    assert.ok(!listed.stdout.toString().includes(secret));
+    const missing = await runPackedCli(["stat", uri, `missing-${token}`], { env: withSecrets });
+    assert.equal(missing.code, 3);
+    assert.match(missing.stderr, /missing-\[redacted\]/);
+    assert.ok(!missing.stderr.includes(token));
+  });
+
+  it("refuses a share link that would carry a session token", async () => {
+    const { refuseCredentialLink } = await import("../src/cli-common.ts");
+    const saved = process.env.AWS_SESSION_TOKEN;
+    process.env.AWS_SESSION_TOKEN = "FwoG+session/token==";
+    try {
+      const link = `https://b.s3.amazonaws.com/k?X-Amz-Security-Token=${encodeURIComponent(
+        process.env.AWS_SESSION_TOKEN,
+      )}&X-Amz-Signature=abc`;
+      assert.throws(() => refuseCredentialLink(link), /would carry a credential/);
+      refuseCredentialLink("https://b.s3.amazonaws.com/k?X-Amz-Signature=abc");
+    } finally {
+      if (saved === undefined) delete process.env.AWS_SESSION_TOKEN;
+      else process.env.AWS_SESSION_TOKEN = saved;
+    }
   });
 });

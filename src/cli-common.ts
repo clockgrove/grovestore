@@ -1,4 +1,5 @@
 import { type BlobStore, isStoreError, openBlobStore } from "./blob-store.ts";
+import { StoreError } from "./core.ts";
 import { environmentCredentials } from "./lfs-agent.ts";
 
 export const EXIT_DONE = 0;
@@ -44,9 +45,25 @@ export function redact(text: string): string {
   let out = text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1[redacted]@");
   for (const name of SECRET_VARIABLES) {
     const value = process.env[name];
-    if (value) out = out.split(value).join("[redacted]");
+    if (!value) continue;
+    // A value in a URL's query is percent-encoded: hide that form too.
+    for (const form of new Set([value, encodeURIComponent(value)]))
+      out = out.split(form).join("[redacted]");
   }
   return out;
+}
+
+/**
+ * Refuses a share link that would carry a credential of the environment, such as an S3 link signed with
+ * `AWS_SESSION_TOKEN`: the link is printed whole, so it must hold no secret.
+ */
+export function refuseCredentialLink(url: string): void {
+  if (redact(url) !== url)
+    throw new StoreError(
+      "unsupported",
+      "The share link would carry a credential (a session token or key); share with credentials that need none in the link",
+      { details: { operation: "share" } },
+    );
 }
 
 /** Opens a store with the environment's credential sources. */

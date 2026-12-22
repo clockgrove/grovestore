@@ -72,7 +72,7 @@ A command prints one tab-separated line for each result. A file entry is its id,
 
 Errors go to standard error as one line: `grovestore:`, the error kind for a store error, and its message.
 
-`share` prints the link as the store signs it, and the id and the time it expires. A signed link is the result asked for, so it is the one thing never replaced.
+`share` prints the id, the link as the store signs it, and the time it expires. A link that would carry a credential, such as an S3 link signed with `AWS_SESSION_TOKEN`, is refused with exit 1 and not printed.
 
 ## Streaming
 
@@ -109,7 +109,7 @@ The command reads credentials from its environment, the same source as the [Git 
 | `gs`            | the platform identity, which includes a key file named by `GOOGLE_APPLICATION_CREDENTIALS`                                                       |
 | `file`, `https` | nothing                                                                                                                                          |
 
-None is printed. In output and errors, the value of `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AZURE_STORAGE_KEY` or `AZURE_STORAGE_SAS_TOKEN`, and the user and password of a URI, are replaced with `[redacted]`. A share link is printed as the store signs it.
+None is printed. In output and errors, the value of `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AZURE_STORAGE_KEY` or `AZURE_STORAGE_SAS_TOKEN`, and the user and password of a URI, are replaced with `[redacted]`, as written and percent-encoded. A share link that would carry one is refused.
 
 ## Serve a store to an agent over MCP
 
@@ -128,6 +128,6 @@ It is read-only until you turn more on:
 | `--max-output-bytes <n>`     | The most bytes of blob content one result carries. Default 8192, at least 256. |
 | `--max-share-expires-in <s>` | The longest link `share_blob` signs, in seconds. Default 3600.                 |
 
-A tool the store cannot back, such as `share_blob` on a `file` store, is left out. A tool result never carries a credential, and an error result carries only the tool's own safe message, as for the library's tools.
+A tool the store cannot back, such as `share_blob` on a `file` store, is left out. A tool result never carries a credential: a `share_blob` link that would carry one is an `unsupported` error, and an error result carries only the tool's own safe message, as for the library's tools.
 
 To add it to an MCP client, give the client the command `grovestore` and the arguments `mcp` and the store URI, for example `{ "mcpServers": { "media": { "command": "grovestore", "args": ["mcp", "file:///srv/media"] } } }`, and put the store's credentials in the `env` the client passes to the command. Stored content is untrusted input to a model: a blob can hold text that reads like instructions. Turn on `--allow-put`, `--allow-share` and `--allow-remove` only where that is acceptable.
