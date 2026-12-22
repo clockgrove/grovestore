@@ -152,7 +152,7 @@ if (store.list && store.remove) {
 }
 ```
 
-To move, check or remove many blobs in one call, use `putFiles`, `getFiles`, `hasMany` and `removeMany`: they run several calls at once, take `store.list()` as input and keep memory flat. See [Bulk calls](docs/reference.md#bulk-calls).
+To move, check or remove many blobs in one call, use `putFiles`, `getFiles`, `hasMany` and `removeMany`: they run several calls at once, take any iterable or async iterable (so `hasMany` and `removeMany` take `store.list()` straight in) and keep memory flat. See [Bulk calls](docs/reference.md#bulk-calls).
 
 ### Keep Git LFS media in your own store
 

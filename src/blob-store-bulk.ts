@@ -32,9 +32,15 @@ export interface BulkWorkOptions {
 type Outcome<I, V> = BulkResult<I, V>;
 
 function iteratorOf<T>(inputs: BulkInputs<T>): AsyncIterator<T> | Iterator<T> {
-  return Symbol.asyncIterator in inputs
-    ? (inputs as AsyncIterable<T>)[Symbol.asyncIterator]()
-    : (inputs as Iterable<T>)[Symbol.iterator]();
+  // A string is an Iterable<string> too, but its characters are never meant as inputs.
+  if ((typeof inputs !== "object" && typeof inputs !== "function") || inputs === null)
+    throw new StoreError("invalid_input", "inputs must be an iterable or async iterable object");
+  const source = inputs as Partial<AsyncIterable<T> & Iterable<T>>;
+  const asyncIterator = source[Symbol.asyncIterator];
+  if (typeof asyncIterator === "function") return asyncIterator.call(source);
+  const iterator = source[Symbol.iterator];
+  if (typeof iterator === "function") return iterator.call(source);
+  throw new StoreError("invalid_input", "inputs must be an iterable or async iterable object");
 }
 
 /** Runs `work` over `inputs`, a bounded number at a time, and yields one result per input in completion order. Inputs are pulled only as slots free up. */

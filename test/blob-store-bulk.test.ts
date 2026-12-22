@@ -143,6 +143,17 @@ describe("bulk concurrency", () => {
     }
   });
 
+  it("rejects inputs that are a string or not iterable with invalid_input", async () => {
+    const { store } = fake();
+    for (const inputs of [hashes[0], null, undefined, 42, {}] as unknown as string[][]) {
+      await assert.rejects(collect(hasMany(store, inputs)), (e) => {
+        assert.ok(isStoreError(e));
+        assert.equal(e.kind, "invalid_input");
+        return true;
+      });
+    }
+  });
+
   it("pulls no further ahead than concurrency and keeps memory flat over 100,000 inputs", async () => {
     const total = 100_000;
     const concurrency = 8;

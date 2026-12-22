@@ -69,7 +69,7 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | many hashes to check                   | `hasMany(store, hashes)`                         | flat           |
 | many hashes to remove                  | `removeMany(store, hashes, { condition? })`      | flat           |
 
-The four bulk calls take any iterable or async iterable, `store.list()` and `store.listEntries()` included, and yield `{ input, ok: true, value }` or `{ input, ok: false, error }` in completion order, so check `ok` and match by `input`. They run `concurrency` calls at once (default 8) and pull inputs only as slots free, so memory stays flat. `stopOnError: true` stops at the first failure and rejects with it; `signal` aborts the running calls and rejects with `signal.reason`. `runMany(inputs, work)` runs your own per-input work the same way.
+The four bulk calls take any iterable or async iterable (`hasMany` and `removeMany` take `store.list()` and `store.listEntries()` as they are; `putFiles` takes file paths and `getFiles` takes `{ hash, path }`) and yield `{ input, ok: true, value }` or `{ input, ok: false, error }` in completion order, so check `ok` and match by `input`. They run `concurrency` calls at once (default 8) and pull inputs only as slots free, so memory stays flat. `stopOnError: true` stops at the first failure and rejects with it; `signal` aborts the running calls and rejects with `signal.reason`. `runMany(inputs, work)` runs your own per-input work the same way.
 
 `az`, `gs`, `s3`, `file` and `memory` stores take writes. An `https` store is read only.
 
