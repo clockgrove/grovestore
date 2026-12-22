@@ -14,16 +14,8 @@ try {
   } else if ((FILE_COMMANDS as readonly string[]).includes(group ?? "")) {
     process.exitCode = await runFiles(group as string, process.argv.slice(3));
   } else if (group === "mcp") {
-    // The module comes with the MCP item; until it exists the command is not available.
-    // @ts-expect-error cli-mcp.ts is written by a later item
-    const mod = (await import("./cli-mcp.ts").catch(() => undefined)) as
-      | { runMcp(args: string[]): Promise<number> }
-      | undefined;
-    if (mod) process.exitCode = await mod.runMcp(process.argv.slice(3));
-    else {
-      console.error("grovestore: mcp is not available in this install");
-      process.exitCode = 1;
-    }
+    const { runMcp } = await import("./cli-mcp.ts");
+    process.exitCode = await runMcp(process.argv.slice(3));
   } else if (
     group !== "lfs" ||
     rest.length > 0 ||
