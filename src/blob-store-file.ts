@@ -2,21 +2,24 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
 import {
   access,
+  lstat,
   mkdir,
   open,
   readdir,
   readFile,
-  rename,
   rm,
   stat,
-  unlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
+// `rename` and `unlink` are called on this object so tests can replace them.
+import fsp from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { fileURLToPath } from "node:url";
 import {
@@ -32,6 +35,12 @@ import {
 } from "./blob-store.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
+const TEMP_NAME =
+  /^\.[0-9a-f]{64}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+
+/** Age in milliseconds after which a temporary file the store made is taken for the leavings of a
+ * killed write and removed by a later write. A running write touches its file every twelfth of this. */
+export const STALE_TEMP_MS = 60 * 60 * 1000;
 
 const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 
@@ -63,6 +72,20 @@ function writeFailure(error: unknown, hash: string, path: string): StoreError {
     });
   }
   return mapError(error, { hash, path });
+}
+
+const REFUSED = ["EPERM", "EACCES", "EBUSY"];
+const REMOVE_RETRY_MS = [25, 50, 100];
+
+/** Whether a refused rename or delete means another program has the file open. Only Windows
+ * refuses for that reason; elsewhere a refusal is a real one. The folder itself must still accept
+ * writes. */
+async function inUse(error: unknown, dir: string): Promise<boolean> {
+  return (
+    process.platform === "win32" &&
+    REFUSED.includes(codeOf(error) ?? "") &&
+    (await probe(dir, constants.W_OK | constants.X_OK)) === "allowed"
+  );
 }
 
 function identity(): string {
@@ -111,8 +134,39 @@ async function syncFolder(path: string): Promise<void> {
   }
 }
 
-function openRoot(root: string): StoreBackend {
+/** Opens a folder store with a chosen stale age, so tests can use a short one. Not part of the package entry. */
+export function openFileRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
+  return openRoot(root, options);
+}
+
+function openRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
   const dir = join(root, "sha256");
+  const staleTempMs = options?.staleTempMs ?? STALE_TEMP_MS;
+  const beat = staleTempMs / 12;
+  let lastSweep: number | undefined;
+
+  /** Removes the store's own temporary files older than the stale age. Failures are ignored. */
+  async function sweep(own: string, signal?: AbortSignal): Promise<void> {
+    const now = Date.now();
+    if (lastSweep !== undefined && now - lastSweep < beat) return;
+    lastSweep = now;
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (!TEMP_NAME.test(name)) continue;
+      signal?.throwIfAborted();
+      const path = join(dir, name);
+      if (path === own) continue;
+      try {
+        const info = await lstat(path);
+        if (info.isFile() && info.mtimeMs < now - staleTempMs) await fsp.unlink(path);
+      } catch {}
+    }
+  }
 
   async function makeFolder(signal?: AbortSignal): Promise<void> {
     const first = await mkdir(dir, { recursive: true });
@@ -156,6 +210,25 @@ function openRoot(root: string): StoreBackend {
     }
   }
 
+  /** Whether the stored file holds the right bytes, read without writing to it. */
+  async function intact(hash: string, signal?: AbortSignal): Promise<boolean> {
+    let handle: FileHandle | undefined;
+    try {
+      handle = await open(join(dir, hash), "r");
+      const digest = createHash("sha256");
+      for await (const chunk of handle.createReadStream({ autoClose: false })) {
+        signal?.throwIfAborted();
+        digest.update(chunk as Uint8Array);
+      }
+      return digest.digest("hex") === hash;
+    } catch {
+      signal?.throwIfAborted();
+      return false;
+    } finally {
+      await handle?.close();
+    }
+  }
+
   /** Runs `write` with a temporary path to fill, or with none when the store already holds the blob. */
   async function store(
     hash: string,
@@ -167,18 +240,37 @@ function openRoot(root: string): StoreBackend {
     try {
       signal?.throwIfAborted();
       await makeFolder(signal);
+      await sweep(temp, signal);
       if (await renew(hash, signal)) {
         await write();
       } else {
-        await write(temp);
+        const timer = setInterval(() => {
+          const now = new Date();
+          utimes(temp, now, now).catch(() => {});
+        }, beat);
+        timer.unref();
+        try {
+          await write(temp);
+        } finally {
+          clearInterval(timer);
+        }
         signal?.throwIfAborted();
         try {
-          await rename(temp, target);
+          await fsp.rename(temp, target);
         } catch (error) {
           // Windows refuses to replace a file another process has open, such as the same blob
           // stored by another writer.
-          if (!["EPERM", "EACCES", "EBUSY"].includes(codeOf(error) ?? "")) throw error;
-          if (!(await renew(hash, signal))) throw error;
+          if (!REFUSED.includes(codeOf(error) ?? "")) throw error;
+          if (!(await renew(hash, signal))) {
+            // A holder that shares only reads refuses the renewal too, so read the file instead.
+            if (!(process.platform === "win32" && (await intact(hash, signal)))) {
+              if (!(await inUse(error, dir))) throw error;
+              throw new StoreError("unavailable", "Another program has the blob open", {
+                details: { hash, path: dir, code: codeOf(error), inUse: true },
+                cause: error,
+              });
+            }
+          }
           await rm(temp, { force: true });
         }
       }
@@ -208,13 +300,24 @@ function openRoot(root: string): StoreBackend {
   }
   async function remove(hash: string, options?: CallOptions) {
     options?.signal?.throwIfAborted();
-    try {
-      await unlink(join(dir, hash));
-      return true;
-    } catch (error) {
-      const code = codeOf(error);
-      if (code === "ENOENT" || code === "ENOTDIR") return false;
-      throw mapError(error, { hash });
+    const signal = options?.signal;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fsp.unlink(join(dir, hash));
+        return true;
+      } catch (error) {
+        const code = codeOf(error);
+        if (code === "ENOENT" || code === "ENOTDIR") return false;
+        if (!(await inUse(error, dir))) throw mapError(error, { hash });
+        if (attempt === REMOVE_RETRY_MS.length) {
+          throw new StoreError("unavailable", "Another program has the blob open", {
+            details: { hash, code, inUse: true },
+            cause: error,
+          });
+        }
+        await sleep(REMOVE_RETRY_MS[attempt] as number, undefined, { signal });
+        signal?.throwIfAborted();
+      }
     }
   }
 

@@ -41,9 +41,100 @@ test("az passes the store suite over the Azure SDK transport", async (t) => {
     uri,
     credentialSources: sources(key),
     place: stub.place,
+    fetch: stub.fetch,
   });
   assert.equal(report.passed, true, JSON.stringify(report.checks));
+  assert.equal(report.checks.find((c) => c.name === "share")?.status, "passed");
   assert.match(stub.state.auth, /^SharedKey account:/);
+  assert.ok(stub.state.listPages > 2);
+});
+
+async function collectAll<T>(items: AsyncIterable<T>) {
+  const all: T[] = [];
+  for await (const item of items) all.push(item);
+  return all;
+}
+
+test("az list and listEntries stream pages as they arrive", async (t) => {
+  const stub = await azStub(t);
+  stub.state.pageSize = 2;
+  const store = await open(stub);
+  const sizes = new Map<string, number>();
+  for (let i = 0; i < 5; i++) {
+    const bytes = new Uint8Array(i + 1).fill(i + 1);
+    const hash = hashOf(bytes);
+    await stub.place(hash, bytes);
+    sizes.set(hash, bytes.length);
+  }
+  await stub.place("not-a-hash", Uint8Array.of(1));
+  assert.deepEqual((await collectAll(store.list!())).sort(), [...sizes.keys()].sort());
+  assert.equal(stub.state.listPages, 3);
+  stub.state.listPages = 0;
+  let firstSeenAtPage = 0;
+  const seen = new Map<string, number>();
+  for await (const entry of store.listEntries!()) {
+    if (!seen.size) firstSeenAtPage = stub.state.listPages;
+    assert.match(entry.identity.etag ?? "", /^"0x8D\d+"$/);
+    assert.ok(Number.isFinite(entry.identity.modifiedAt));
+    seen.set(entry.hash, entry.size ?? -1);
+  }
+  assert.equal(firstSeenAtPage, 1);
+  assert.equal(stub.state.listPages, 3);
+  assert.deepEqual(seen, sizes);
+});
+
+test("az removeIf keeps a blob rewritten between the check and the delete", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const bytes = Uint8Array.of(1, 2, 3);
+  const hash = hashOf(bytes);
+  await stub.place(hash, bytes);
+  const [entry] = await collectAll(store.listEntries!());
+  let rewrites = 0;
+  stub.state.onDelete = async () => {
+    if (rewrites++ === 0) await stub.place(hash, bytes);
+  };
+  assert.deepEqual(await store.removeIf!(hash, { notWrittenAfter: Number.MAX_VALUE }), {
+    status: "kept",
+    reason: "changed",
+  });
+  assert.equal(stub.state.deleteIfMatch, entry?.identity.etag);
+  assert.equal(await store.has(hash), true);
+});
+
+test("az removeIf reports missing, newer and removed; remove reports whether it deleted", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const bytes = Uint8Array.of(9, 9);
+  const hash = hashOf(bytes);
+  assert.deepEqual(await store.removeIf!(hash, { notWrittenAfter: Number.MAX_VALUE }), {
+    status: "kept",
+    reason: "missing",
+  });
+  await stub.place(hash, bytes);
+  assert.deepEqual(await store.removeIf!(hash, { notWrittenAfter: 0 }), {
+    status: "kept",
+    reason: "newer",
+  });
+  assert.deepEqual(await store.removeIf!(hash, { notWrittenAfter: Number.MAX_VALUE }), {
+    status: "removed",
+  });
+  assert.equal(await store.has(hash), false);
+  await stub.place(hash, bytes);
+  assert.equal(await store.remove!(hash), true);
+  assert.equal(await store.remove!(hash), false);
+});
+
+test("az maps a forbidden list to forbidden for the list operation", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  stub.state.forbidden = true;
+  await assert.rejects(collectAll(store.list!()), (error: unknown) => {
+    assert.ok(error instanceof StoreError);
+    assert.equal(error.kind, "forbidden");
+    assert.equal(error.details?.operation, "list");
+    return true;
+  });
 });
 
 test("az commits only absent keys and leaves an existing object untouched", async (t) => {
@@ -520,4 +611,117 @@ test("az stat gives a blob's length and write time without downloading it", asyn
 test("az stat of an absent blob is not_found", async (t) => {
   const store = await open(await azStub(t));
   await assert.rejects(store.stat("0".repeat(64)), { kind: "not_found" });
+});
+
+const shareHash = createHash("sha256")
+  .update(Uint8Array.of(7, 8, 9))
+  .digest("hex");
+
+test("az share signs a link with the account key that the stub accepts", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const bytes = Uint8Array.of(7, 8, 9);
+  const hash = await store.put(bytes);
+  assert.equal(hash, shareHash);
+  assert.deepEqual((await store.describe()).operations.share, {
+    state: "allowed",
+    learnedBy: "credential",
+    maxExpiresInS: 604800,
+  });
+  const before = Date.now();
+  const link = await store.share?.(hash, { expiresInS: 3600 });
+  assert.ok(link);
+  assert.equal(link.expiresInS, 3600);
+  assert.equal(link.limitedBy, undefined);
+  assert.ok(Math.abs(link.expiresAt.getTime() - (before + 3600_000)) < 5000);
+  const url = new URL(link.url);
+  assert.equal(url.searchParams.get("sp"), "r");
+  assert.equal(url.searchParams.get("se"), link.expiresAt.toISOString().replace(/\.\d+Z$/, "Z"));
+  const response = await stub.fetch(link.url);
+  assert.equal(response.status, 200);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+  url.searchParams.set("sig", `${url.searchParams.get("sig")?.slice(1)}A`);
+  assert.equal((await stub.fetch(url)).status, 403);
+  await assert.rejects(store.share?.("0".repeat(64), { expiresInS: 60 }) as Promise<unknown>, {
+    kind: "not_found",
+  });
+  await assert.rejects(store.share?.(hash, { expiresInS: 604801 }) as Promise<unknown>, {
+    kind: "invalid_input",
+  });
+});
+
+test("az share shortens a link to the account key answer's expiry", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub, { ...key, expiresAt: new Date(Date.now() + 120_000) });
+  const hash = await store.put(Uint8Array.of(7, 8, 9));
+  const link = await store.share?.(hash, { expiresInS: 3600 });
+  assert.ok(link);
+  assert.ok(link.expiresInS <= 120 && link.expiresInS >= 118, String(link.expiresInS));
+  assert.equal(link.limitedBy, "credential");
+});
+
+test("az share signs with a user delegation key for an identity", async (t) => {
+  const { stub } = await azureCli(t);
+  const store = await open(stub, { kind: "identity" });
+  const bytes = Uint8Array.of(7, 8, 9);
+  const hash = await store.put(bytes);
+  const link = await store.share?.(hash, { expiresInS: 600 });
+  assert.ok(link);
+  assert.equal(link.limitedBy, undefined);
+  const url = new URL(link.url);
+  assert.ok(url.searchParams.get("skoid"));
+  assert.equal(stub.state.delegationKeys.length, 1);
+  assert.equal(
+    new Date(stub.state.delegationKeys[0]?.expiry ?? "").getTime(),
+    Math.floor(link.expiresAt.getTime() / 1000) * 1000,
+  );
+  const response = await stub.fetch(link.url);
+  assert.equal(response.status, 200);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
+  url.searchParams.set("sig", `${url.searchParams.get("sig")?.slice(1)}A`);
+  assert.equal((await stub.fetch(url)).status, 403);
+  stub.state.forbidden = true;
+  await assert.rejects(store.share?.(hash, { expiresInS: 600 }) as Promise<unknown>, {
+    kind: "forbidden",
+  });
+  assert.equal((await store.describe()).operations.share.state, "denied");
+});
+
+test("az share refuses a SAS token and describe reports what the token allows", async (t) => {
+  const stub = await azStub(t);
+  const token = (sp: string) => `sv=2023-11-03&sr=c&sp=${sp}&se=2099-01-01T00:00:00Z&sig=abc`;
+  const store = await open(stub, { kind: "sas", token: token("rcwl") });
+  const { operations } = await store.describe();
+  assert.deepEqual(
+    [operations.share, operations.list, operations.remove].map((o) => [o.state, o.learnedBy]),
+    [
+      ["denied", "credential"],
+      ["allowed", "credential"],
+      ["denied", "credential"],
+    ],
+  );
+  const before = stub.state.listPages;
+  await assert.rejects(store.share?.(shareHash, { expiresInS: 60 }) as Promise<unknown>, (e) => {
+    assert.ok(e instanceof StoreError);
+    assert.equal(e.kind, "forbidden");
+    assert.deepEqual((e.details as { accepts: string[] }).accepts, ["accountKey", "identity"]);
+    return true;
+  });
+  assert.equal(stub.state.received + stub.state.sent + before, before);
+  const bare = await open(stub, {
+    kind: "sas",
+    token: "sv=2023-11-03&se=2099-01-01T00:00:00Z&sig=abc",
+  });
+  const unknown = (await bare.describe()).operations;
+  assert.equal(unknown.share.state, "denied");
+  assert.equal(unknown.list.state, "unknown");
+  assert.equal(unknown.remove.state, "unknown");
+});
+
+test("az describe reports list and remove as offered on an account key store", async (t) => {
+  const stub = await azStub(t);
+  const { operations } = await (await open(stub)).describe();
+  for (const op of ["list", "remove"] as const) {
+    assert.notEqual(operations[op].state, "unsupported");
+  }
 });

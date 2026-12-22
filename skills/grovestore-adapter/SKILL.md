@@ -116,7 +116,7 @@ Keep secrets and signed URLs out of `message` and `details`.
 ## 4. Ask for credentials and use the given fetch
 
 - Need a secret? Call `await context.credential({ accepts: ["bearer"], operations: ["get", "has", "put"] })` in `open`. It returns the first answer from the caller's sources. Throw `unauthenticated` when it is `undefined`. Do not read environment variables or take secrets from the URI: the caller decides where secrets live.
-- Speak HTTP? Use `context.fetch`, not the global, so tests and proxies can replace it. It fails a request that moves no bytes for `context.idleTimeoutMs` (default 30 s) with `unavailable`; a client of your own should honour that value.
+- Speak HTTP? Use `context.fetch`, not the global, so tests and proxies can replace it. It fails a request that moves no bytes for `context.idleTimeoutMs` (default 30 s) with `unavailable`; a client of your own should honour that value. `context.maxGetBytes` (unset means no limit) is the largest blob `get` may read into memory and the store applies it to `get`; an adapter with its own `getStream` lets the store stop reading early.
 - Throw a timeout as `unavailable` with `details.timeoutMs`. Let an abort through as the signal's reason: it is not a `StoreError`.
 - Need a vendor SDK? Import it inside `open`, so apps that never use the scheme never load it.
 
@@ -146,6 +146,8 @@ If a check fails, fix the adapter:
 
 ## Register it
 
+An adapter meant for Cloudflare Workers or another runtime with no file system must not import `node:fs` or `node:fs/promises`. Open it through `@clockgrove/grovestore/core`, which registers `https` and `s3`.
+
 Pass it per store with `openBlobStore(uri, { adapters: [myAdapter] })`, or once with `new StoreRegistry().registerAdapter(myAdapter)`. An adapter with a built-in's scheme replaces it.
 
-The full type shapes are in the installed `dist/blob-store.d.ts` and the [adapters page](https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#write-your-own-adapter).
+The full type shapes are in the installed `dist/blob-store-core.d.ts` (the Node `BlobStore` and `StoreRegistry` are in `dist/blob-store.d.ts`) and the [adapters page](https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#write-your-own-adapter).

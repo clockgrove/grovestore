@@ -7,7 +7,7 @@
 
 **Use one API to store files in a local folder, Azure Blob Storage, Google Cloud Storage, AWS S3 or Cloudflare R2 and to read verified bytes from any of them or an HTTPS host.**
 
-GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, S3, R2 and Google Cloud stores hand out time-limited share links, and every failure is a typed error you can branch on. Azure stores write, read and check for blobs; they cannot list, delete or share them ([Stores](#stores)).
+GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, S3, R2, Azure and Google Cloud stores hand out time-limited share links, and every failure is a typed error you can branch on ([Stores](#stores)).
 
 ## Quick start
 
@@ -43,7 +43,7 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 | `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one         |
 | `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
 | `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
-| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has`                         | `accountKey`, `sas`, `identity` |
+| `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has` `list` `remove` `share` | `accountKey`, `sas`, `identity` |
 | `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has` `list` `remove` `share` | `serviceAccount`, `identity`    |
 | your scheme                       | your adapter             | what your adapter offers                  | what your adapter asks          |
 
@@ -115,7 +115,7 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 ### Share a file for a limited time
 
-`share(hash, { expiresInS })` on an `s3` or `gs` store signs a link that anyone can open with a plain GET, from a browser or any HTTP client, until it expires. It needs no key on the reader's side. The longest link is 7 days (604800 s), and `describe()` reports it as `maxExpiresInS`. When the signing credential lapses sooner than you asked, the link is shortened to match and says so with `limitedBy: "credential"`. A `gs` store signed through an `identity` credential makes links of at most 12 hours (43200 s) and never shortens them; a `gs` credential that cannot sign, such as user credentials from `gcloud auth application-default login`, fails `unsupported`. A hash the store does not hold fails `not_found`. Details: [Share a blob](docs/concepts.md#share-a-blob).
+`share(hash, { expiresInS })` on an `s3`, `az` or `gs` store signs a link that anyone can open with a plain GET, from a browser or any HTTP client, until it expires. It needs no key on the reader's side. The longest link is 7 days (604800 s), and `describe()` reports it as `maxExpiresInS`. When the signing credential lapses sooner than you asked, the link is shortened to match and says so with `limitedBy: "credential"`. A hash the store does not hold fails `not_found`. On `az` the link is read-only (a SAS URL), and what signs it depends on the credential: an account key or an identity can, a SAS token cannot. A `gs` store signed through an `identity` credential makes links of at most 12 hours (43200 s) and never shortens them; a `gs` credential that cannot sign, such as user credentials from `gcloud auth application-default login`, fails `unsupported`. Details: [Share a blob](docs/concepts.md#share-a-blob) and [Azure Blob](docs/adapters.md#azure-list-remove-and-share).
 
 ### Keep secrets out of your code
 
@@ -123,7 +123,7 @@ GroveStore asks your credential sources in order. The bucket example above suppl
 
 ### List and remove
 
-`list` and `remove` exist on stores that offer them (`file` and `s3`). Check for the method before you call it:
+`list` and `remove` exist on stores that offer them (`file`, `s3` and `az`). Check for the method before you call it:
 
 ```ts
 import { pathToFileURL } from "node:url";
@@ -173,18 +173,33 @@ An adapter is a scheme and an `open` function that returns a few methods. The st
 GroveStore is a library in your process. It has no server and sends no telemetry.
 
 - A `file` store touches only its folder.
-- An `https` store sends requests to the URI's host and follows its redirects (to a CDN, say).
+- An `https` store sends requests to the URI's host and follows its `https` redirects (to a CDN, say) and refuses any other scheme. Blocking internal addresses stays your job ([details](docs/adapters.md#reading-from-a-host-you-do-not-fully-trust)).
 - An `s3` store sends object requests to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller. A share link is signed locally.
-- An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`.
+- An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`. A share link is signed locally with an account key; with an identity, the store first requests a user delegation key from the account.
 - A `gs` store sends object requests to the named bucket through the Google Cloud Storage API. A share link from a `serviceAccount` credential is signed locally; one from an `identity` credential sends one extra request to `iamcredentials.googleapis.com` to sign it.
+
+In Cloudflare Workers and other runtimes with no file system, the [core entry](docs/reference.md#runtimes-without-a-file-system) loads no file modules and opens no folder.
 
 For authentication, cloud SDKs may contact identity services to obtain or refresh credentials. With a [profile or platform identity](docs/concepts.md#profiles-and-platform-identities), they can also read local settings and environment variables.
 
 ## Requirements
 
-- Node 26 or later, on Linux, macOS or Windows.
+- Node 26 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
 - No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store.
 - ESM only, with its own type declarations.
+- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
+
+Of the maintained Node lines (22, 24 and 26), 26 is the oldest on which the whole test suite passes, so `engines` names `node >=26`.
+
+| Runtime                   | Status        | Notes                                                                                                                                                                                                       |
+| ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node 26                   | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 24                   | Not supported | The whole suite fails. Its built-in `fetch` does not apply backpressure to a streamed request body, so a `gs` upload holds the whole body in memory.                                                        |
+| Node 22                   | Not supported | The same `gs` failure. An `s3` `getStream` aborted mid-body also raises an uncaught `ERR_INVALID_STATE` error.                                                                                              |
+| Deno 2.9                  | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
+| Bun 1.5                   | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
+| AWS Lambda                | Untested      | A managed Node runtime older than 26 is not supported (see the Node lines). A Node 26 runtime or a container image with Node 26 has not been tried.                                                         |
+| Browsers and edge workers | Not supported | The package imports `node:` modules such as `node:fs`. No Node compatibility layer has been tried.                                                                                                          |
 
 ## Documentation
 

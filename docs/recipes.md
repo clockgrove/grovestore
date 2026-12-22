@@ -10,6 +10,7 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 - [Read part of a blob](#read-part-of-a-blob)
 - [Put a deadline on a call](#put-a-deadline-on-a-call)
 - [Test your error handling](#test-your-error-handling)
+- [Check your own S3 endpoint](#check-your-own-s3-endpoint)
 
 ## Copy every blob to another store
 
@@ -118,6 +119,48 @@ console.log(await store.has(forgedHash)); // false
 ```
 
 In a Node HTTP server, `Readable.toWeb(request)` from `node:stream` turns the request body into the web stream `putStream` takes. When the client does not send a hash, write the body to a temporary file and use `putFile`, which hashes the file first.
+
+## Store a stream whose hash is not known yet
+
+When the hash and size are not known up front, `putStreamUnhashed` writes the bytes to a temporary file while it hashes them, then stores them under their hash. It resolves `{ hash, size }`. Memory stays flat. `maxSize` stops a stream that runs past a cap, and `tempDir` names the folder for the temporary file.
+
+```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { openBlobStore } from "@clockgrove/grovestore";
+
+const dir = await mkdtemp(join(tmpdir(), "grovestore-"));
+const store = await openBlobStore(pathToFileURL(dir).href);
+
+const encoder = new TextEncoder();
+const body = new ReadableStream<Uint8Array>({
+  start(controller) {
+    for (const chunk of ["frame ", "0001", " ready"]) controller.enqueue(encoder.encode(chunk));
+    controller.close();
+  },
+});
+
+const { hash, size } = await store.putStreamUnhashed(body, {
+  maxSize: 1024,
+  tempDir: tmpdir(),
+});
+console.log(size); // 16
+console.log(await store.has(hash)); // true
+```
+
+A stream longer than `maxSize` fails `invalid_input` with `details.maxSize` as soon as it passes the cap, and the stream is cancelled. On failure or abort nothing appears under a key and the temporary file is removed.
+
+### Hosts with little local disk
+
+The stream needs up to its size free in `tempDir` until the call settles. A file store needs the same again in its own folder.
+
+- Set `maxSize` so a stream that is too large fails early instead of filling the disk.
+- Point `tempDir` at a volume with room.
+- A `tempDir` on tmpfs or another RAM-backed folder keeps the bytes in memory, so memory then grows with the stream.
+- A full disk fails `unavailable` with `details.code` `"ENOSPC"`.
+- When the hash and size are known up front, `putStream` needs no local disk at all.
 
 ## Read from a CDN
 
@@ -259,3 +302,46 @@ try {
 ```
 
 `inject` receives `{ operation, hash? }`, where `operation` is `open`, `describe`, `put`, `get`, `has`, `list`, `remove` or `share`, and returns an error kind or `undefined`. `put` covers `putStream` and `putFile`; `get` covers `getStream` and `getFile`.
+
+## Check your own S3 endpoint
+
+`runStoreSuite` runs the conformance checks against any `s3` store, so it shows whether an S3-compatible service works with the adapter. The program reads the endpoint, bucket and key from the environment, writes under a fresh prefix and prints whether the suite passed, then each failed check. A passing run prints `true` alone; some checks are always skipped, such as `put unsupported` and, with no `place`, `wrong bytes`.
+
+```ts
+import { randomUUID } from "node:crypto";
+import { runStoreSuite, s3Adapter } from "@clockgrove/grovestore";
+import type { CredentialSource } from "@clockgrove/grovestore";
+
+const fromEnvironment: CredentialSource = {
+  name: "environment",
+  resolve: async () => {
+    const id = process.env.AWS_ACCESS_KEY_ID;
+    const secret = process.env.AWS_SECRET_ACCESS_KEY;
+    return id && secret ? { kind: "key", id, secret } : undefined;
+  },
+};
+
+const options = new URLSearchParams({
+  endpoint: process.env.S3_ENDPOINT ?? "",
+  region: process.env.S3_REGION ?? "us-east-1",
+  forcePathStyle: "true",
+});
+if (process.env.S3_CONDITIONAL_WRITES) {
+  options.set("conditionalWrites", process.env.S3_CONDITIONAL_WRITES);
+}
+const uri = `s3://${process.env.S3_BUCKET}/check-${randomUUID()}?${options}`;
+
+const report = await runStoreSuite({
+  adapter: s3Adapter,
+  uri,
+  credentialSources: [fromEnvironment],
+});
+console.log(report.passed); // true
+for (const check of report.checks) {
+  if (check.status === "failed") console.log(check.name, check.error);
+}
+```
+
+Set `S3_ENDPOINT`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. `S3_REGION` defaults to `us-east-1`. Set `S3_CONDITIONAL_WRITES=false` for a service that rejects `If-None-Match`.
+
+The suite writes about 1,000 small blobs and one of 12 MiB under the prefix, then removes them. Use a scratch bucket. If `round trip` or `put stream` fails with a 501 or 400 status, run it again with `S3_CONDITIONAL_WRITES=false`; [Without conditional writes](adapters.md#without-conditional-writes) says what that changes. The [compatibility table](adapters.md#s3-compatible-services) lists what is known for each service.

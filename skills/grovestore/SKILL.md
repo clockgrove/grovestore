@@ -1,6 +1,6 @@
 ---
 name: grovestore
-description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3, R2 or Google Cloud Storage links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
+description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers, for stores that need no disk) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
 license: MIT
 ---
 
@@ -8,7 +8,7 @@ license: MIT
 
 `openBlobStore(uri)` returns a store. The URI picks the backend; the methods are the same on each. A blob's key is the SHA-256 of its bytes, and every read is checked against it.
 
-GroveStore needs Node 26 or later and ESM. The installed type declarations (`dist/index.d.ts` in the package, and `dist/blob-store.d.ts`, which it exports from) are the authority on signatures for the version in use.
+GroveStore needs Node 26 or later and ESM. The installed type declarations (`dist/index.d.ts` in the package; `dist/blob-store-core.d.ts`, where the store's types are declared; and `dist/blob-store.d.ts`, where the Node `BlobStore`, with `putStreamUnhashed`, and the Node `StoreRegistry` are declared) are the authority on signatures for the version in use.
 
 ```sh
 npm install @clockgrove/grovestore
@@ -48,7 +48,7 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | a file on disk                         | `putFile(path)`                                  | flat           |
 | small bytes in memory                  | `put(bytes)`                                     | the whole blob |
 | a stream, with its hash and size known | `putStream(hash, stream, { size })`              | flat           |
-| a stream whose hash you do not know    | write a temporary file, `putFile`                | flat           |
+| a stream whose hash you do not know    | `putStreamUnhashed(stream, { maxSize?, tempDir? })`: `{ hash, size }` | flat; needs disk in `tempDir` |
 | a hash, and want a file                | `getFile(hash, path)`                            | flat           |
 | a hash, and want to pipe it            | `getStream(hash)`                                | flat           |
 | a hash, and want only part of it       | `getRangeUnverified?(hash, { offset, length? })` | flat           |
@@ -57,13 +57,15 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 
 `az`, `gs`, `s3` and `file` stores take writes. An `https` store is read only.
 
+A `file` store removes temporary files (`.<hash>.<uuid>.tmp` in `sha256`) more than 1 hour old on a write, which clears a killed writer's leftovers; a running write keeps its file fresh.
+
 Streams are web `ReadableStream`s. `pipeline` from `node:stream/promises` takes one directly as a source. For a Node stream going into `putStream`, use `Readable.toWeb` from `node:stream`. `Readable.fromWeb` may need a cast to the `ReadableStream` type of `node:stream/web` when the DOM types are loaded.
 
 `getRangeUnverified` is not checked against the hash (the name says so); only a whole read is verified. Check that the method exists before calling it. `getStream` can only tell that bytes are wrong at the end, so it errors there instead of closing. Anything written from it is good only after a clean end. Move bytes with `pipeline` from `node:stream/promises`, which passes the error on and destroys the destination, rather than reading chunks and ignoring the failure.
 
 ## Accept uploads and serve them over HTTP
 
-A request body has no known hash, so it goes through a temporary file:
+A request body has no known hash, so it goes through a temporary file (`putStreamUnhashed(Readable.toWeb(req), { maxSize })` does this for you):
 
 ```ts
 import { randomUUID } from "node:crypto";
@@ -133,12 +135,22 @@ server.close();
 | ------------------- | ---------------------------------------- | ------- |
 | `file`              | yes                                      | no      |
 | `s3` (S3, R2)       | yes                                      | yes     |
+| `az`                | yes                                      | yes     |
 | `gs`                | yes                                      | yes     |
-| `az`, `https`       | no                                       | no      |
+| `https`             | no                                       | no      |
 
 When an app must work on stores without `share`, stream the blob through its own route instead.
 
-`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. The longest life is 604800 seconds, and 43200 seconds on a `gs` store with an `identity` credential. Use the returned `expiresAt`: a temporary credential can shorten the link. A `gs` credential that cannot sign (user credentials from `gcloud auth application-default login`) fails `unsupported`; see [references/cloud-stores.md](references/cloud-stores.md).
+`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. The longest life is 604800 seconds, and 43200 seconds on a `gs` store with an `identity` credential. Use the returned `expiresAt`: a temporary credential can shorten the link. On `az` a SAS token cannot share (`forbidden`); an account key or an identity can. A `gs` credential that cannot sign (user credentials from `gcloud auth application-default login`) fails `unsupported`. See [references/cloud-stores.md](references/cloud-stores.md).
+
+## Workers and runtimes with no disk
+
+In Cloudflare Workers, turn on the `nodejs_compat` compatibility flag and import `@clockgrove/grovestore`; Wrangler resolves its `workerd` condition to the core. Other disk-free runtimes import `@clockgrove/grovestore/core`.
+
+- The core registers `https` and `s3` (bundle the AWS SDK packages with the Worker for `s3`). Pass your own adapters with `adapters: [...]`. `file`, `az` and `gs` are not in it.
+- Use `put`, `putStream`, `get` and `getStream`. `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
+- `putStreamUnhashed` is not on a core store at all (it needs a disk for its temporary file), and the core exports no `PutUnhashedOptions` or `StoredBlob`. Hash the bytes yourself and use `putStream` or `put`.
+- `withStoreFaults`, `runStoreSuite` and `SDK_PACKAGES` are not exported by the core.
 
 ## Cloud stores
 
@@ -170,7 +182,7 @@ A `putStream` body is read once. To retry, open a new stream.
 
 ## Cancel and time out
 
-Every method takes a trailing `{ signal }` (`putStream(hash, stream, { size, signal })`, `share(hash, { expiresInS, signal })`). Pass `AbortSignal.timeout(ms)` for a deadline, or an `AbortController`'s signal to cancel. An aborted call rejects with `signal.reason` as given, never a `StoreError`: tell them apart with `signal.aborted` or `isStoreError(error)`. An aborted write leaves nothing under the key; an aborted `getFile` leaves the target untouched; an aborted `getStream` or list ends with the reason. A request that moves no bytes for `idleTimeoutMs` (default `DEFAULT_IDLE_TIMEOUT_MS`, 30 s; set on `openBlobStore` or `StoreRegistry`) fails `unavailable` with `details.timeoutMs`. A transfer that keeps moving bytes is never cut off.
+Every method takes a trailing `{ signal }` (`putStream(hash, stream, { size, signal })`, `share(hash, { expiresInS, signal })`). Pass `AbortSignal.timeout(ms)` for a deadline, or an `AbortController`'s signal to cancel. An aborted call rejects with `signal.reason` as given, never a `StoreError`: tell them apart with `signal.aborted` or `isStoreError(error)`. An aborted write leaves nothing under the key; an aborted `getFile` leaves the target untouched; an aborted `getStream` or list ends with the reason. A request that moves no bytes for `idleTimeoutMs` (default `DEFAULT_IDLE_TIMEOUT_MS`, 30 s; set on `openBlobStore` or `StoreRegistry`) fails `unavailable` with `details.timeoutMs`. A transfer that keeps moving bytes is never cut off. `maxGetBytes` (on `openBlobStore` or `StoreRegistry`; a positive safe integer, default no limit) makes `get` fail `unsupported` with `details.operation`, `details.hash` and `details.maxGetBytes` for a larger blob; `getStream`, `getFile` and `getRangeUnverified` are not limited. An `https` store follows up to 20 redirects itself and only to `https` URLs; any other scheme fails `unavailable` with `details.status`, `details.url` and `details.location`. Blocking internal or private addresses stays the caller's job: pass a `fetch` that refuses them.
 
 `await store.describe()` reports who the store acts as and whether each operation is `allowed`, `denied`, `unsupported` or `unknown`. Use it to hide actions in a UI. `unknown` means nothing has shown it yet, not that it is refused.
 

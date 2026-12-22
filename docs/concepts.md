@@ -47,13 +47,13 @@ try {
 Every store has the same methods. Which of them work depends on the store.
 
 - **Always present:** `describe`, `put`, `get`, `has`, `stat`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
-- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3` adapter offers `share`; `file` and `https` do not.
+- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3` and `az` adapters offer `share`; `file` and `https` do not.
 
 ## Integrity
 
 GroveStore hashes every read and compares the result with the hash you asked for. On a difference you get `hash_mismatch` with `details.hash` (asked for) and `details.actual` (what came back). A damaged file, a tampering server or a faulty adapter never hands you wrong bytes.
 
-- `get` and `getFile` fail and return nothing. `getFile` writes to a temporary file beside the target and moves it into place only after the hash checks out, so the target path is untouched on failure.
+- `get` and `getFile` fail and return nothing. `getFile` writes to a temporary file beside the target and moves it into place only after the hash checks out, so the target path is untouched on failure. `putStreamUnhashed` keeps its bytes in a temporary file while it hashes them; on failure or abort it leaves nothing under a key and no temporary file.
 - `getStream` hands out every chunk but the last, then errors `hash_mismatch` instead of ending. Treat a stream's bytes as good only once it ends cleanly.
 - `getRangeUnverified` is the one read that is not checked: a part of a blob cannot be compared with the hash of the whole. Its bytes are as good as the store that sent them. To be sure of them, read the whole blob with `get`, `getStream` or `getFile`.
 - When a `getFile` body breaks part-way and the store offers range reads, `getFile` asks for the rest from the byte it has and keeps writing the same temporary file. It still hashes every byte, so the file appears only when the whole blob matches.
@@ -81,11 +81,42 @@ When tenants must not learn about each other, give each one a prefix: `s3://my-b
 
 `putStream` needs the hash before the bytes arrive. Use it when the hash is already known, such as a client that sends it with an upload. When it is not, use `putFile` (it hashes the file first) or `put`. A stream you pass to `putStream` is read once.
 
+### Limiting get size
+
+`get` holds the whole blob in memory. Set `maxGetBytes` on `openBlobStore(uri, { maxGetBytes })` or `new StoreRegistry({ maxGetBytes })` to refuse a larger blob: `get` fails `unsupported` with `details.operation`, `details.hash` and `details.maxGetBytes`, and stops reading once more than that many bytes have arrived. `getStream`, `getFile` and `getRangeUnverified` are not limited. For a host you do not fully trust, see [Reading from a host you do not fully trust](adapters.md#reading-from-a-host-you-do-not-fully-trust).
+
+```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const dir = await mkdtemp(join(tmpdir(), "grovestore-limit-"));
+const store = await openBlobStore(pathToFileURL(dir).href, { maxGetBytes: 4 });
+const hash = await store.put(new Uint8Array(10));
+try {
+  await store.get(hash);
+} catch (error) {
+  if (isStoreError(error)) {
+    console.log(error.kind); // unsupported
+  }
+}
+```
+
 ## Share a blob
 
 `share(hash, { expiresInS })` gives another party a link to read one blob until it expires. `expiresInS` is a positive integer, and the result is a `SharedLink`: `url`, `expiresAt`, `expiresInS` and, when the link is shorter than asked, `limitedBy`. The store refuses an `expiresInS` that is not a positive integer, or that exceeds the adapter's longest link (`maxExpiresInS` in `describe().operations.share`), with `invalid_input`.
 
 An `s3` store signs a `GetObject` URL (SigV4), after it finds the blob (`not_found` when absent). A plain GET with no headers reads it, from a browser or any HTTP client. The longest link is 604800 s (7 days). A credential that lapses sooner shortens the link to the credential's remaining whole seconds, and the link says so: `limitedBy` is `"credential"`, and `expiresInS` and `expiresAt` hold the shorter life. A credential with under 1 s left fails `expired`. Until a call or a credential answer says more, the `s3` store reports `share` as `unknown`.
+
+An `az` store, after it finds the blob (`not_found` when absent), returns a read-only (`sp=r`) SAS URL. The longest link is 604800 s (7 days). What signs it depends on the credential:
+
+- `accountKey` signs a service SAS locally, with no request. A credential answer whose `expiresAt` comes sooner shortens the link to it with `limitedBy: "credential"`; under 1 s left fails `expired`. `describe()` reports `share` as `allowed`.
+- `identity` requests a user delegation key valid until the link expires and signs a user delegation SAS. The link is not shortened, because it lasts until it expires even if the token lapses. A refused key request fails `forbidden`. `describe()` reports `share` as `unknown` until a call shows.
+- `sas` cannot sign another link. `share` fails `forbidden` with `details.accepts: ["accountKey", "identity"]`, and `describe()` reports `share` as `denied`.
+
+The permissions each credential needs are in [Azure list, remove and share](adapters.md#azure-list-remove-and-share).
 
 A `gs` store signs a V4 URL in path style (`https://storage.googleapis.com/<bucket>/<object>?X-Goog-…`), after it finds the blob (`not_found` when absent). Only `host` is signed, so a plain GET reads it. With a `serviceAccount` credential it signs locally with the private key, needs no extra IAM permission, and the reader gets what the service account can read (`storage.objects.get`). The longest link is 604800 s, and a credential `expiresAt` that comes sooner shortens it as on `s3`. With an `identity` credential it signs through the IAM Credentials API `signBlob` as the identity's service account, which needs `iam.serviceAccounts.signBlob` on that account (`roles/iam.serviceAccountTokenCreator`) and `iamcredentials.googleapis.com` enabled; a refused `signBlob` fails `forbidden`. The longest link is then 43200 s (12 hours) and is never shortened, so `limitedBy` is absent. A credential that cannot sign, such as user credentials from `gcloud auth application-default login` or workload identity federation without service account impersonation, makes `share` fail `unsupported`. See [Azure Blob and Google Cloud Storage](adapters.md#azure-blob-and-google-cloud-storage).
 

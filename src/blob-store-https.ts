@@ -4,10 +4,13 @@ import type {
   CallOptions,
   StoreAdapter,
   StoreBackend,
-} from "./blob-store.ts";
-import { StoreError } from "./blob-store.ts";
+} from "./blob-store-core.ts";
+import { StoreError, tooLarge } from "./blob-store-core.ts";
 
 const READ_ONLY = { state: "allowed", learnedBy: "adapter" } as const;
+
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 20;
 
 function failure(status: number, url: string): StoreError {
   const details = { status, url };
@@ -56,14 +59,46 @@ export const httpsAdapter: StoreAdapter = {
       headers: Record<string, string> = {},
     ): Promise<Response> {
       const url = `${base}/sha256/${hash}`;
-      let res: Response;
+      let current = url;
       try {
-        res = await context.fetch(url, {
-          method,
-          redirect: "follow",
-          headers,
-          ...(options?.signal ? { signal: options.signal } : {}),
-        });
+        for (let hops = 0; ; hops++) {
+          const res = await context.fetch(current, {
+            method,
+            redirect: "manual",
+            headers,
+            ...(options?.signal ? { signal: options.signal } : {}),
+          });
+          const location = res.headers.get("location");
+          if (!REDIRECTS.has(res.status) || location === null) return res;
+          await res.body?.cancel();
+          if (hops >= MAX_REDIRECTS) {
+            throw new StoreError("unavailable", "The store redirected too many times", {
+              details: { status: res.status, url },
+            });
+          }
+          let target: URL;
+          try {
+            target = new URL(location, current);
+          } catch (cause) {
+            throw new StoreError("unavailable", "The store redirected to an unparsable URL", {
+              details: { status: res.status, url },
+              cause,
+            });
+          }
+          if (target.protocol !== "https:") {
+            const scheme = target.protocol.slice(0, -1);
+            const shown =
+              target.origin === "null"
+                ? `${target.protocol}//${target.host}${target.pathname}`
+                : `${target.origin}${target.pathname}`;
+            throw new StoreError(
+              "unavailable",
+              `The store redirected to a ${scheme} URL; an https store follows only https redirects`,
+              { details: { status: res.status, url, location: shown } },
+            );
+          }
+          current = target.href;
+        }
       } catch (cause) {
         if (cause instanceof StoreError) throw cause;
         if (options?.signal?.aborted) throw options.signal.reason;
@@ -72,7 +107,6 @@ export const httpsAdapter: StoreAdapter = {
           cause,
         });
       }
-      return res;
     }
 
     async function open(hash: string, options?: CallOptions): Promise<Response> {
@@ -98,6 +132,12 @@ export const httpsAdapter: StoreAdapter = {
       },
       async getStream(hash, options) {
         const res = await open(hash, options);
+        const max = options?.maxBytes;
+        const length = res.headers.get("content-length");
+        if (max !== undefined && length !== null && /^\d+$/.test(length) && Number(length) > max) {
+          await res.body?.cancel();
+          throw tooLarge(hash, max);
+        }
         return res.body ?? new Blob([]).stream();
       },
       async getRange(hash, range: ByteRange, options) {

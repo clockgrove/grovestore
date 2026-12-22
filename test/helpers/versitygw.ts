@@ -4,9 +4,8 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inflateRawSync } from "node:zlib";
 import { cleanup, tempDir } from "./fixture.ts";
-import { tarFiles } from "./pack.ts";
+import { tarFiles, zipMember } from "./pack.ts";
 
 export const VERSION = "1.12.0";
 const BASE = `https://github.com/versity/versitygw/releases/download/v${VERSION}`;
@@ -43,33 +42,6 @@ async function download(url: string): Promise<Buffer> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`versitygw: GET ${url} answered ${response.status}`);
   return Buffer.from(await response.arrayBuffer());
-}
-
-/** The `versitygw.exe` member of a zip: central directory, then the raw deflate body. */
-function zipMember(zip: Buffer, wanted: string): Buffer {
-  let eocd = zip.length - 22;
-  while (eocd >= 0 && zip.readUInt32LE(eocd) !== 0x06054b50) eocd--;
-  if (eocd < 0) throw new Error("versitygw: zip has no end record");
-  const count = zip.readUInt16LE(eocd + 10);
-  let at = zip.readUInt32LE(eocd + 16);
-  for (let i = 0; i < count; i++) {
-    if (zip.readUInt32LE(at) !== 0x02014b50) throw new Error("versitygw: bad zip directory");
-    const method = zip.readUInt16LE(at + 10);
-    const size = zip.readUInt32LE(at + 20);
-    const nameLength = zip.readUInt16LE(at + 28);
-    const extraLength = zip.readUInt16LE(at + 30);
-    const commentLength = zip.readUInt16LE(at + 32);
-    const local = zip.readUInt32LE(at + 42);
-    const name = zip.subarray(at + 46, at + 46 + nameLength).toString("utf8");
-    at += 46 + nameLength + extraLength + commentLength;
-    if (name.split("/").pop() !== wanted) continue;
-    const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
-    const body = zip.subarray(start, start + size);
-    if (method === 0) return Buffer.from(body);
-    if (method === 8) return inflateRawSync(body);
-    throw new Error(`versitygw: zip method ${method} is not supported`);
-  }
-  throw new Error(`versitygw: ${wanted} is not in the zip`);
 }
 
 let binary: Promise<string> | undefined;

@@ -12,21 +12,21 @@ import type {
   StoreOperation,
   StreamSource,
   Versioning,
-} from "./blob-store.ts";
+} from "./blob-store-core.ts";
 import {
   ABORT_SETTLE_MS,
   checkRemoveCondition,
   DEFAULT_IDLE_TIMEOUT_MS,
   drain,
   StoreError,
-} from "./blob-store.ts";
+} from "./blob-store-core.ts";
 
 import { SDK_PACKAGES, installCommand } from "./sdk.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
 // Where the SDK switches from one request to a multipart upload.
 const PART_BYTES = 5 * 1024 * 1024;
-const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle"]);
+const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle", "conditionalWrites"]);
 const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share"];
 // SigV4's longest presigned URL: 7 days.
 const SHARE_MAX_EXPIRES_IN_S = 604800;
@@ -115,6 +115,7 @@ interface Config {
   endpoint: string | undefined;
   region: string;
   forcePathStyle: boolean | undefined;
+  conditionalWrites: boolean;
   shown: string;
 }
 
@@ -133,7 +134,7 @@ function parseUri(uri: URL): Config {
   for (const key of uri.searchParams.keys()) {
     if (!ALLOWED_PARAMS.has(key)) {
       throw bad(
-        `An s3 store URI takes the options endpoint, region and forcePathStyle, not ${key}`,
+        `An s3 store URI takes the options endpoint, region, forcePathStyle and conditionalWrites, not ${key}`,
       );
     }
   }
@@ -152,6 +153,10 @@ function parseUri(uri: URL): Config {
   const style = uri.searchParams.get("forcePathStyle");
   if (style !== null && style !== "true" && style !== "false") {
     throw bad("The forcePathStyle option is true or false");
+  }
+  const conditional = uri.searchParams.get("conditionalWrites");
+  if (conditional !== null && conditional !== "true" && conditional !== "false") {
+    throw bad("The conditionalWrites option is true or false");
   }
   const region = uri.searchParams.get("region") || (endpoint ? "auto" : "us-east-1");
   // The URL keeps its path percent-encoded; object keys take the decoded segments.
@@ -172,6 +177,7 @@ function parseUri(uri: URL): Config {
     endpoint,
     region,
     forcePathStyle: style === null ? undefined : style === "true",
+    conditionalWrites: conditional !== "false",
     shown,
   };
 }
@@ -385,20 +391,22 @@ async function openBackend(
       : {}),
   });
 
-  client.middlewareStack.add(
-    (next, middlewareContext) => async (args) => {
-      const name = middlewareContext.commandName;
-      const req = args.request as { headers?: Record<string, string> };
-      if (
-        (name === "PutObjectCommand" || name === "CompleteMultipartUploadCommand") &&
-        req.headers
-      ) {
-        req.headers["if-none-match"] = "*";
-      }
-      return next(args);
-    },
-    { step: "build", name: "grovestoreIfNoneMatch", override: true },
-  );
+  if (config.conditionalWrites) {
+    client.middlewareStack.add(
+      (next, middlewareContext) => async (args) => {
+        const name = middlewareContext.commandName;
+        const req = args.request as { headers?: Record<string, string> };
+        if (
+          (name === "PutObjectCommand" || name === "CompleteMultipartUploadCommand") &&
+          req.headers
+        ) {
+          req.headers["if-none-match"] = "*";
+        }
+        return next(args);
+      },
+      { step: "build", name: "grovestoreIfNoneMatch", override: true },
+    );
+  }
 
   // The SDK retries a TimeoutError, which would turn one idle period into several. This sits just outside the
   // transport, inside the retry loop, and renames the error to one the retry decider treats as final.
@@ -454,6 +462,24 @@ async function openBackend(
     }
   }
 
+  /**
+   * The stored object's size, or undefined when the HEAD answers 404. Any other failure fails the put: without
+   * conditional writes this HEAD is the only thing that refuses an overwrite, so a HEAD that cannot tell is no
+   * licence to upload. A 403 carries details.mayBeAbsent, as a bucket that denies listing answers 403 for an absent key.
+   */
+  async function heldSize(key: string, signal?: AbortSignal): Promise<number | undefined> {
+    try {
+      return (
+        await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
+          abortSignal: signal,
+        })
+      ).ContentLength;
+    } catch (error) {
+      if (!signal?.aborted && statusOf(error) === 404) return undefined;
+      throw fail(error, "put", statusOf(error) === 403, signal);
+    }
+  }
+
   // lib-storage sends without a signal. Parts and single puts get the caller's, so an abort cuts them off;
   // CreateMultipartUpload, Complete and AbortMultipartUpload get `settle`, which ends them ABORT_SETTLE_MS after the
   // abort: the upload is not left half-known while the server answers, and a server that stopped answering cannot
@@ -491,6 +517,23 @@ async function openBackend(
     };
   }
 
+  function damaged(key: string, size: number, actualSize: number | undefined, status?: number) {
+    return new StoreError(
+      "hash_mismatch",
+      `The object ${key} in ${shown} exists with a different size, so it is damaged; remove it and store the blob again`,
+      {
+        details: {
+          store: shown,
+          operation: "put",
+          identity: current.id,
+          ...(status === undefined ? {} : { status }),
+          size,
+          actualSize,
+        },
+      },
+    );
+  }
+
   async function upload(
     hash: string,
     source: StreamSource,
@@ -500,7 +543,14 @@ async function openBackend(
     const key = keyOf(hash);
     signal?.throwIfAborted();
     // Above one part, ask first: the 412 for a held key comes only after every part was sent.
-    if (size > PART_BYTES && (await storedSize(key, signal)) === size) return drain(source());
+    // Without conditional writes nothing else refuses an overwrite, so ask first at every size.
+    if (size > PART_BYTES || !config.conditionalWrites) {
+      const held = config.conditionalWrites
+        ? await storedSize(key, signal)
+        : await heldSize(key, signal);
+      if (held === size) return drain(source());
+      if (held !== undefined && !config.conditionalWrites) throw damaged(key, size, held);
+    }
     for (let attempt = 1; ; attempt++) {
       signal?.throwIfAborted();
       const body = Readable.fromWeb(source() as unknown as NodeWebStream);
@@ -535,20 +585,7 @@ async function openBackend(
             throw fail(headError, "put", false, signal);
           }
           if (head.ContentLength === size) return;
-          throw new StoreError(
-            "hash_mismatch",
-            `The object ${key} in ${shown} exists with a different size, so it is damaged; remove it and store the blob again`,
-            {
-              details: {
-                store: shown,
-                operation: "put",
-                identity: current.id,
-                status,
-                size,
-                actualSize: head.ContentLength,
-              },
-            },
-          );
+          throw damaged(key, size, head.ContentLength, status);
         }
         if (status === 409) {
           if (attempt === 1) continue;

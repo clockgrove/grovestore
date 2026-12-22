@@ -2,7 +2,7 @@
 //
 // - `ts`: a complete program, run with `node snippet.ts` in a temp folder. "@clockgrove/grovestore"
 //   resolves to src/ through a shim whose `openBlobStore` also knows the s3 adapter over the offline
-//   S3 stand-in (an R2 profile). Every line holding `console.log(` and ending in a `// text` comment
+//   S3 stand-in (an R2 profile), and whose `s3Adapter` is that adapter over one stand-in that also serves `fetch` (for the suite's share link). Every line holding `console.log(` and ending in a `// text` comment
 //   expects one stdout line matching `text`, in order; for a call over several lines the comment goes
 //   on the line that ends it. In `text`, `<...>` matches any non-empty text and the rest is literal.
 //   The program must print nothing else, and a block without such lines must print nothing.
@@ -145,6 +145,10 @@ const r2Env = {
   R2_BUCKET: "bucket",
   R2_ACCESS_KEY_ID: "AKIDEXAMPLE",
   R2_SECRET_ACCESS_KEY: "secret-example",
+  S3_ENDPOINT: "https://acct.r2.cloudflarestorage.com",
+  S3_BUCKET: "bucket",
+  AWS_ACCESS_KEY_ID: "AKIDEXAMPLE",
+  AWS_SECRET_ACCESS_KEY: "secret-example",
 };
 
 /** Runs `code` as a program in a temp folder with "@clockgrove/grovestore" resolved to the shim. */
@@ -161,6 +165,13 @@ async function execSnippet(
       `import { createS3Adapter, openBlobStore as open } from ${JSON.stringify(src)};
 import { createS3Stub } from ${JSON.stringify(stub)};
 export * from ${JSON.stringify(src)};
+const suiteStub = createS3Stub("r2");
+const realFetch = globalThis.fetch;
+globalThis.fetch = (input, init) =>
+  String(input instanceof Request ? input.url : input).includes("X-Amz-Signature")
+    ? suiteStub.fetch(input, init)
+    : realFetch(input, init);
+export const s3Adapter = createS3Adapter({ requestHandler: suiteStub });
 export const openBlobStore: typeof open = (uri, options = {}) =>
   open(uri, {
     ...options,
