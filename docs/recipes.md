@@ -534,6 +534,122 @@ try {
 }
 ```
 
+## Trace each call with OpenTelemetry
+
+Pass an `observer` to `openBlobStore` and it is told when each call starts and ends. This one opens a span on `start` and closes it on `end`; `id` pairs the two. OpenTelemetry is your app's dependency, not the package's. A simple span processor exports in the background, so the program flushes the provider before it reads the spans.
+
+```ts
+import { SpanStatusCode, trace } from "@opentelemetry/api";
+import type { Span } from "@opentelemetry/api";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const exporter = new InMemorySpanExporter();
+const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+const tracer = provider.getTracer("grovestore-recipe");
+
+const open = new Map<number, Span>();
+const store = await openBlobStore("memory://traced", {
+  observer(event) {
+    if (event.phase === "start") {
+      open.set(
+        event.id,
+        tracer.startSpan(`grovestore ${event.operation}`, {
+          attributes: {
+            "store.scheme": event.scheme,
+            ...(event.hash && { "store.hash": event.hash }),
+          },
+        }),
+      );
+      return;
+    }
+    const span = open.get(event.id);
+    open.delete(event.id);
+    if (!span) return;
+    span.setAttribute("store.bytes", event.bytes);
+    span.setAttribute("store.outcome", event.outcome);
+    if (event.errorKind) span.setAttribute("store.error_kind", event.errorKind);
+    if (event.outcome === "failed") span.setStatus({ code: SpanStatusCode.ERROR });
+    span.end();
+  },
+});
+
+const hash = await store.put("hello");
+await store.get(hash);
+for await (const chunk of await store.getStream(hash)) void chunk;
+try {
+  await store.get("0".repeat(64));
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+}
+
+await provider.forceFlush();
+const rows = exporter.getFinishedSpans().map((span) => {
+  const {
+    "store.bytes": bytes,
+    "store.outcome": outcome,
+    "store.error_kind": kind,
+  } = span.attributes;
+  return `${span.name} ${bytes} ${outcome} ${kind ?? "-"}`;
+});
+console.log(rows[0]); // grovestore put 5 ok -
+console.log(rows[1]); // grovestore get 5 ok -
+console.log(rows[2]); // grovestore getStream 5 ok -
+console.log(rows[3]); // grovestore get 0 failed not_found
+```
+
+## Keep an append-only audit log
+
+The observer is called synchronously and its result is not awaited, so this one chains each write onto a queue and waits for the queue before reading the log. Events never hold credentials, URLs or bytes, so the log is safe to keep.
+
+```ts
+import { appendFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const folder = await mkdtemp(join(tmpdir(), "audit-"));
+const logPath = join(folder, "audit.log");
+let queue: Promise<void> = Promise.resolve();
+
+try {
+  const store = await openBlobStore("memory://audited", {
+    observer(event) {
+      if (event.phase !== "end") return;
+      const { phase, id, durationMs, ...rest } = event;
+      const line = `${JSON.stringify({ time: new Date().toISOString(), ...rest })}\n`;
+      queue = queue.then(() => appendFile(logPath, line, { flag: "a" }));
+    },
+  });
+
+  const hash = await store.put("hello");
+  await store.get(hash);
+  try {
+    await store.get("0".repeat(64));
+  } catch (error) {
+    if (!isStoreError(error)) throw error;
+  }
+
+  await queue;
+  const rows = (await readFile(logPath, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const { operation, scheme, bytes, outcome, errorKind } = JSON.parse(line);
+      return `${operation} ${scheme} ${bytes} ${outcome} ${errorKind ?? "-"}`;
+    });
+  console.log(rows[0]); // put memory 5 ok -
+  console.log(rows[1]); // get memory 5 ok -
+  console.log(rows[2]); // get memory 0 failed not_found
+} finally {
+  await rm(folder, { recursive: true, force: true });
+}
+```
+
 ## Test your error handling
 
 `withStoreFaults` wraps any adapter so chosen calls fail with a chosen error kind. Use it to prove that your app does the right thing on each failure without breaking a real store. For `hash_mismatch` on `get`, it returns altered bytes, so the store's own check raises the error.
