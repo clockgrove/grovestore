@@ -77,6 +77,7 @@ export type ExportedTypes = [
 
 test("the package entry exports the documented runtime values", async () => {
   assert.deepEqual(Object.keys(await import("../src/index.ts")).sort(), [
+    "DEFAULT_BULK_CONCURRENCY",
     "DEFAULT_IDLE_TIMEOUT_MS",
     "SDK_PACKAGES",
     "STORE_ERROR_KINDS",
@@ -86,12 +87,17 @@ test("the package entry exports the documented runtime values", async () => {
     "azAdapter",
     "createS3Adapter",
     "fileAdapter",
+    "getFiles",
     "gsAdapter",
+    "hasMany",
     "httpsAdapter",
     "isStoreError",
     "memoryAdapter",
     "openBlobStore",
     "parseHash",
+    "putFiles",
+    "removeMany",
+    "runMany",
     "runStoreSuite",
     "s3Adapter",
     "withStoreFaults",

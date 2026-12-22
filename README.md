@@ -152,6 +152,8 @@ if (store.list && store.remove) {
 }
 ```
 
+To move, check or remove many blobs in one call, use `putFiles`, `getFiles`, `hasMany` and `removeMany`: they run several calls at once, take `store.list()` as input and keep memory flat. See [Bulk calls](docs/reference.md#bulk-calls).
+
 ### Keep Git LFS media in your own store
 
 The package's `grovestore` command makes any store the home of a Git repository's LFS media, such as a bucket or a shared folder. `grovestore lfs setup <store-uri>` turns it on for one clone, and `git push` and `git lfs pull` then work as before. See [Git LFS](docs/git-lfs.md).

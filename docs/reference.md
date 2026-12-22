@@ -12,6 +12,7 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 - [StoreError](#storeerror)
 - [StoreRegistry](#storeregistry)
 - [parseHash](#parsehash)
+- [Bulk calls](#bulk-calls)
 - [Credential types](#credential-types)
 - [Adapter types](#adapter-types)
 - [Built-in adapters](#built-in-adapters)
@@ -21,28 +22,34 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 
 ## Exports
 
-| Export                    | Kind     | What it is                                                                                                     |
-| ------------------------- | -------- | -------------------------------------------------------------------------------------------------------------- |
-| `openBlobStore`           | function | Opens a store by URI with the built-in adapters plus any you pass                                              |
-| `StoreRegistry`           | class    | A reusable set of adapters and credential sources that opens stores                                            |
-| `StoreError`              | class    | The error every store call throws                                                                              |
-| `isStoreError`            | function | `true` when a value is a `StoreError`                                                                          |
-| `parseHash`               | function | Reads a hash written as hex, `sha256:<hex>` or `sha256-<base64>` and returns the store's 64 lowercase hex form |
-| `STORE_ERROR_KINDS`       | constant | Every `StoreErrorKind`, in a fixed order                                                                       |
-| `STORE_OPERATIONS`        | constant | `["put", "get", "has", "list", "remove", "share", "upload"]`                                                   |
-| `DEFAULT_IDLE_TIMEOUT_MS` | constant | `30000`: how long a request may move no bytes before it fails                                                  |
-| `fileAdapter`             | adapter  | The built-in `file` adapter                                                                                    |
-| `httpsAdapter`            | adapter  | The built-in `https` adapter                                                                                   |
-| `memoryAdapter`           | adapter  | The built-in `memory` adapter                                                                                  |
-| `azAdapter`               | adapter  | The built-in `az` adapter                                                                                      |
-| `gsAdapter`               | adapter  | The built-in `gs` adapter                                                                                      |
-| `s3Adapter`               | adapter  | The built-in `s3` adapter                                                                                      |
-| `createS3Adapter`         | function | Builds an `s3` adapter with a custom SDK request handler                                                       |
-| `SDK_PACKAGES`            | constant | Optional SDK packages and version ranges by scheme and credential kind                                         |
-| `runStoreSuite`           | function | Runs the conformance checks against an adapter                                                                 |
-| `withStoreFaults`         | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                 |
+| Export                     | Kind     | What it is                                                                                                     |
+| -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------- |
+| `openBlobStore`            | function | Opens a store by URI with the built-in adapters plus any you pass                                              |
+| `StoreRegistry`            | class    | A reusable set of adapters and credential sources that opens stores                                            |
+| `StoreError`               | class    | The error every store call throws                                                                              |
+| `isStoreError`             | function | `true` when a value is a `StoreError`                                                                          |
+| `parseHash`                | function | Reads a hash written as hex, `sha256:<hex>` or `sha256-<base64>` and returns the store's 64 lowercase hex form |
+| `STORE_ERROR_KINDS`        | constant | Every `StoreErrorKind`, in a fixed order                                                                       |
+| `STORE_OPERATIONS`         | constant | `["put", "get", "has", "list", "remove", "share", "upload"]`                                                   |
+| `DEFAULT_IDLE_TIMEOUT_MS`  | constant | `30000`: how long a request may move no bytes before it fails                                                  |
+| `fileAdapter`              | adapter  | The built-in `file` adapter                                                                                    |
+| `httpsAdapter`             | adapter  | The built-in `https` adapter                                                                                   |
+| `memoryAdapter`            | adapter  | The built-in `memory` adapter                                                                                  |
+| `azAdapter`                | adapter  | The built-in `az` adapter                                                                                      |
+| `gsAdapter`                | adapter  | The built-in `gs` adapter                                                                                      |
+| `s3Adapter`                | adapter  | The built-in `s3` adapter                                                                                      |
+| `createS3Adapter`          | function | Builds an `s3` adapter with a custom SDK request handler                                                       |
+| `SDK_PACKAGES`             | constant | Optional SDK packages and version ranges by scheme and credential kind                                         |
+| `DEFAULT_BULK_CONCURRENCY` | constant | `8`: how many calls a bulk call runs at once                                                                   |
+| `runMany`                  | function | Runs your own per-input work over many inputs, a bounded number at a time                                      |
+| `putFiles`                 | function | Stores many files with `putFile` and yields each hash                                                          |
+| `getFiles`                 | function | Writes many blobs to files with `getFile`                                                                      |
+| `hasMany`                  | function | Checks many hashes with `has`                                                                                  |
+| `removeMany`               | function | Removes many blobs with `remove` or `removeIf`                                                                 |
+| `runStoreSuite`            | function | Runs the conformance checks against an adapter                                                                 |
+| `withStoreFaults`          | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                 |
 
-Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `ByteRange`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `ProgressCallback`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `RangeRead`, `ReadOptions`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveResult`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreCallEnd`, `StoreCallEvent`, `StoreCallOperation`, `StoreCallStart`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreObserver`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `TransferProgress`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
+Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `BulkInputs`, `BulkOptions`, `BulkResult`, `BulkWorkOptions`, `ByteRange`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `FileTarget`, `HashInput`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `ProgressCallback`, `PutFilesOptions`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `RangeRead`, `ReadOptions`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveManyOptions`, `RemoveResult`, `RemoveTarget`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreCallEnd`, `StoreCallEvent`, `StoreCallOperation`, `StoreCallStart`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreObserver`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `TransferProgress`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
 
 For `s3`, `az` and `gs`, `SDK_PACKAGES[scheme].base` lists the packages needed to open a store. Each entry has a package `name` and a `version` expressed as a caret range. The `identity` property on each scheme and `SDK_PACKAGES.s3.profile` each give one additional package in the same format for that credential kind. See [storage SDK installs](adapters.md) and [credential SDK installs](concepts.md#profiles-and-platform-identities).
 
@@ -304,6 +311,79 @@ try {
 | `sha256-` and base64 | `sha256-LPJN...LmCQ=`; the Subresource Integrity form, standard base64 of 32 bytes with its `=`, canonical |
 
 Anything else fails `StoreError` of kind `invalid_input` with `details.hash` set to the input: a value that is not a string, another algorithm, the wrong length, base64url or unpadded base64, base64 that is not canonical, or text with spaces around it (nothing is trimmed). The same function is exported by the core entry.
+
+## Bulk calls
+
+```ts
+import type {
+  BlobStore,
+  BulkInputs,
+  BulkOptions,
+  BulkResult,
+  BulkWorkOptions,
+  FileTarget,
+  HashInput,
+  PutFilesOptions,
+  ReadonlyBlobStore,
+  RemoveManyOptions,
+  RemoveResult,
+  RemoveTarget,
+} from "@clockgrove/grovestore";
+
+declare const DEFAULT_BULK_CONCURRENCY: 8;
+
+declare function putFiles(
+  store: Pick<BlobStore, "putFile">,
+  paths: BulkInputs<string>,
+  options?: PutFilesOptions,
+): AsyncGenerator<BulkResult<string, string>>;
+
+declare function getFiles(
+  store: Pick<ReadonlyBlobStore, "getFile">,
+  targets: BulkInputs<FileTarget>,
+  options?: BulkOptions,
+): AsyncGenerator<BulkResult<FileTarget, string>>;
+
+declare function hasMany(
+  store: Pick<ReadonlyBlobStore, "has">,
+  hashes: BulkInputs<HashInput>,
+  options?: BulkOptions,
+): AsyncGenerator<BulkResult<HashInput, boolean>>;
+
+declare function removeMany(
+  store: Pick<BlobStore, "remove" | "removeIf">,
+  targets: BulkInputs<RemoveTarget>,
+  options?: RemoveManyOptions,
+): AsyncGenerator<BulkResult<RemoveTarget, RemoveResult>>;
+
+declare function runMany<I, V>(
+  inputs: BulkInputs<I>,
+  work: (input: I, options: BulkWorkOptions) => Promise<V>,
+  options?: BulkOptions,
+): AsyncGenerator<BulkResult<I, V>>;
+```
+
+Each call moves, checks or removes many blobs and yields one result per input. `inputs` is any iterable or async iterable, so an array, a generator, `store.list()` and `store.listEntries()` all pass straight in. A result is `{ input, ok: true, value }` or `{ input, ok: false, error }`, where `error` is the `StoreError` that call failed with; one failed input does not stop the others.
+
+| Call                         | Input                                            | `value` of an ok result                                           |
+| ---------------------------- | ------------------------------------------------ | ----------------------------------------------------------------- |
+| `putFiles(store, paths)`     | file paths                                       | the blob's hash; the option `refresh` is passed to each `putFile` |
+| `getFiles(store, targets)`   | `{ hash, path }`                                 | the `path` written                                                |
+| `hasMany(store, hashes)`     | hashes, or objects with a `hash` such as entries | `true` when the store holds the blob                              |
+| `removeMany(store, targets)` | hashes, or `{ hash, condition? }`                | a [`RemoveResult`](#guarded-removal)                              |
+| `runMany(inputs, work)`      | anything                                         | what `work(input, { signal })` returns                            |
+
+| Option        | Type          | Default                    | Effect                                                                                                                        |
+| ------------- | ------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `concurrency` | `number`      | `DEFAULT_BULK_CONCURRENCY` | How many calls run at once; a positive safe integer, else the call rejects `invalid_input`. `DEFAULT_BULK_CONCURRENCY` is `8` |
+| `stopOnError` | `boolean`     | `false`                    | Stops at the first failed input: no new work starts, running calls are aborted and iteration rejects with that `StoreError`   |
+| `signal`      | `AbortSignal` | none                       | Aborts the whole call: no new work starts, running calls get the signal and end, and iteration rejects with `signal.reason`   |
+
+Results arrive in completion order, not input order; match them by `input`. Inputs are pulled only as slots free up, so memory stays flat however many inputs there are, even for a listing of millions of hashes. Breaking out of the loop also ends the running calls. A value thrown that is not a `StoreError`, such as a bug in your `work` function, ends the iteration with that value.
+
+`removeMany` takes the option `condition`, the same [`RemoveCondition`](#guarded-removal) as `removeIf`, for every input that has none of its own; a `{ hash, condition }` input overrides it. With a condition it calls `removeIf`; without one it calls `remove`, and a `false` becomes `{ status: "kept", reason: "missing" }`. Its value is always a `RemoveResult`. A store with neither method fails `unsupported`.
+
+`runMany` is the runner the other four share. Pass your own work, and hand its `signal` to each store call so a stop or an abort reaches the call. Recipes: [copy every blob to another store](recipes.md#copy-every-blob-to-another-store) and [sweep blobs no record uses](recipes.md#sweep-blobs-no-record-uses).
 
 ## Credential types
 
