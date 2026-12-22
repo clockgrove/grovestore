@@ -225,7 +225,10 @@ interface StoreBackend {
     source: () => ReadableStream<Uint8Array>,
     options: { size: number; signal?: AbortSignal },
   ): Promise<void>;
-  getStream?(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  getStream?(
+    hash: string,
+    options?: CallOptions & { maxBytes?: number }, // maxBytes: set by a get under maxGetBytes; a backend that knows the size up front may fail unsupported early
+  ): Promise<ReadableStream<Uint8Array>>;
   getRange?(hash: string, range: ByteRange, options?: CallOptions): Promise<RangeRead>; // { stream, start }
   list?(options?: CallOptions): AsyncIterable<string>;
   stat?(hash: string, options?: CallOptions): Promise<BlobStat>; // from metadata; throw a not_found StoreError when absent
