@@ -3,7 +3,14 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
+import { azAdapter } from "../src/blob-store-az.ts";
+import { usePlatform } from "../src/blob-store-core.ts";
+import { fileAdapter } from "../src/blob-store-file.ts";
+import { gsAdapter } from "../src/blob-store-gs.ts";
+import { httpsAdapter } from "../src/blob-store-https.ts";
+import { localFiles } from "../src/blob-store-local.ts";
 import { memoryAdapter } from "../src/blob-store-memory.ts";
+import { s3Adapter } from "../src/blob-store-s3.ts";
 import {
   type BlobStore,
   openBlobStore,
@@ -263,5 +270,55 @@ describe("store observer", () => {
     });
     await assert.rejects(store.put(source));
     assert.deepEqual([ends()[0]?.outcome, ends()[0]?.bytes], ["failed", 4]);
+  });
+});
+
+describe("store observer, review fixes", () => {
+  it("leaves a stream source unlocked when put refuses it before reading", async () => {
+    const { store, ends } = await opened();
+    const stream = new Response("never read").body as ReadableStream<Uint8Array>;
+    await assert.rejects(
+      store.put(stream, { maxSize: -1 }),
+      (e) => (e as { kind?: string }).kind === "invalid_input",
+    );
+    assert.equal(stream.locked, false);
+    assert.equal(ends()[0]?.errorKind, "invalid_input");
+  });
+
+  it("takes putFile and getFile bytes from the call, never from a second stat", async () => {
+    const dir = await tempDir("observe-meter");
+    dirs.push(dir);
+    const source = join(dir, "in.txt");
+    const target = join(dir, "out.txt");
+    await writeFile(source, enc("file bytes"));
+    let sized = 0;
+    usePlatform({
+      adapters: () => [fileAdapter, memoryAdapter],
+      files: {
+        ...localFiles,
+        async size(path) {
+          // The store's own stat answers; any later one fails, as a moved file would.
+          if (path !== source || ++sized > 1) throw new Error("gone");
+          return localFiles.size(path);
+        },
+      },
+    });
+    try {
+      const { store, ends } = await opened(pathToFileURL(`${dir}/store`).href);
+      const hash = await store.putFile(source);
+      await store.getFile(hash, target);
+      assert.deepEqual(
+        ends().map((e) => [e.operation, e.bytes, e.outcome]),
+        [
+          ["putFile", 10, "ok"],
+          ["getFile", 10, "ok"],
+        ],
+      );
+    } finally {
+      usePlatform({
+        adapters: () => [azAdapter, fileAdapter, gsAdapter, httpsAdapter, memoryAdapter, s3Adapter],
+        files: localFiles,
+      });
+    }
   });
 });

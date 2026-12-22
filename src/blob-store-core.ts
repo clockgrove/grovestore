@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { httpsAdapter } from "./blob-store-https.ts";
-import { observeStore } from "./blob-store-observe.ts";
+import { meterOf, observeStore } from "./blob-store-observe.ts";
 import { memoryAdapter } from "./blob-store-memory.ts";
 import { s3Adapter } from "./blob-store-s3.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
@@ -1509,6 +1509,7 @@ function wrapBackendAsStore(
         signal,
         refresh,
       );
+      meterOf(options)?.(size);
       return hash;
     },
     async getFile(hash, path, options) {
@@ -1592,6 +1593,7 @@ function wrapBackendAsStore(
         await target.close();
         throwIfAborted(signal);
         await target.commit();
+        meterOf(options)?.(count);
       } catch (error) {
         await reader.cancel(signal?.aborted ? signal.reason : undefined).catch(noop);
         await target?.discard().catch(noop);
@@ -1951,10 +1953,7 @@ function wrapBackendAsStore(
     };
   }
   if (observer) {
-    observeStore(store, scheme, observer, async (path) => {
-      if (!platform.files) return 0;
-      return platform.files.size(path);
-    });
+    observeStore(store, scheme, observer);
   }
   senders.set(store, (hash, open, size, signal, refresh) =>
     send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal, refresh),

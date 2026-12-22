@@ -101,11 +101,13 @@ function tap(
   onChunk: (chunk: Uint8Array) => void,
   onEnd: (how: { failure: unknown } | { cancelled: true } | undefined) => void,
 ): ReadableStream<Uint8Array> {
-  const reader = inner.getReader();
+  // The reader is taken on the first pull, so a call refused before it reads leaves the stream unlocked.
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
         try {
+          reader ??= inner.getReader();
           const next = await reader.read();
           if (next.done) {
             controller.close();
@@ -121,7 +123,7 @@ function tap(
       },
       async cancel(reason) {
         onEnd({ cancelled: true });
-        await reader.cancel(reason);
+        await (reader ? reader.cancel(reason) : inner.cancel(reason));
       },
     },
     { highWaterMark: 0 },
@@ -135,21 +137,30 @@ function sourceSize(source: unknown): number {
   return typeof sized?.byteLength === "number" ? sized.byteLength : 0;
 }
 
-async function sizeOf(fileSize: (path: string) => Promise<number>, path: unknown): Promise<number> {
-  try {
-    return await fileSize(path as string);
-  } catch {
-    return 0;
-  }
+const METER = Symbol("grovestore.meter");
+
+/** The byte count putFile and getFile report when they finish, set only on options an observed call passes. */
+export function meterOf(options: unknown): ((bytes: number) => void) | undefined {
+  const meter = (options as { [METER]?: unknown } | null | undefined)?.[METER];
+  return typeof meter === "function" ? (meter as (bytes: number) => void) : undefined;
+}
+
+/** The call's arguments with options at `at` that, read as before, also carry a meter. */
+function metered(args: unknown[], at: number, meter: (bytes: number) => void): unknown[] {
+  const given = args[at];
+  if (given !== undefined && (given === null || typeof given !== "object")) return args;
+  const options = Object.create((given as object | undefined) ?? Object.prototype) as Record<
+    symbol,
+    unknown
+  >;
+  options[METER] = meter;
+  const forward = [...args];
+  forward[at] = options;
+  return forward;
 }
 
 /** Replaces the store's methods in place with ones that tell `observer` when each call starts and ends. */
-export function observeStore(
-  store: BlobStore,
-  scheme: string,
-  observer: StoreObserver,
-  fileSize: (path: string) => Promise<number>,
-): void {
+export function observeStore(store: BlobStore, scheme: string, observer: StoreObserver): void {
   const target = store as unknown as Record<string, AnyFn | undefined>;
   const replace = (name: StoreCallOperation, make: (original: AnyFn) => AnyFn): void => {
     const original = target[name];
@@ -191,11 +202,23 @@ export function observeStore(
   promised("putStream", (args) => ({
     bytes: (args[2] as { size?: number } | undefined)?.size ?? 0,
   }));
-  promised("putFile", async (args, result) => ({
-    bytes: await sizeOf(fileSize, args[0]),
-    hash: result as string,
-  }));
-  promised("getFile", async (args) => ({ bytes: await sizeOf(fileSize, args[1]) }));
+  // putFile and getFile report the bytes they moved; the file is never read again here.
+  const filed = (name: "putFile" | "getFile", at: number): void =>
+    replace(name, (call) => async (...args) => {
+      const end = begin(observer, scheme, name, args);
+      let bytes = 0;
+      let result: unknown;
+      try {
+        result = await call(...metered(args, at, (n) => (bytes = n)));
+      } catch (failure) {
+        end({ bytes, failure });
+        throw failure;
+      }
+      end(name === "putFile" ? { bytes, hash: result as string } : { bytes });
+      return result;
+    });
+  filed("putFile", 1);
+  filed("getFile", 2);
 
   // put counts a stream source as it passes and measures any other source up front.
   replace("put", (call) => async (...args) => {
