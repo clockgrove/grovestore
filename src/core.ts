@@ -31,6 +31,8 @@ export type {
   RemoveResult,
   SharedLink,
   ShareOptions,
+  ShareDisposition,
+  BackendShareOptions,
   StoreAdapter,
   StoreBackend,
   StoreDescription,
