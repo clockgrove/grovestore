@@ -442,7 +442,7 @@ export interface OriginalStore {
   list(prefix: string, options?: OriginalListOptions): Promise<OriginalPage>;
   /** Opens the object's bytes; an absent one fails not_found. */
   read(key: string, options?: CallOptions): Promise<OriginalRead>;
-  /** Copies the object to the blob under `hash` inside the store, without its bytes passing through this process, only while it still has `identity`; "changed" when it no longer has it or is gone, and then nothing is written under hash. Writes the blob even when the store holds it. */
+  /** Copies the object to the blob under `hash` inside the store, without its bytes passing through this process, only while it still has `identity`; "changed" when it no longer has it or is gone, and then no entry may name it (a store that can only check after copying may leave the blob, which then has no entry). Writes the blob even when the store holds it. */
   copy(
     key: string,
     identity: WriteIdentity,
