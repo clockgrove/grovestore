@@ -842,11 +842,15 @@ export const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
     },
   });
 
-export async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+export async function collect(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let length = 0;
   const reader = stream.getReader();
   for (;;) {
+    signal?.throwIfAborted();
     const { done, value } = await reader.read();
     if (done) break;
     parts.push(value);
@@ -1163,6 +1167,11 @@ let platform: { adapters: () => StoreAdapter[]; files?: LocalFiles } = {
 /** Installs the runtime's built-in adapters and file access; called once by blob-store.ts on Node. */
 export function usePlatform(next: { adapters: () => StoreAdapter[]; files?: LocalFiles }): void {
   platform = next;
+}
+
+/** Whether this runtime has a file system for putFile, getFile and a put of a stream; the suite skips their checks without one. */
+export function hasLocalFiles(): boolean {
+  return platform.files !== undefined;
 }
 
 function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
