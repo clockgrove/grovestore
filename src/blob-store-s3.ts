@@ -12,6 +12,8 @@ import type {
   StoreOperation,
   StreamSource,
   UploadLink,
+  PartUpload,
+  StoredPart,
   Versioning,
 } from "./blob-store-core.ts";
 import {
@@ -1006,7 +1008,200 @@ async function openBackend(
     };
   }
 
+  // Parts carry a SHA-256 where the SDK sends flexible checksums; on a custom endpoint (which avoids checksum
+  // headers) they carry Content-MD5, and ListParts reports the part's ETag as its MD5. A bucket whose default
+  // encryption is SSE-KMS makes ETags opaque, so there a part would read as changed.
+  const partChecksums = !hasEndpoint;
+  const base64 = (hex: string) => Buffer.from(hex, "hex").toString("base64");
+  const noSuchUpload = (error: unknown) =>
+    (error as { name?: string; Code?: string } | null)?.name === "NoSuchUpload" ||
+    (error as { Code?: string } | null)?.Code === "NoSuchUpload";
+  const partsFail = (error: unknown, signal?: AbortSignal) =>
+    noSuchUpload(error)
+      ? new StoreError("not_found", "The upload is not in the store", {
+          details: { store: shown, operation: "put", identity: current.id, code: "NoSuchUpload" },
+          cause: error,
+        })
+      : fail(error, "put", false, signal);
+
+  async function listAll(hash: string, id: string, signal?: AbortSignal) {
+    const out: {
+      number: number;
+      size: number;
+      etag?: string;
+      sha256?: string;
+    }[] = [];
+    let marker: string | undefined;
+    for (;;) {
+      signal?.throwIfAborted();
+      let page: import("@aws-sdk/client-s3").ListPartsCommandOutput;
+      try {
+        page = await client.send(
+          new sdk.s3.ListPartsCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            UploadId: id,
+            ...(marker === undefined ? {} : { PartNumberMarker: marker }),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw partsFail(error, signal);
+      }
+      for (const part of page.Parts ?? []) {
+        if (part.PartNumber === undefined) continue;
+        out.push({
+          number: part.PartNumber,
+          size: part.Size ?? 0,
+          ...(part.ETag === undefined ? {} : { etag: part.ETag }),
+          ...(part.ChecksumSHA256 === undefined
+            ? {}
+            : { sha256: Buffer.from(part.ChecksumSHA256, "base64").toString("hex") }),
+        });
+      }
+      if (!page.IsTruncated || page.NextPartNumberMarker === undefined) return out;
+      marker = String(page.NextPartNumberMarker);
+    }
+  }
+
+  async function abortUpload(hash: string, id: string, signal?: AbortSignal): Promise<boolean> {
+    const { settle, dispose } = settleAfter(signal);
+    try {
+      await client.send(
+        new sdk.s3.AbortMultipartUploadCommand({ Bucket: bucket, Key: keyOf(hash), UploadId: id }),
+        { abortSignal: settle },
+      );
+      return true;
+    } catch (error) {
+      if (noSuchUpload(error)) return true;
+      throw partsFail(error, signal);
+    } finally {
+      dispose();
+    }
+  }
+
+  const parts: PartUpload = {
+    minPartBytes: PART_BYTES,
+    maxPartBytes: COPY_MAX_BYTES,
+    maxParts: 10000,
+    removesParts: true,
+    async begin(hash, _size, { signal } = {}) {
+      signal?.throwIfAborted();
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        const answer = await client.send(
+          new sdk.s3.CreateMultipartUploadCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+            ...(partChecksums ? { ChecksumAlgorithm: "SHA256" as const } : {}),
+          }),
+          { abortSignal: settle },
+        );
+        if (!answer.UploadId) {
+          throw new StoreError("unavailable", `The store did not answer with an upload id`, {
+            details: { store: shown, operation: "put", identity: current.id },
+          });
+        }
+        return answer.UploadId;
+      } catch (error) {
+        throw partsFail(error, signal);
+      } finally {
+        dispose();
+      }
+    },
+    async listParts(hash, id, { signal } = {}) {
+      const listed = await listAll(hash, id, signal);
+      return listed.map((part): StoredPart => {
+        const md5 = /^"([0-9a-f]{32})"$/.exec(part.etag ?? "")?.[1];
+        return {
+          number: part.number,
+          size: part.size,
+          ...(part.sha256 !== undefined ? { sha256: part.sha256 } : md5 ? { md5 } : {}),
+        };
+      });
+    },
+    async sendPart(hash, id, part, { signal } = {}) {
+      signal?.throwIfAborted();
+      try {
+        await client.send(
+          new sdk.s3.UploadPartCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            UploadId: id,
+            PartNumber: part.number,
+            Body: part.bytes,
+            ContentLength: part.bytes.length,
+            ...(partChecksums
+              ? { ChecksumSHA256: base64(part.sha256) }
+              : { ContentMD5: base64(part.md5) }),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw partsFail(error, signal);
+      }
+    },
+    async complete(hash, id, all, { signal, refresh } = {}) {
+      signal?.throwIfAborted();
+      const key = keyOf(hash);
+      const size = all.reduce((sum, part) => sum + part.size, 0);
+      const finishHeld = async (): Promise<"held"> => {
+        await abortUpload(hash, id, signal).catch(() => false);
+        if (refresh && !(await touch(hash, size, signal))) {
+          throw new StoreError(
+            "unavailable",
+            `The object ${key} in ${shown} was deleted while it was refreshed`,
+            { details: { store: shown, operation: "put", identity: current.id } },
+          );
+        }
+        return "held";
+      };
+      if (!config.conditionalWrites) {
+        const held = await heldSize(key, signal);
+        if (held === size) return finishHeld();
+        if (held !== undefined) throw damaged(key, size, held);
+      }
+      const listed = await listAll(hash, id, signal);
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        await client.send(
+          new sdk.s3.CompleteMultipartUploadCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            MultipartUpload: {
+              Parts: all.map((part) => {
+                const stored = listed.find((item) => item.number === part.number);
+                return {
+                  PartNumber: part.number,
+                  ...(stored?.etag === undefined ? {} : { ETag: stored.etag }),
+                  ...(stored?.sha256 === undefined
+                    ? {}
+                    : { ChecksumSHA256: base64(stored.sha256) }),
+                };
+              }),
+            },
+          }),
+          { abortSignal: settle },
+        );
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        if (statusOf(error) === 412) {
+          const length = await heldSize(key, signal);
+          if (length !== size) throw damaged(key, size, length, 412);
+          return finishHeld();
+        }
+        throw partsFail(error, signal);
+      } finally {
+        dispose();
+      }
+    },
+    abandon: (hash, id, { signal } = {}) => abortUpload(hash, id, signal),
+  };
+
   return {
+    parts,
     shareMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     uploadMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     // Directory buckets list keys out of order and take no StartAfter, so `after` is unsupported there.
