@@ -17,7 +17,7 @@ import {
 import fsp from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -140,6 +140,14 @@ async function syncFolder(path: string): Promise<void> {
 /** Opens a folder store with a chosen stale age, so tests can use a short one. Not part of the package entry. */
 export function openFileRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
   return openRoot(root, options);
+}
+
+/** The longest whole path the platform accepts: PATH_MAX less its NUL (4096 Linux, 1024 darwin),
+ * or on Windows 32767 UTF-16 units less the `\\?\` prefix and NUL. */
+function pathLimit(): number {
+  if (process.platform === "darwin") return 1023;
+  if (process.platform === "win32") return 32758;
+  return 4095;
 }
 
 function openRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
@@ -358,6 +366,13 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
   }
 
   const metaDir = join(root, "metadata");
+  // Room for a key under metaDir: the separator, the ab/cd fan-out pathOf inserts (6), and the
+  // temp file `.<uuid>.tmp` (41) written beside the target, up to 40 longer than a short last part.
+  // Encoded parts are capped at 240 and the temp name is 41, so NAME_MAX 255 holds.
+  const maxKeyLength = Math.max(
+    0,
+    pathLimit() - new TextEncoder().encode(resolve(metaDir)).byteLength - 1 - 6 - 40,
+  );
   /** Keys under hashes/ start with a 64-hex hash; on disk they fan out by its first four digits
    * (hashes/ab/cd/abcd…/), so no folder a listing reads grows with the number of hashes. */
   const pathOf = (key: string) => {
@@ -428,6 +443,7 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
   }
 
   const records: RecordStore = {
+    maxKeyLength,
     async put(key, bytes, options) {
       const signal = options?.signal;
       const target = pathOf(key);
