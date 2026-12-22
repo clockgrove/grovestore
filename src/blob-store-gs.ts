@@ -27,7 +27,7 @@ import {
   type StreamSource,
   type WriteIdentity,
 } from "./blob-store.ts";
-import type { RecordStore } from "./blob-store-core.ts";
+import type { Original, OriginalStore, RecordStore } from "./blob-store-core.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
@@ -553,8 +553,9 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         hash: string,
         options: { start?: number; end?: number },
         signal: AbortSignal | undefined,
+        target = file(hash, "get"),
       ) {
-        const stream = file(hash, "get").createReadStream({
+        const stream = target.createReadStream({
           ...options,
           decompress: false,
           validation: false,
@@ -1091,8 +1092,96 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           }
         },
       };
+      const keptAreas = [prefix, `${recordRoot}metadata/`];
+      const originals: OriginalStore = {
+        async list(listPrefix, { signal, cursor } = {}) {
+          try {
+            checkExpiry("list");
+            const [found, next] = await retrying(signal, () =>
+              scoped(signal, () =>
+                session.bucket.getFiles({
+                  prefix: listPrefix,
+                  autoPaginate: false,
+                  maxResults: 1000,
+                  ...(cursor === undefined ? {} : { pageToken: cursor }),
+                }),
+              ),
+            );
+            const items: Original[] = [];
+            for (const { name, metadata } of found) {
+              const size = Number(metadata.size);
+              if (keptAreas.some((area) => name.startsWith(area))) continue;
+              if (size === 0 && name.endsWith("/")) continue;
+              items.push({ key: name, size, identity: originalIdentity(metadata, "list") });
+            }
+            const token = (next as { pageToken?: string } | null | undefined)?.pageToken;
+            return token === undefined ? { items } : { items, cursor: token };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("list", error);
+          }
+        },
+        async read(key, { signal } = {}) {
+          try {
+            checkExpiry("get");
+            const [metadata] = await retrying(signal, () =>
+              scoped(signal, () => session.bucket.file(key).getMetadata()),
+            );
+            const identity = originalIdentity(metadata, "get");
+            const { body } = await retrying(signal, () =>
+              open(key, {}, signal, session.bucket.file(key, { generation: identity.generation })),
+            );
+            const custom = metadata.metadata as Record<string, string> | undefined;
+            return {
+              stream: body,
+              identity,
+              size: Number(metadata.size),
+              ...(metadata.contentType ? { contentType: String(metadata.contentType) } : {}),
+              ...(custom && Object.keys(custom).length > 0 ? { metadata: custom } : {}),
+            };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("get", error);
+          }
+        },
+        async copy(key, identity, hash, { signal } = {}) {
+          try {
+            checkExpiry("put");
+            const source = session.bucket.file(key, { generation: identity.generation });
+            await retrying(signal, () =>
+              scoped(signal, () =>
+                source.copy(file(hash, "put"), {
+                  contentType: "application/octet-stream",
+                  ...(cacheControl ? { cacheControl } : {}),
+                }),
+              ),
+            );
+            // The SDK sends no ifSourceGenerationMatch, and a versioned bucket keeps the pinned generation after a
+            // newer write: the live generation is checked after the copy. A blob left by a "changed" copy holds the
+            // bytes of its hash and no entry, so a sweep reports it unused.
+            const [live] = await retrying(signal, () =>
+              scoped(signal, () => session.bucket.file(key).getMetadata()),
+            );
+            if (String(live.generation) !== identity.generation) return "changed";
+            return "copied";
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            const { status } = gsFailure(error);
+            if (status === 404 || status === 412) return "changed";
+            throw fail("put", error);
+          }
+        },
+      };
+      function originalIdentity(
+        metadata: { updated?: unknown; generation?: unknown; etag?: unknown },
+        operation: StoreOperation,
+      ): WriteIdentity {
+        const identity = writeIdentity(metadata, operation);
+        return typeof metadata.etag === "string" ? { ...identity, etag: metadata.etag } : identity;
+      }
       return {
         records,
+        originals,
         resumesList: true,
         shareMaxExpiresInS: answer.kind === "serviceAccount" ? 604800 : 43200,
         shareResponseHeaders: true,

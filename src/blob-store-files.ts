@@ -1,6 +1,10 @@
+import { createHash } from "node:crypto";
+import { type BulkWorkOptions, runMany } from "./blob-store-bulk.ts";
 import {
   type BlobStore,
   type CallOptions,
+  type Original,
+  originalsOf,
   parseHash,
   type PutSource,
   type PutSourceOptions,
@@ -9,6 +13,7 @@ import {
   recordsOf,
   StoreError,
   type StoreEntry,
+  type WriteIdentity,
 } from "./blob-store-core.ts";
 import { putGzip, readGzip } from "./blob-store-gzip.ts";
 import {
@@ -89,6 +94,22 @@ export type SweepFinding =
   | { kind: "orphan"; hash: string; entry: FileRef; deleted: boolean }
   | { kind: "unused"; hash: string; size?: number; writtenAt: Date; deleted: boolean };
 
+export interface ImportOptions extends CallOptions {
+  /** Brings in the originals whose key starts with this, from the root of the store's bucket, container or folder; "" takes them all. */
+  prefix: string;
+  /** Report what would be done and write nothing; default false. */
+  dryRun?: boolean;
+  /** How many originals are worked on at once; default DEFAULT_BULK_CONCURRENCY (8). */
+  concurrency?: number;
+}
+
+export type ImportFinding =
+  | { kind: "planned"; key: string; size: number }
+  | { kind: "imported"; key: string; entry: FileEntry }
+  | { kind: "skipped"; key: string; id: string }
+  | { kind: "changed"; key: string }
+  | { kind: "failed"; key: string; error: StoreError };
+
 export interface EraseResult {
   removed: boolean;
   fileDeleted: boolean;
@@ -124,6 +145,8 @@ export interface FileStore {
   removeName(name: string, options?: CallOptions): Promise<number>;
   erase(id: string, options?: EraseOptions): Promise<EraseResult>;
   sweep(options?: SweepOptions): AsyncIterable<SweepFinding>;
+  /** Brings in the objects beside the store's own as entries named after their keys, copying inside the store where it can; the originals are never changed. */
+  importOriginals(options: ImportOptions): AsyncIterable<ImportFinding>;
   /** Streams the named files (latest entry each, unpacked) and blobs by hash as one ZIP; items are opened one at a time. */
   zip(items: BulkInputs<ZipItem>, options?: ZipOptions): ReadableStream<Uint8Array>;
   /** Stores each file of a ZIP under its path. The whole directory is checked first; files stored before a later failure stay. */
@@ -461,6 +484,7 @@ export function openFiles(store: BlobStore): FileStore {
     return checkName(name, limit);
   };
 
+  /** Writes the marker, then whatever `between` writes, then the entry; a crash between them never leaves an entry without its marker. */
   async function writeEntry(
     hash: string,
     size: number,
@@ -476,6 +500,7 @@ export function openFiles(store: BlobStore): FileStore {
       signal?: AbortSignal;
     },
     old?: ParsedId,
+    between?: (id: string) => Promise<void>,
   ): Promise<FileEntry> {
     const { name, encoded, contentType, metadata, expiresAt, signal } = fields;
     const { encoding, originalHash, originalSize } = fields;
@@ -504,12 +529,111 @@ export function openFiles(store: BlobStore): FileStore {
     await records().put(marker, new Uint8Array(0), { signal });
     // A failed or aborted write may still land, so the marker stays and a checkMarkers sweep removes it.
     signal?.throwIfAborted();
+    await between?.(id);
     await records().put(entryKey(parsed), body, { signal });
     if (old) {
       const removal = await removeEntry(old, { signal });
       if (removal) await records().remove(removal.journal, { signal });
     }
     return entry;
+  }
+
+  const sameOriginal = (a: WriteIdentity, b: WriteIdentity): boolean =>
+    a.generation !== undefined && b.generation !== undefined
+      ? a.generation === b.generation
+      : a.etag !== undefined && b.etag !== undefined
+        ? a.etag === b.etag
+        : a.modifiedAt === b.modifiedAt;
+
+  async function* importFindings(options: ImportOptions): AsyncGenerator<ImportFinding> {
+    const rec = records();
+    const found = originalsOf(store);
+    if (!found)
+      throw new StoreError("unsupported", "This store cannot bring in objects beside its own", {
+        details: { operation: "files" },
+      });
+    const originals = found;
+    const { prefix, dryRun = false, signal } = options;
+    if (typeof prefix !== "string" || !prefix.isWellFormed() || prefix.includes("\0"))
+      throw invalid("A prefix is a string", "invalid");
+    if (typeof dryRun !== "boolean") throw invalid("dryRun is a boolean", "invalid");
+
+    async function* listed(): AsyncGenerator<Original> {
+      let cursor: string | undefined;
+      do {
+        signal?.throwIfAborted();
+        const page = await originals.list(prefix, { cursor, signal });
+        yield* page.items;
+        cursor = page.cursor;
+      } while (cursor !== undefined);
+    }
+
+    const work = async (
+      original: Original,
+      { signal: callSignal }: BulkWorkOptions,
+    ): Promise<ImportFinding> => {
+      const { key } = original;
+      const encoded = checkRoom(key, checkName(key, null), undefined) as string;
+      const recordKey = `imports/${encoded}`;
+      const done = await rec.get(recordKey, { signal: callSignal });
+      if (done) {
+        const seen = JSON.parse(decoder.decode(done)) as { identity: WriteIdentity; id: string };
+        if (sameOriginal(seen.identity, original.identity)) {
+          const parsed = parseId(seen.id);
+          if (await rec.get(entryKey(parsed), { signal: callSignal }))
+            return { kind: "skipped", key, id: seen.id };
+        }
+      }
+      if (dryRun) return { kind: "planned", key, size: original.size };
+      const read = await originals.read(key, { signal: callSignal });
+      const sha = createHash("sha256");
+      let size = 0;
+      const reader = read.stream.getReader();
+      try {
+        for (;;) {
+          const { done: finished, value } = await reader.read();
+          if (finished) break;
+          sha.update(value);
+          size += value.length;
+        }
+      } catch (error) {
+        if (callSignal.aborted || error instanceof StoreError) throw error;
+        throw new StoreError("unavailable", "The original could not be read", {
+          details: { key },
+          cause: error,
+        });
+      } finally {
+        reader.releaseLock();
+      }
+      const hash = sha.digest("hex");
+      if ((await originals.copy(key, read.identity, hash, { signal: callSignal })) === "changed")
+        return { kind: "changed", key };
+      const entry = await writeEntry(
+        hash,
+        size,
+        {
+          name: decode(encoded),
+          encoded,
+          contentType: read.contentType,
+          metadata: read.metadata,
+          signal: callSignal,
+        },
+        undefined,
+        async (id) => {
+          const record = encoder.encode(JSON.stringify({ identity: read.identity, hash, id }));
+          await rec.put(recordKey, record, { signal: callSignal });
+        },
+      );
+      return { kind: "imported", key, entry };
+    };
+
+    for await (const result of runMany(listed(), work, {
+      concurrency: options.concurrency,
+      signal,
+    })) {
+      if (result.ok) yield result.value;
+      else yield { kind: "failed", key: result.input.key, error: result.error };
+    }
   }
 
   const files: FileStore = {
@@ -588,6 +712,8 @@ export function openFiles(store: BlobStore): FileStore {
         old,
       );
     },
+
+    importOriginals: (options) => importFindings(options),
 
     async get(id, options) {
       records();

@@ -12,6 +12,12 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { TestContext } from "node:test";
 
+/**
+ * An in-memory Blob service for the Azure SDK transport: block and single-request uploads, ranged downloads,
+ * paged listing of any name by prefix and marker, metadata and property updates, conditional deletes, and
+ * Copy Blob from any blob in the container (completing at once, honouring x-ms-source-if-match; requests are
+ * recorded in state.copies). `place` stores a store blob by hash; `placeAt` stores any named object.
+ */
 export async function azStub(
   t: TestContext,
   { accountKey = Buffer.alloc(32, 42).toString("base64") } = {},
@@ -39,6 +45,7 @@ export async function azStub(
     metadataCalls: 0,
     onMetadata: undefined as (() => void) | undefined,
     onDelete: undefined as ((key: string) => Promise<void> | void) | undefined,
+    copies: [] as { source: string; target: string; ifMatch: string }[],
   };
   const modified = new Map<string, Date>();
   const etags = new Map<string, string>();
@@ -181,6 +188,40 @@ export async function azStub(
           status: 200,
           bodyAsText: `<?xml version="1.0" encoding="utf-8"?><BlockList><UncommittedBlocks>${items.join("")}</UncommittedBlocks></BlockList>`,
         };
+      }
+      const copySource = headers.get("x-ms-copy-source");
+      if (request.method === "PUT" && copySource) {
+        const source = decodeURIComponent(new URL(copySource).pathname);
+        const ifMatch = headers.get("x-ms-source-if-match") ?? "";
+        state.copies.push({ source, target: key, ifMatch });
+        const from = objects.get(source);
+        if (!from) return fail(404, "BlobNotFound");
+        if (ifMatch && ifMatch !== `"${etags.get(source)}"`)
+          return fail(412, "SourceConditionNotMet");
+        objects.set(key, from);
+        stamp(key);
+        const named: Record<string, string> = {};
+        for (const [name, value] of Object.entries(headers.rawHeaders()))
+          if (name.toLowerCase().startsWith("x-ms-meta-"))
+            named[name.slice("x-ms-meta-".length)] = value;
+        metadata.set(key, Object.keys(named).length ? named : { ...metadata.get(source) });
+        const type = contentTypes.get(source);
+        if (type) contentTypes.set(key, type);
+        headers.set("x-ms-copy-id", String(++id));
+        headers.set("x-ms-copy-status", "success");
+        headers.set("last-modified", (modified.get(key) as Date).toUTCString());
+        headers.set("etag", `"${etags.get(key)}"`);
+        return { request, headers, status: 202 };
+      }
+      if (request.method === "PUT" && url.searchParams.get("comp") === "properties") {
+        if (!objects.has(key)) return fail(404, "BlobNotFound");
+        const type = headers.get("x-ms-blob-content-type");
+        if (type) contentTypes.set(key, type);
+        else contentTypes.delete(key);
+        stamp(key);
+        headers.set("last-modified", (modified.get(key) as Date).toUTCString());
+        headers.set("etag", `"${etags.get(key)}"`);
+        return { request, headers, status: 200 };
       }
       if (request.method === "PUT" && url.searchParams.get("comp") === "metadata") {
         state.metadataCalls++;
@@ -355,6 +396,20 @@ export async function azStub(
     },
     state,
     fetch: fetchLink,
+    /** Puts an object at a container-relative name, anywhere in the container. */
+    async placeAt(
+      name: string,
+      bytes: Uint8Array,
+      extra: { metadata?: Record<string, string>; contentType?: string } = {},
+    ) {
+      const key = `/container/${name}`;
+      objects.set(key, [await save(bytes)]);
+      stamp(key);
+      if (extra.metadata) metadata.set(key, extra.metadata);
+      if (extra.contentType) contentTypes.set(key, extra.contentType);
+    },
+    /** Whether a blob exists at a container-relative name. */
+    has: (name: string) => objects.has(`/container/${name}`),
     async place(
       hash: string,
       bytes: Uint8Array,

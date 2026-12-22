@@ -10,6 +10,9 @@ import { crc32 } from "node:zlib";
  * multipart upload itself whenever its CompleteMultipartUpload fails.
  * CopyObject (a PUT with `x-amz-copy-source`) copies a held object, refuses a copy onto itself without
  * `x-amz-metadata-directive: REPLACE`, and takes the attributes from the request under REPLACE, else from the source.
+ * `x-amz-copy-source-if-match` makes a copy answer 412 PreconditionFailed when the source's ETag differs; a source may be any key.
+ * UploadPartCopy (a part PUT with `x-amz-copy-source`) copies `x-amz-copy-source-range` of a held object into an upload, under the same condition.
+ * ListObjectsV2 lists any keys by Prefix, pages by `max-keys` (capped by `pageSize`) and ContinuationToken.
  * Objects keep a content type, user metadata, storage class and server-side encryption, and HEAD and GET report them.
  * GetObject honours `Range: bytes=a-b` (206 with the slice; 416 InvalidRange for an empty object).
  * Each recorded request carries `at`, the time it arrived.
@@ -449,7 +452,7 @@ export class S3Stub {
     }
     if (method === "PUT") {
       if ("x-amz-copy-source" in request.headers || "X-Amz-Copy-Source" in request.headers)
-        return { operation: "CopyObject", key };
+        return { operation: "partNumber" in query ? "UploadPartCopy" : "CopyObject", key };
       return { operation: "partNumber" in query ? "UploadPart" : "PutObject", key };
     }
     if (method === "POST") {
@@ -547,10 +550,11 @@ export class S3Stub {
           .filter((k) => k.startsWith(prefix) && k > startAfter)
           .sort();
         const start = token ? Number(token.slice(0, token.indexOf(":"))) : 0;
-        const page = keys.slice(start, start + this.pageSize);
-        const more = start + this.pageSize < keys.length;
+        const size = Math.min(this.pageSize, Number(query["max-keys"] ?? this.pageSize));
+        const page = keys.slice(start, start + size);
+        const more = start + size < keys.length;
         return xml(
-          `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${BUCKET}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${page.length}</KeyCount><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${start + this.pageSize}:${escapeXml(startAfter)}</NextContinuationToken>` : ""}${page
+          `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${BUCKET}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${page.length}</KeyCount><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${start + size}:${escapeXml(startAfter)}</NextContinuationToken>` : ""}${page
             .map(
               (k) =>
                 `<Contents><Key>${escapeXml(k)}</Key><LastModified>${this.objects.get(k)?.modified.toISOString()}</LastModified><ETag>${escapeXml(this.objects.get(k)?.etag ?? "")}</ETag><Size>${this.objects.get(k)?.bytes.length}</Size></Contents>`,
@@ -582,6 +586,14 @@ export class S3Stub {
           .replace(new RegExp(`^${BUCKET}/`), "");
         const held = this.objects.get(source);
         if (!held) return this.#error(404, "NoSuchKey", "The specified key does not exist.");
+        const ifMatch = headers["x-amz-copy-source-if-match"];
+        if (ifMatch !== undefined && ifMatch !== held.etag) {
+          return this.#error(
+            412,
+            "PreconditionFailed",
+            "At least one of the pre-conditions you specified did not hold",
+          );
+        }
         const replace = headers["x-amz-metadata-directive"] === "REPLACE";
         if (source === key && !replace) {
           return this.#error(
@@ -677,6 +689,33 @@ export class S3Stub {
         if (declared === undefined) upload.checksums.delete(Number(query.partNumber));
         else upload.checksums.set(Number(query.partNumber), declared);
         return { status: 200, headers: { etag: `"${md5(data)}"` } };
+      }
+      case "UploadPartCopy": {
+        const upload = this.uploads.get(query.uploadId ?? "");
+        if (!upload)
+          return this.#error(404, "NoSuchUpload", "The specified upload does not exist.");
+        const source = decodeURIComponent(headers["x-amz-copy-source"] ?? "")
+          .replace(/^\//, "")
+          .replace(new RegExp(`^${BUCKET}/`), "");
+        const held = this.objects.get(source);
+        if (!held) return this.#error(404, "NoSuchKey", "The specified key does not exist.");
+        const ifMatch = headers["x-amz-copy-source-if-match"];
+        if (ifMatch !== undefined && ifMatch !== held.etag) {
+          return this.#error(
+            412,
+            "PreconditionFailed",
+            "At least one of the pre-conditions you specified did not hold",
+          );
+        }
+        const range = /^bytes=(\d+)-(\d+)$/.exec(headers["x-amz-copy-source-range"] ?? "");
+        const part = range
+          ? held.bytes.subarray(Number(range[1]), Number(range[2]) + 1)
+          : held.bytes;
+        upload.parts.set(Number(query.partNumber), Buffer.from(part));
+        upload.checksums.delete(Number(query.partNumber));
+        return xml(
+          `<CopyPartResult><ETag>${escapeXml(`"${md5(part)}"`)}</ETag><LastModified>${new Date().toISOString()}</LastModified></CopyPartResult>`,
+        );
       }
       case "ListParts": {
         const upload = this.uploads.get(query.uploadId ?? "");

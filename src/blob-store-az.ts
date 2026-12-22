@@ -818,6 +818,67 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
               });
             }),
         },
+        originals: {
+          list: (keyPrefix, { cursor, signal } = {}) =>
+            run("list", signal, async () => {
+              const pages = client
+                .listBlobsFlat({ prefix: keyPrefix })
+                .byPage({ maxPageSize: 1000, ...(cursor ? { continuationToken: cursor } : {}) });
+              const { value } = await pages[Symbol.asyncIterator]().next();
+              const items = [];
+              for (const item of value?.segment.blobItems ?? []) {
+                if (item.name.startsWith(`${prefix}/`) || item.name.startsWith(metadataRoot))
+                  continue;
+                items.push({
+                  key: item.name,
+                  size: item.properties.contentLength ?? 0,
+                  identity: writeIdentity(item.properties, "list"),
+                });
+              }
+              const next = value?.continuationToken;
+              return next ? { items, cursor: next } : { items };
+            }),
+          read: (key, { signal } = {}) =>
+            run("get", signal, async () => {
+              const download = await client
+                .getBlockBlobClient(key)
+                .download(0, undefined, { abortSignal: signal });
+              if (!download.readableStreamBody) throw fail("unavailable", "get");
+              const metadata = download.metadata;
+              return {
+                stream: webBody(download.readableStreamBody, signal),
+                identity: writeIdentity(download, "get"),
+                size: download.contentLength ?? 0,
+                ...(download.contentType ? { contentType: download.contentType } : {}),
+                ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
+              };
+            }),
+          copy: (key, identity, hash, { signal } = {}) =>
+            run("put", signal, async () => {
+              const target = blob(hash);
+              try {
+                const poller = await target.beginCopyFromURL(client.getBlockBlobClient(key).url, {
+                  abortSignal: signal,
+                  sourceConditions: { ifMatch: identity.etag },
+                });
+                await poller.pollUntilDone();
+                // Copy Blob carries the original's properties over; a put blob has only the store's own.
+                await target.setHTTPHeaders(
+                  cacheControl ? { blobCacheControl: cacheControl } : {},
+                  { abortSignal: signal },
+                );
+                await target.setMetadata({}, { abortSignal: signal });
+                return "copied" as const;
+              } catch (error) {
+                if (
+                  sdk.isRestError(error) &&
+                  (error.statusCode === 412 || error.statusCode === 404)
+                )
+                  return "changed" as const;
+                throw error;
+              }
+            }),
+        },
         getStream,
         getRange,
         async get(hash, options) {

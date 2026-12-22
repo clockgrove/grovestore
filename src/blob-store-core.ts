@@ -413,6 +413,44 @@ export interface RecordListOptions extends CallOptions {
   /** At most this many keys on the page (the backend may return fewer); default and cap: the backend's own page, at most 1000. */
   limit?: number;
 }
+/** An object already in the store's bucket, container or root folder, outside the store's own keys. */
+export interface Original {
+  /** Its key from the root of the bucket, container or folder, `/`-separated. */
+  key: string;
+  size: number;
+  identity: WriteIdentity;
+}
+export interface OriginalPage {
+  items: Original[];
+  /** Absent on the last page. */
+  cursor?: string;
+}
+export interface OriginalListOptions extends CallOptions {
+  cursor?: string;
+}
+/** An original opened for reading. */
+export interface OriginalRead {
+  stream: ReadableStream<Uint8Array>;
+  /** The write identity of the bytes the stream carries. */
+  identity: WriteIdentity;
+  size: number;
+  contentType?: string;
+  metadata?: Record<string, string>;
+}
+/** A backend's view of the objects beside its own, for openFiles' importOriginals. It never changes or removes them. */
+export interface OriginalStore {
+  /** One page of the objects whose key starts with `prefix`, ascending by key, leaving out the store's own keys (blobs, records, parts, temporary files). */
+  list(prefix: string, options?: OriginalListOptions): Promise<OriginalPage>;
+  /** Opens the object's bytes; an absent one fails not_found. */
+  read(key: string, options?: CallOptions): Promise<OriginalRead>;
+  /** Copies the object to the blob under `hash` inside the store, without its bytes passing through this process, only while it still has `identity`; "changed" when it no longer has it or is gone, and then no entry may name it (a store that can only check after copying may leave the blob, which then has no entry). Writes the blob even when the store holds it. */
+  copy(
+    key: string,
+    identity: WriteIdentity,
+    hash: string,
+    options?: CallOptions,
+  ): Promise<"copied" | "changed">;
+}
 /** Small objects an adapter keeps under `metadata/`, beside `sha256/`, for openFiles. Keys are relative, `/`-separated, made of [a-z0-9._~@/-], no empty, `.` or `..` part. Every method is one request (one page for list). */
 export interface RecordStore {
   /** The longest key, in UTF-8 bytes, the backend keeps under its own prefix; absent when it sets no limit. */
@@ -478,6 +516,8 @@ export interface StoreBackend {
   parts?: PartUpload;
   /** Present when the adapter can keep records; openFiles needs it. */
   records?: RecordStore;
+  /** Present when the adapter can read and copy objects beside its own; openFiles' importOriginals needs it. */
+  originals?: OriginalStore;
   /** Set when share signs contentType and contentDisposition into its links; without it the store refuses those options with unsupported. */
   shareResponseHeaders?: boolean;
 }
@@ -1474,6 +1514,20 @@ type Sender = (
 
 const senders = new WeakMap<object, Sender>();
 const recordStores = new WeakMap<object, RecordStore>();
+const originalStores = new WeakMap<object, OriginalStore>();
+
+/** Internal, not exported by the package: the originals a store's backend can read and copy, when it can. */
+export function originalsOf(store: object): OriginalStore | undefined {
+  return originalStores.get(store);
+}
+
+function checkOriginalKey(key: unknown, what: string, allowEmpty: boolean): void {
+  if (typeof key !== "string" || (!allowEmpty && key === "") || key.includes("\0")) {
+    throw new StoreError("invalid_input", `An original ${what} must be a string without NUL`, {
+      details: { [what]: key },
+    });
+  }
+}
 
 /** Internal, not exported by the package: the records a store's backend keeps, when it keeps any. */
 export function recordsOf(store: object): RecordStore | undefined {
@@ -2737,6 +2791,34 @@ function wrapBackendAsStore(
         checkRecordKey(key);
         requireWrite();
         await raceAbort(options?.signal, () => guarded(() => records.remove(key, options)));
+      },
+    });
+  }
+  const originals = backend.originals;
+  if (originals) {
+    originalStores.set(store, {
+      async list(prefix, options) {
+        throwIfAborted(options?.signal);
+        checkOriginalKey(prefix, "prefix", true);
+        return raceAbort(options?.signal, () => guarded(() => originals.list(prefix, options)));
+      },
+      async read(key, options) {
+        throwIfAborted(options?.signal);
+        checkOriginalKey(key, "key", false);
+        return raceAbort(options?.signal, () => guarded(() => originals.read(key, options)));
+      },
+      async copy(key, identity, hash, options) {
+        throwIfAborted(options?.signal);
+        requireWrite();
+        checkOriginalKey(key, "key", false);
+        if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) {
+          throw new StoreError("invalid_input", "A hash is 64 lowercase hex characters", {
+            details: { hash },
+          });
+        }
+        return raceAbort(options?.signal, () =>
+          guarded(() => originals.copy(key, identity, hash, options)),
+        );
       },
     });
   }

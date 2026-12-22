@@ -22,6 +22,11 @@ function strictEncode(value: string) {
   );
 }
 
+/**
+ * A local Google Cloud Storage JSON API: the store's blobs, parts and records, plus objects planted under any other
+ * bucket name with a content type and metadata. It lists them with prefix, pageToken and maxResults, serves them
+ * pinned to a generation, and rewrites one onto a blob name, refusing a source generation that no longer holds.
+ */
 export async function gsStub(t: TestContext, prefix = "pre") {
   const dir = await tempDir("gs");
   const objects = new Set<string>();
@@ -51,7 +56,12 @@ export async function gsStub(t: TestContext, prefix = "pre") {
   }
   function describe(hash: string, size: number) {
     const { generation, ...rest } = versions.get(hash)!;
-    return { size: String(size), generation: String(generation), ...rest };
+    return {
+      size: String(size),
+      generation: String(generation),
+      etag: `${generation}-${rest.metageneration}`,
+      ...rest,
+    };
   }
   const knobs = {
     pageSize: 1000,
@@ -67,6 +77,12 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     onBeforeDelete: undefined as ((hash: string) => void | Promise<void>) | undefined,
     partUploads: [] as string[],
     composes: 0,
+    rewrites: [] as {
+      from: string;
+      to: string;
+      ifSourceGenerationMatch: string | null;
+      sourceGeneration: string | null;
+    }[],
   };
   const partObjects = new Map<string, Buffer>();
   const BOUNDARY = "===============storage_multipart_boundary==";
@@ -241,6 +257,47 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         }),
       );
     }
+    const rewrite = /^\/storage\/v1\/b\/my-bucket\/o\/(.+)\/rewriteTo\/b\/my-bucket\/o\/(.+)$/.exec(
+      decodeURIComponent(pathname),
+    );
+    if (req.method === "POST" && rewrite) {
+      const [, from = "", to = ""] = rewrite;
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+      knobs.rewrites.push({
+        from,
+        to,
+        ifSourceGenerationMatch: searchParams.get("ifSourceGenerationMatch"),
+        sourceGeneration: searchParams.get("sourceGeneration"),
+      });
+      const bytes = others.get(from);
+      const source = versions.get(from);
+      if (!bytes || !source) return fail(404);
+      const wanted =
+        searchParams.get("sourceGeneration") ?? searchParams.get("ifSourceGenerationMatch");
+      if (wanted !== null && wanted !== String(source.generation))
+        return fail(searchParams.has("ifSourceGenerationMatch") ? 412 : 404, "conditionNotMet");
+      const target = to.slice(-64);
+      if (to !== `${prefix}/sha256/${target}` || !/^[a-f0-9]{64}$/.test(target)) return fail(400);
+      await writeFile(join(dir, target), bytes);
+      objects.add(target);
+      touch(target, {
+        ...(body.contentType ? { contentType: body.contentType } : {}),
+        ...(body.cacheControl ? { cacheControl: body.cacheControl } : {}),
+      });
+      stats.writes++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          kind: "storage#rewriteResponse",
+          done: true,
+          totalBytesRewritten: String(bytes.length),
+          objectSize: String(bytes.length),
+          resource: { name: to, bucket: "my-bucket", ...describe(target, bytes.length) },
+        }),
+      );
+    }
     const compose = decodeURIComponent(pathname).match(
       /^\/storage\/v1\/b\/my-bucket\/o\/(.+)\/compose$/,
     );
@@ -288,6 +345,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       const body = Buffer.concat(chunks);
       let name = searchParams.get("name");
       let bytes = body;
+      let planted: { contentType?: string; metadata?: Record<string, string> } = {};
       if (searchParams.get("uploadType") === "multipart") {
         const boundary = /boundary=(?:"([^"]+)"|([^;]+))/.exec(req.headers["content-type"] ?? "");
         const text = body.toString("latin1");
@@ -298,11 +356,15 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         };
         const [, json] = split(parts[1] ?? "");
         name = JSON.parse(json).name ?? name;
+        planted = JSON.parse(json);
         bytes = Buffer.from(split(parts[2] ?? "")[1], "latin1");
       }
       if (!name || name.startsWith(`${prefix}/sha256/`)) return fail(400);
       others.set(name, bytes);
-      touch(name);
+      touch(name, {
+        ...(planted.contentType ? { contentType: planted.contentType } : {}),
+        ...(planted.metadata ? { metadata: planted.metadata } : {}),
+      });
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(
         JSON.stringify({ name, bucket: "my-bucket", ...describe(name, bytes.length) }),
@@ -419,6 +481,9 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         res.writeHead(204);
         return res.end();
       }
+      const pinned = searchParams.get("generation");
+      if (pinned !== null && pinned !== String(versions.get(otherName)?.generation))
+        return fail(404);
       if (req.method === "GET" && searchParams.get("alt") === "media") {
         res.writeHead(200);
         return res.end(bytes);
@@ -545,6 +610,16 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       objects.add(hash);
       const { updated, ...rest } = planted;
       touch(hash, { ...rest, ...(updated ? { updated: updated.toISOString() } : {}) });
+    },
+    /** Plants an object under any bucket name beside the store's own; returns its generation. */
+    plantOriginal(
+      name: string,
+      bytes: Uint8Array,
+      planted: { contentType?: string; metadata?: Record<string, string> } = {},
+    ) {
+      others.set(name, Buffer.from(bytes));
+      touch(name, planted);
+      return versions.get(name)!.generation;
     },
     partNames() {
       return [...partObjects.keys()].sort();

@@ -2,6 +2,8 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type {
   AdapterContext,
+  Original,
+  OriginalStore,
   CredentialAnswer,
   CredentialKind,
   ByteRange,
@@ -32,6 +34,9 @@ const HASH = /^[0-9a-f]{64}$/;
 const PART_BYTES = 5 * 1024 * 1024;
 // The most CopyObject takes.
 const COPY_MAX_BYTES = 5 * 1024 ** 3;
+/** The part size of a multipart copy: 5 TiB, the largest object, fits in 5,120 parts. */
+const COPY_PART_BYTES = 1024 ** 3;
+const COPY_MAX_PARTS = 10000;
 const ALLOWED_PARAMS = new Set([
   "endpoint",
   "region",
@@ -288,13 +293,24 @@ async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> 
 }
 
 /** Serves `s3://<bucket>/<prefix>` on AWS's SDK; an `endpoint` option reaches Cloudflare R2. */
-export function createS3Adapter(options: { requestHandler?: unknown } = {}): StoreAdapter {
+export function createS3Adapter(
+  options: {
+    requestHandler?: unknown;
+    /** @internal For tests: the largest original copied by one CopyObject; larger ones copy in parts. */
+    copyMaxBytes?: number;
+    /** @internal For tests: the size of each part of a multipart copy. */
+    copyPartBytes?: number;
+  } = {},
+): StoreAdapter {
   return {
     scheme: "s3",
     async open(uri: URL, context: AdapterContext): Promise<StoreBackend> {
       const config = parseUri(uri);
       const sdk = await loadSdk();
-      return openBackend(config, sdk, context, options.requestHandler);
+      return openBackend(config, sdk, context, options.requestHandler, {
+        maxBytes: options.copyMaxBytes ?? COPY_MAX_BYTES,
+        partBytes: options.copyPartBytes ?? COPY_PART_BYTES,
+      });
     },
   };
 }
@@ -304,6 +320,10 @@ async function openBackend(
   sdk: Sdk,
   context: AdapterContext,
   requestHandler: unknown,
+  copyLimits: { maxBytes: number; partBytes: number } = {
+    maxBytes: COPY_MAX_BYTES,
+    partBytes: COPY_PART_BYTES,
+  },
 ): Promise<StoreBackend> {
   const { bucket, prefix, shown } = config;
   const accepts: CredentialKind[] = ["key", "profile", "identity"];
@@ -1275,10 +1295,169 @@ async function openBackend(
     },
   };
 
+  const ownAreas = [listPrefix, metadataPrefix];
+  /**
+   * Copies an object over CopyObject's limit to the blob under `hash` with UploadPartCopy, each part
+   * only while the source still has `ifMatch`'s ETag; a failed part aborts the upload.
+   */
+  async function copyInParts(
+    source: string,
+    ifMatch: { CopySourceIfMatch?: string },
+    hash: string,
+    size: number,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const key = keyOf(hash);
+    const partBytes = Math.max(copyLimits.partBytes, Math.ceil(size / COPY_MAX_PARTS));
+    let id: string | undefined;
+    {
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        id = (
+          await client.send(
+            new sdk.s3.CreateMultipartUploadCommand({
+              Bucket: bucket,
+              Key: key,
+              ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+            }),
+            { abortSignal: settle },
+          )
+        ).UploadId;
+      } finally {
+        dispose();
+      }
+    }
+    if (!id) {
+      throw new StoreError("unavailable", `The store did not answer with an upload id`, {
+        details: { store: shown, operation: "put", identity: current.id },
+      });
+    }
+    try {
+      const done: { PartNumber: number; ETag?: string }[] = [];
+      for (let number = 1, start = 0; start < size; number++, start += partBytes) {
+        signal?.throwIfAborted();
+        const answer = await client.send(
+          new sdk.s3.UploadPartCopyCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            PartNumber: number,
+            CopySource: source,
+            CopySourceRange: `bytes=${start}-${Math.min(start + partBytes, size) - 1}`,
+            ...ifMatch,
+          }),
+          { abortSignal: signal },
+        );
+        const etag = answer.CopyPartResult?.ETag;
+        done.push({ PartNumber: number, ...(etag === undefined ? {} : { ETag: etag }) });
+      }
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        await client.send(
+          new sdk.s3.CompleteMultipartUploadCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            MultipartUpload: { Parts: done },
+          }),
+          { abortSignal: settle },
+        );
+      } finally {
+        dispose();
+      }
+    } catch (error) {
+      await abortUpload(hash, id, signal).catch(() => false);
+      throw error;
+    }
+  }
+  const originals: OriginalStore = {
+    async list(keyPrefix, { cursor, signal } = {}) {
+      signal?.throwIfAborted();
+      let page: import("@aws-sdk/client-s3").ListObjectsV2CommandOutput;
+      try {
+        page = await client.send(
+          new sdk.s3.ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: keyPrefix,
+            MaxKeys: 1000,
+            ...(cursor !== undefined ? { ContinuationToken: cursor } : {}),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw fail(error, "list", false, signal);
+      }
+      const items: Original[] = [];
+      for (const item of page.Contents ?? []) {
+        const key = item.Key;
+        if (key === undefined || ownAreas.some((area) => key.startsWith(area))) continue;
+        if (key.endsWith("/") && item.Size === 0) continue;
+        items.push({ key, size: item.Size ?? 0, identity: writeIdentity(item, "list") });
+      }
+      return {
+        items,
+        ...(page.IsTruncated && page.NextContinuationToken !== undefined
+          ? { cursor: page.NextContinuationToken }
+          : {}),
+      };
+    },
+    async read(key, { signal } = {}) {
+      let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;
+      try {
+        out = await client.send(new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: key }), {
+          abortSignal: signal,
+        });
+      } catch (error) {
+        throw fail(error, "get", false, signal);
+      }
+      if (!out.Body) throw fail(new Error("The store answered with no body"), "get");
+      return {
+        stream: timedBody(out.Body, signal),
+        identity: writeIdentity(out, "get"),
+        size: out.ContentLength ?? 0,
+        ...(out.ContentType !== undefined ? { contentType: out.ContentType } : {}),
+        ...(out.Metadata !== undefined && Object.keys(out.Metadata).length > 0
+          ? { metadata: out.Metadata }
+          : {}),
+      };
+    },
+    async copy(key, identity, hash, { signal } = {}) {
+      const source = `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`;
+      const ifMatch = identity.etag !== undefined ? { CopySourceIfMatch: identity.etag } : {};
+      try {
+        const head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
+          abortSignal: signal,
+        });
+        const size = head.ContentLength ?? 0;
+        if (size > copyLimits.maxBytes) {
+          await copyInParts(source, ifMatch, hash, size, signal);
+          return "copied";
+        }
+        await client.send(
+          new sdk.s3.CopyObjectCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            CopySource: source,
+            ...ifMatch,
+            MetadataDirective: "REPLACE",
+            ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+          }),
+          { abortSignal: signal },
+        );
+        return "copied";
+      } catch (error) {
+        if (error instanceof StoreError) throw error;
+        const status = statusOf(error);
+        if (!signal?.aborted && (status === 412 || status === 404)) return "changed";
+        throw fail(error, "put", false, signal);
+      }
+    },
+  };
+
   return {
     parts,
-    // Directory buckets list keys out of order and take no StartAfter, so they keep no records.
-    ...(directoryBucket ? {} : { records }),
+    // Directory buckets list keys out of order and take no StartAfter, so they keep no records or originals.
+    ...(directoryBucket ? {} : { records, originals }),
     shareMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     uploadMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     // Directory buckets list keys out of order and take no StartAfter, so `after` is unsupported there.
