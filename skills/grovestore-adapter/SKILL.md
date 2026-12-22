@@ -150,4 +150,4 @@ An adapter meant for Cloudflare Workers or another runtime with no file system m
 
 Pass it per store with `openBlobStore(uri, { adapters: [myAdapter] })`, or once with `new StoreRegistry().registerAdapter(myAdapter)`. An adapter with a built-in's scheme replaces it.
 
-The full type shapes are in the installed `dist/blob-store-core.d.ts` and the [adapters page](https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#write-your-own-adapter).
+The full type shapes are in the installed `dist/blob-store-core.d.ts` (the Node `BlobStore` and `StoreRegistry` are in `dist/blob-store.d.ts`) and the [adapters page](https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#write-your-own-adapter).

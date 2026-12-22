@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { azAdapter } from "./blob-store-az.ts";
 import type * as core from "./blob-store-core.ts";
 import {
@@ -197,8 +199,12 @@ function extendStore(base: core.BlobStore, backend: StoreBackend | undefined): B
       });
       handle = undefined;
       const hash = digest.digest("hex");
-      // Sent as putFile sends, which checks the file against its hash and size again.
-      await store.putFile(temp, signal ? { signal } : undefined);
+      // Sent through putStream under the stream's hash and size, so bytes that differ from them fail hash_mismatch.
+      await store.putStream(
+        hash,
+        Readable.toWeb(createReadStream(temp)) as ReadableStream<Uint8Array>,
+        signal ? { size: count, signal } : { size: count },
+      );
       return { hash, size: count };
     } catch (error) {
       // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.

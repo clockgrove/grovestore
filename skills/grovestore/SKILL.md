@@ -8,7 +8,7 @@ license: MIT
 
 `openBlobStore(uri)` returns a store. The URI picks the backend; the methods are the same on each. A blob's key is the SHA-256 of its bytes, and every read is checked against it.
 
-GroveStore needs Node 26 or later and ESM. The installed type declarations (`dist/index.d.ts` in the package, and `dist/blob-store-core.d.ts`, where the store's types are declared) are the authority on signatures for the version in use.
+GroveStore needs Node 26 or later and ESM. The installed type declarations (`dist/index.d.ts` in the package; `dist/blob-store-core.d.ts`, where the store's types are declared; and `dist/blob-store.d.ts`, where the Node `BlobStore`, with `putStreamUnhashed`, and the Node `StoreRegistry` are declared) are the authority on signatures for the version in use.
 
 ```sh
 npm install @clockgrove/grovestore
@@ -146,8 +146,9 @@ When an app must work on stores without `share`, stream the blob through its own
 
 In Cloudflare Workers, turn on the `nodejs_compat` compatibility flag and import `@clockgrove/grovestore`; Wrangler resolves its `workerd` condition to the core. Other disk-free runtimes import `@clockgrove/grovestore/core`.
 
-- The core registers `https` only. Pass your own adapters with `adapters: [...]`. `file`, `s3`, `az` and `gs` are not in it.
+- The core registers `https` and `s3` (bundle the AWS SDK packages with the Worker for `s3`). Pass your own adapters with `adapters: [...]`. `file`, `az` and `gs` are not in it.
 - Use `put`, `putStream`, `get` and `getStream`. `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
+- `putStreamUnhashed` is not on a core store at all (it needs a disk for its temporary file), and the core exports no `PutUnhashedOptions` or `StoredBlob`. Hash the bytes yourself and use `putStream` or `put`.
 - `withStoreFaults`, `runStoreSuite` and `SDK_PACKAGES` are not exported by the core.
 
 ## Cloud stores
