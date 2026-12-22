@@ -11,7 +11,7 @@ A Git repository can keep its Git LFS media in any GroveStore store instead of t
 
 ## Set up a clone
 
-You need Git, Git LFS (run `git lfs install` once per machine) and Node 26 or later. Install `@clockgrove/grovestore` with npm's `--global` option, so the command is there before a repository is checked out.
+You need Git, Git LFS (run `git lfs install` once per machine) and Node 24 or later. Install `@clockgrove/grovestore` with npm's `--global` option, so the command is there before a repository is checked out.
 
 A cloud store also needs its SDK packages, installed the same way. The [adapters page](adapters.md) lists them, and `setup` names the missing ones.
 
