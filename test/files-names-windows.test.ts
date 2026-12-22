@@ -95,6 +95,7 @@ test("a prefix that could begin a device name lists only its two encoded prefixe
   assert.deepEqual(listingPrefixes("logs/con.t"), ["logs/~63on.t"]);
   assert.deepEqual(listingPrefixes("logs/b"), ["logs/b"]);
   assert.deepEqual(listingPrefixes("logs/"), ["logs/"]);
+  assert.deepEqual(listingPrefixes("logs/b.."), ["logs/b"]);
 
   const files = openFiles(await openBlobStore("memory:"));
   for (const name of ["logs/aux", "logs/aux.txt", "logs/a1", "logs/a.", "logs/b", "logs/~a"])
@@ -108,4 +109,12 @@ test("a prefix that could begin a device name lists only its two encoded prefixe
   assert.deepEqual(await names({ prefix: "logs/a" }), expected);
   assert.deepEqual(await names({ pattern: "logs/a*" }), expected);
   assert.deepEqual(await names({ prefix: "logs/aux." }), ["logs/aux.txt"]);
+});
+
+test("a prefix with a long run of dots is trimmed in linear time", { timeout: 2000 }, () => {
+  const started = performance.now();
+  assert.deepEqual(listingPrefixes(`logs/${".".repeat(200_000)}x`), [
+    `logs/~2e${".".repeat(199_999)}x`,
+  ]);
+  assert.ok(performance.now() - started < 1000);
 });

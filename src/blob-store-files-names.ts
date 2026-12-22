@@ -86,7 +86,9 @@ export function checkName(name: unknown): string {
 export function listingPrefixes(literal: string): string[] {
   const slash = literal.lastIndexOf("/");
   const done = slash === -1 ? "" : `${encode(literal.slice(0, slash))}/`;
-  const partial = literal.slice(slash + 1).replace(/\.+$/, "");
+  let end = literal.length;
+  while (end > slash + 1 && literal[end - 1] === ".") end--;
+  const partial = literal.slice(slash + 1, end);
   if (partial === "") return [done];
   const plain = bytesOf(partial);
   const escaped = escapeByte(plain.charCodeAt(0)) + plain.slice(1);
