@@ -6,8 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { openBlobStore } from "../src/blob-store.ts";
 import { openFiles } from "../src/core.ts";
+
+// A collection before each sample makes the peak what the archive holds, not what is yet to be collected
+// (as in test/helpers/memory.ts); Node 24 leaves the read buffers of a whole entry uncollected for a while.
+setFlagsFromString("--expose-gc");
+const gc = runInNewContext("gc") as () => void;
 
 async function collect(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
   const parts: Uint8Array[] = [];
@@ -103,11 +110,14 @@ describe("files zip", () => {
         const m = process.memoryUsage();
         return m.arrayBuffers + m.external + m.heapUsed;
       };
+      gc();
       const before = baseline();
       let peak = 0;
       let size = 0;
+      let parts = 0;
       for await (const part of files.zip(["big.bin"])) {
         size += part.length;
+        if (++parts % 32 === 0) gc();
         peak = Math.max(peak, baseline() - before);
       }
       assert.ok(size > total * (1 << 20));
