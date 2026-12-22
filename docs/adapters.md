@@ -64,6 +64,24 @@ Opening the store loads only its SDKs. A missing SDK fails `unsupported` with `d
 
 For `accountKey`, `sas` and `serviceAccount`, `describe()` reports the supplied identity, defaulting to the Azure account name, `sas` or the service account email. It includes `expiresAt` as a Date when known. For SAS this is the earlier of the token's `se` and the source's `expiresAt` when both are given. Reopen with a fresh credential after expiry.
 
+`gs` offers no `list`, `remove` or `share`. `az` offers them as follows.
+
+### Azure list, remove and share
+
+- `list` and `listEntries` stream List Blobs pages (continuation markers) under `<prefix>/sha256/`. `listEntries` gives each blob's `hash`, `identity: { modifiedAt, etag }` and `size`.
+- `remove` deletes the blob if it exists and returns `true`, or `false` when it was absent. `removeIf` reads the blob's properties, checks the condition, then deletes with `If-Match: <etag>`, so a write between the check and the delete keeps the blob (`kept`, `changed`). Deletes include the blob's snapshots.
+- `share(hash, { expiresInS })` finds the blob (`not_found` when absent) and returns a read-only (`sp=r`) SAS URL. The longest link is 604800 s (7 days), reported as `describe().operations.share.maxExpiresInS`; longer fails `invalid_input`.
+
+What each credential can do:
+
+| Credential   | `list`                   | `remove`                      | `share`                                                                                                                                                                                                                                               |
+| ------------ | ------------------------ | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accountKey` | allowed                  | allowed                       | A service SAS signed locally with the account key, with no request. An answer whose `expiresAt` comes sooner than the link shortens it with `limitedBy: "credential"`; under 1 s left fails `expired`. `describe()` reports `allowed` (`credential`). |
+| `sas`        | needs `l` in `sp`        | needs `d` in `sp`             | Fails `forbidden` with `details.accepts: ["accountKey", "identity"]`: a SAS cannot sign another link. `describe()` reports `denied` (`credential`).                                                                                                   |
+| `identity`   | Storage Blob Data Reader | Storage Blob Data Contributor | Requests a user delegation key (`Get User Delegation Key`) valid until the link expires and signs a user delegation SAS. A refused request fails `forbidden`. `describe()` reports `unknown` until a call shows.                                      |
+
+A SAS's `sp` sets `list` and `remove` in `describe()` to `allowed` or `denied`; reading needs `r`, and writing `c` or `w`. An `identity` needs the `Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action` permission to share (the Storage Blob Delegator role, or Storage Blob Data Reader, Contributor or Owner, which include it). The link can read only what the identity can read, such as Storage Blob Data Reader on the container. A user delegation SAS lasts until it expires even if the token lapses, so the link is not shortened.
+
 ## s3: AWS S3 and Cloudflare R2
 
 `s3://my-bucket/media?region=us-east-1` keeps each blob as the object `media/sha256/<hash>` in `my-bucket`. With no prefix (`s3://my-bucket`), the key is `sha256/<hash>`.
@@ -259,7 +277,7 @@ const report = await runStoreSuite({
   },
 });
 console.log(report.passed); // true
-console.log(report.checks.length); // 24
+console.log(report.checks.length); // 25
 console.log(report.skipped.join(", ")); // put unsupported, share
 ```
 
@@ -281,6 +299,7 @@ The suite needs a `uri` it may write to when the adapter takes writes. Give `pla
 | `stream mismatch`       | wrong bytes or a wrong size fail `hash_mismatch` and leave the key empty or unchanged                                                                                                                                               |
 | `upload in progress`    | a 12 MiB blob is absent until its upload ends, then reads back the same                                                                                                                                                             |
 | `broken upload`         | a source that breaks part-way fails `invalid_input` and leaves nothing under the key                                                                                                                                                |
+| `put unhashed`          | `putStreamUnhashed` stores 0 B and 1 MiB streams and returns their hash and size; a stream that breaks, passes `maxSize` or is aborted leaves nothing under the key and no temporary file                                           |
 | `share`                 | a shared link reads back the exact bytes; an absent hash fails `not_found`; an `expiresInS` of 0, or above `maxExpiresInS`, fails `invalid_input` (skipped when the store offers no `share`)                                        |
 | `get stream`            | `getStream` returns the bytes, fails `not_found` when absent, and errors on planted wrong bytes                                                                                                                                     |
 | `range`                 | `getRangeUnverified` returns slices, to-end, past-end and empty ranges, fails `not_found` when absent and `invalid_input` for a bad range, and returns planted wrong bytes unverified (skipped when the store offers no range read) |

@@ -5,10 +5,11 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { environmentCredentials } from "../src/lfs-agent.ts";
+import { versionManagerOf } from "../src/lfs-setup.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
 const cli = resolve(import.meta.dirname, "../src/cli.ts");
@@ -343,7 +344,14 @@ test("setup refuses a URI that could carry a secret and never repeats it", async
 });
 
 test("a wrong command prints the usage, and setup outside a repository fails", async () => {
-  for (const args of [[], ["lfs"], ["lfs", "setup"], ["lfs", "remove", "x"], ["other"]]) {
+  for (const args of [
+    [],
+    ["lfs"],
+    ["lfs", "setup"],
+    ["lfs", "remove", "x"],
+    ["lfs", "repair", "x"],
+    ["other"],
+  ]) {
     const { code, stderr } = await grove(root, ...args);
     assert.equal(code, 2);
     assert.match(stderr, /^usage:/);
@@ -351,6 +359,110 @@ test("a wrong command prints the usage, and setup outside a repository fails", a
   const { code, stderr } = await grove(root, "lfs", "setup", pathToFileURL(root).href);
   assert.equal(code, 1);
   assert.match(stderr, /not a git repository/);
+});
+
+test("repair restores a clone whose saved Node path is gone", async () => {
+  const { dir, bytes, clone } = await pushed();
+  const target = await clone();
+  await ok(
+    target,
+    "git",
+    "config",
+    "--local",
+    "lfs.customtransfer.grovestore.path",
+    join(dir, "gone", "node"),
+  );
+  await checkoutPointers(target);
+  assert.notEqual((await exec(target, "git", "lfs", "pull")).code, 0);
+  assert.match(await readFile(join(target, "a.bin"), "utf8"), /^version https:\/\/git-lfs/);
+
+  const { code, stdout } = await grove(target, "lfs", "repair");
+  assert.equal(code, 0);
+  assert.match(stdout, /^Wrote to this clone's Git config:/);
+  await ok(target, "git", "lfs", "pull");
+  assert.deepEqual(await readFile(join(target, "a.bin")), bytes);
+});
+
+test("repair leaves a working clone's settings as setup wrote them, and needs a setup first", async () => {
+  const { work, clone } = await pushed();
+  const target = await clone();
+  const config = () => ok(target, "git", "config", "--local", "--list");
+  const before = await config();
+  assert.equal((await grove(target, "lfs", "repair")).code, 0);
+  assert.equal(await config(), before);
+
+  const bare = await pushed({ setup: false });
+  const none = await grove(bare.work, "lfs", "repair");
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /no GroveStore settings/);
+
+  await ok(work, "git", "config", "--local", "lfs.customtransfer.grovestore.args", "x");
+  const odd = await grove(work, "lfs", "repair");
+  assert.equal(odd.code, 1);
+  assert.match(odd.stderr, /not one grovestore lfs setup wrote/);
+});
+
+test("setup under a version manager's folder says how to repair", async () => {
+  const { work, uri } = await pushed({ setup: false });
+  const clean = { ...env };
+  for (const name of ["NVM_DIR", "NVM_HOME", "NVM_SYMLINK", "FNM_DIR", "VOLTA_HOME"])
+    delete clean[name];
+  const setup = (extra: NodeJS.ProcessEnv) =>
+    new Promise<Result>((done) => {
+      execFile(
+        process.execPath,
+        [cli, "lfs", "setup", uri],
+        { cwd: work, env: { ...clean, ...extra }, timeout: 120_000 },
+        (error, stdout, stderr) => done({ code: error ? 1 : 0, stdout, stderr }),
+      );
+    });
+  // The suite's own Node may sit in a version manager's folder (nvm, fnm, Volta):
+  // expect what versionManagerOf names for the paths this run of setup sees.
+  const running = (extra: NodeJS.ProcessEnv) =>
+    versionManagerOf([process.execPath, cli], { ...clean, ...extra });
+  const plain = await setup({});
+  assert.equal(plain.code, 0);
+  const plainManager = running({});
+  if (plainManager === undefined) assert.equal(plain.stderr, "");
+  else assert.match(plain.stderr, new RegExp(`${plainManager}'s folder`));
+
+  const fnm = { FNM_DIR: dirname(process.execPath) };
+  const notedManager = running(fnm);
+  assert.notEqual(notedManager, undefined);
+  if (plainManager === undefined) assert.equal(notedManager, "fnm");
+  const noted = await setup(fnm);
+  assert.equal(noted.code, 0);
+  assert.equal(noted.stdout, plain.stdout);
+  assert.match(noted.stderr, new RegExp(`${notedManager}'s folder`));
+  assert.match(noted.stderr, /grovestore lfs repair/);
+});
+
+test("version manager folders are recognised on POSIX and Windows paths", () => {
+  const nvmHome = { NVM_HOME: "C:\\Users\\a\\AppData\\Roaming\\nvm" };
+  const cases: [string, NodeJS.ProcessEnv, string | undefined][] = [
+    ["/home/a/.nvm/versions/node/v26.1.0/bin/node", {}, "nvm"],
+    ["/home/a/.local/share/fnm/node-versions/v26.1.0/installation/bin/node", {}, "fnm"],
+    ["/run/user/1000/fnm_multishells/123_456/bin/node", {}, "fnm"],
+    ["/home/a/.volta/tools/image/node/26.1.0/bin/node", {}, "Volta"],
+    ["C:\\Users\\a\\AppData\\Roaming\\nvm\\v26.1.0\\node.exe", nvmHome, "nvm"],
+    ["C:\\Users\\a\\AppData\\Local\\Volta\\tools\\image\\node\\26.1.0\\node.exe", {}, "Volta"],
+    ["C:\\Program Files\\nodejs\\node.exe", nvmHome, undefined],
+    [
+      "C:\\Program Files\\nodejs\\node_modules\\@clockgrove\\grovestore\\dist\\cli.js",
+      { ...nvmHome, NVM_SYMLINK: "C:\\Program Files\\nodejs" },
+      "nvm",
+    ],
+    ["/usr/local/bin/node", {}, undefined],
+    ["/opt/x/bc/node", { FNM_DIR: "/opt/x/b" }, undefined],
+    ["/opt/x/b/v1/node", { FNM_DIR: "/opt/x/b" }, "fnm"],
+  ];
+  for (const [path, vars, manager] of cases) {
+    assert.equal(versionManagerOf([path], vars), manager, path);
+  }
+  assert.equal(
+    versionManagerOf(["/usr/bin/node", "/home/a/.nvm/versions/node/v1/bin/gs"], {}),
+    "nvm",
+  );
 });
 
 test("credentials come from the environment, a profile or the platform identity", async () => {
