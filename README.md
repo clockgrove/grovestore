@@ -134,6 +134,29 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 `serveStore(files, { authorize })` gives a Next.js route, a Hono or Express app or a Cloudflare Worker a handler for download, upload, list and remove. Every call is refused until your `authorize` function allows it, a change from another origin is refused and a download is an attachment. Runnable programs for each host: [Serve files over HTTP](docs/recipes.md#serve-files-over-http).
 
+### Limit what is stored and shared
+
+`withRules(store, rules)` sets an app's limits once, for size, type, names and links, and every call through the result follows them. A refusal is a `RuleError` with a `rule` and nothing is stored. Direct browser uploads through `serveStore` follow the same rules. Details: [Rules](docs/reference.md#rules) and [Limit what a store takes](docs/recipes.md#limit-what-a-store-takes).
+
+```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isRuleError, openBlobStore, withRules } from "@clockgrove/grovestore";
+
+const dir = await mkdtemp(join(tmpdir(), "grovestore-"));
+const store = withRules(await openBlobStore(pathToFileURL(dir).href), {
+  maxSize: 10,
+  types: ["image/*"],
+});
+try {
+  await store.put(new TextEncoder().encode("far too long for this store"));
+} catch (error) {
+  if (isRuleError(error)) console.log(error.rule); // size
+}
+```
+
 ### Upload and show files from a browser
 
 `@clockgrove/grovestore/browser` is a client for that handler: it hashes a file in a Web Worker, skips bytes the server already holds (with `reuseStored`), reports upload progress, can be cancelled, and checks every download against its hash. `/react`, `/vue` and `/svelte` add a hook, a composable and stores over it. Runnable programs: [Upload and show files from a browser](docs/recipes.md#upload-and-show-files-from-a-browser).

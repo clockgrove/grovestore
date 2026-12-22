@@ -7,8 +7,10 @@ import {
   parseHash,
   type ShareDisposition,
   StoreError,
+  streamHead,
 } from "./blob-store-core.ts";
 import { type FileEntry, type FileStore, filesInternals } from "./blob-store-files.ts";
+import { type Claim, isRefusal, isRuleError, rulesOf } from "./blob-store-rules.ts";
 
 /** What a call does: download, list, upload or remove. */
 export type ServeOperation = "get" | "list" | "put" | "remove";
@@ -281,9 +283,10 @@ export function serveStore(
       return json(error.status, { error: body }, error.headers);
     }
     if (isStoreError(error)) {
-      const status = STATUS[error.kind] ?? 500;
+      const status = isRuleError(error) ? 422 : (STATUS[error.kind] ?? 500);
       if (status >= 500) report(error);
-      const body: { kind: string; reason?: string } = { kind: error.kind };
+      const body: { kind: string; reason?: string; rule?: string } = { kind: error.kind };
+      if (isRuleError(error)) body.rule = error.rule;
       const reason = error.details.reason;
       if (typeof reason === "string" && /^[a-z_]{1,40}$/.test(reason)) body.reason = reason;
       return json(status, { error: body });
@@ -525,6 +528,12 @@ export function serveStore(
       throw bad("bad_content_type");
     const grant = await allow({ operation: "put", name, request, size, contentType });
     checkType(grant, contentType);
+    // The store's rules (withRules) refuse a claim before a link is signed.
+    rulesOf(store)?.checkClaim({
+      size,
+      ...(contentType === undefined ? {} : { type: contentType }),
+      ...(files ? { name } : {}),
+    });
     // A name too long for the store's keys is refused before any bytes are sent.
     if (files) await viaStore(async () => files.checkName(name));
     if (!secret || !store.uploadLink)
@@ -605,6 +614,45 @@ export function serveStore(
     return false;
   }
 
+  /** Checks an uploaded blob against the store's rules (withRules) and gives the type they settled on; refused bytes are removed only when no entry points at them and no claim could store them. */
+  async function checkRules(
+    hash: string,
+    size: number,
+    claim: Claim,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    const rules = rulesOf(store);
+    if (!rules) return undefined;
+    // Each stream reads the blob from its start, so every check sees all of it.
+    const open = (): ReadableStream<Uint8Array> => {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          reader ??= (await store.getStream(hash, { signal })).getReader();
+          const { done, value } = await reader.read();
+          if (done) controller.close();
+          else controller.enqueue(value);
+        },
+        cancel: (reason) => reader?.cancel(reason),
+      });
+    };
+    const content = { hash, size, head: await viaStore(() => streamHead(open())), open, signal };
+    try {
+      return await rules.checkContent(content, claim);
+    } catch (error) {
+      if (!isRefusal(error)) {
+        report(error);
+        throw error;
+      }
+      const removable = await (async () =>
+        !(await referenced(hash, signal)) && (await rules.refusesBytes(content)))().catch(
+        () => false,
+      );
+      if (removable) await viaStore(async () => store.remove?.(hash)).catch(() => {});
+      throw error;
+    }
+  }
+
   async function completeUpload(request: Request, key: string): Promise<Response> {
     const name = keyName(key);
     const body = await readJson(request);
@@ -649,11 +697,21 @@ export function serveStore(
         await viaStore(async () => store.remove?.(hash)).catch(() => {});
       throw new Failure(422, "hash_mismatch");
     }
+    const settled = await checkRules(
+      hash,
+      size,
+      {
+        ...(contentType === undefined ? {} : { contentType }),
+        ...(files ? { name } : {}),
+      },
+      signal,
+    );
     if (!files) return json(200, { hash, size });
+    const recordedType = contentType ?? settled;
     const entry = await viaStore(() =>
       files.record(hash, size, {
         name,
-        ...(contentType === undefined ? {} : { contentType }),
+        ...(recordedType === undefined ? {} : { contentType: recordedType }),
         signal,
       }),
     );

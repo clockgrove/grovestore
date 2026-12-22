@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   type BlobStore,
   type CallOptions,
+  type InspectedContent,
   type ProgressCallback,
   type PutSource,
   type ReadOptions,
@@ -9,6 +10,7 @@ import {
   sourceFailure,
   StoreError,
   spoolStream,
+  streamHead,
   verified,
 } from "./blob-store-core.ts";
 
@@ -26,6 +28,10 @@ export interface GzipOptions extends CallOptions {
   maxSize?: number;
   tempDir?: string;
   onProgress?: ProgressCallback;
+  /** Sees the original content before anything is stored, and refuses it by throwing. */
+  inspect?: (content: InspectedContent) => Promise<void>;
+  /** More options for the store's putStream. */
+  putOptions?: object;
 }
 
 const gzipOf = (stream: Bytes): Bytes =>
@@ -106,7 +112,7 @@ export async function putGzip(
   source: PutSource,
   options: GzipOptions & { signal?: AbortSignal },
 ): Promise<GzipStored> {
-  const { signal, maxSize, tempDir, onProgress } = options;
+  const { signal, maxSize, tempDir, onProgress, inspect, putOptions } = options;
   let temp: TempFile | undefined;
   try {
     let open: () => Bytes;
@@ -134,7 +140,17 @@ export async function putGzip(
       );
     }
     const seen = await measure(open, maxSize, signal);
-    const call = { refresh: true, signal, onProgress };
+    if (inspect) {
+      const head = await streamHead(open());
+      await inspect({
+        hash: seen.originalHash,
+        size: seen.originalSize,
+        head,
+        open,
+        ...(signal ? { signal } : {}),
+      });
+    }
+    const call = { ...putOptions, refresh: true, signal, onProgress };
     if (seen.gzipSize < seen.originalSize) {
       await store.putStream(seen.gzipHash, gzipOf(open()), { ...call, size: seen.gzipSize });
       return {

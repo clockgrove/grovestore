@@ -13,6 +13,16 @@ export {
   StoreError,
   StoreRegistry,
 } from "./blob-store.ts";
+export { isRuleError, RuleError, withRules } from "./blob-store-rules.ts";
+export type {
+  CheckedContent,
+  ContentCheck,
+  RuleName,
+  RulePutOptions,
+  RulesStore,
+  StoreRules,
+} from "./blob-store-rules.ts";
+export { detectType } from "./blob-store-sniff.ts";
 export { openFiles } from "./blob-store-files.ts";
 export { serveStore } from "./blob-store-serve.ts";
 export type {

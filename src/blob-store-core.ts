@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { httpsAdapter } from "./blob-store-https.ts";
+import { HEAD_BYTES } from "./blob-store-sniff.ts";
 import { meterOf, observeStore } from "./blob-store-observe.ts";
 import { memoryAdapter } from "./blob-store-memory.ts";
 import { s3Adapter } from "./blob-store-s3.ts";
@@ -1223,6 +1224,71 @@ export interface LocalFiles {
   ): Promise<Uint8Array>;
 }
 
+/** Internal: what put and putFile tell an inspector before sending any byte. */
+export interface InspectedContent {
+  hash: string;
+  size: number;
+  /** The first HEAD_BYTES bytes, or fewer when the content is shorter. */
+  head: Uint8Array;
+  /** The whole content from its start; may be called many times. */
+  open(): ReadableStream<Uint8Array>;
+  signal?: AbortSignal;
+}
+
+/** Internal: a hook that sees content before it is stored and refuses it by throwing. */
+export interface Inspector {
+  maxSize?: number;
+  /** The error thrown when content passes `maxSize`. */
+  tooLong?(): Error;
+  inspect(content: InspectedContent): Promise<void> | void;
+}
+
+export const INSPECT: unique symbol = Symbol("grovestore.inspect");
+
+/** The inspector set on a call's options, possibly inherited through the prototype. */
+export function inspectorOf(options: unknown): Inspector | undefined {
+  const found = (options as { [INSPECT]?: unknown } | null | undefined)?.[INSPECT];
+  return found !== null &&
+    typeof found === "object" &&
+    typeof (found as Inspector).inspect === "function"
+    ? (found as Inspector)
+    : undefined;
+}
+
+async function fileHead(
+  files: LocalFiles,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  if (files.readRange) return files.readRange(path, 0, HEAD_BYTES, signal);
+  return streamHead(files.read(path));
+}
+
+/** Internal: the first HEAD_BYTES bytes of a stream, which is cancelled after them. */
+export async function streamHead(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let have = 0;
+  try {
+    while (have < HEAD_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      have += value.length;
+    }
+  } finally {
+    reader.cancel().catch(noop);
+  }
+  const head = new Uint8Array(Math.min(have, HEAD_BYTES));
+  let at = 0;
+  for (const chunk of chunks) {
+    if (at >= head.length) break;
+    head.set(chunk.subarray(0, head.length - at), at);
+    at += chunk.length;
+  }
+  return head;
+}
+
 /** A temporary file holding a stream's bytes until their hash is known. */
 export interface TempFile {
   write(bytes: Uint8Array): Promise<void>;
@@ -1264,6 +1330,8 @@ export interface Spooled {
   hash: string;
   size: number;
   dir: string;
+  /** The first `headBytes` bytes, or fewer when the stream is shorter. */
+  head: Uint8Array;
 }
 
 /**
@@ -1279,9 +1347,13 @@ export async function spoolStream(
     maxSize?: number;
     signal?: AbortSignal;
     onChunk?: (count: number) => void;
+    /** The error thrown when the stream passes maxSize. */
+    tooLong?: () => Error;
+    /** How many leading bytes to keep in `head`; none by default. */
+    headBytes?: number;
   },
 ): Promise<Spooled> {
-  const { operation, tempDir, maxSize, signal, onChunk } = options;
+  const { operation, tempDir, maxSize, signal, onChunk, tooLong } = options;
   if (source.locked) {
     throw new StoreError("invalid_input", "put takes a stream that is not locked", {
       details: { operation },
@@ -1309,6 +1381,8 @@ export async function spoolStream(
     }
     const digest = createHash("sha256");
     let count = 0;
+    const head = new Uint8Array(options.headBytes ?? 0);
+    let headLength = 0;
     for (;;) {
       let result: Awaited<ReturnType<typeof reader.read>>;
       try {
@@ -1320,12 +1394,18 @@ export async function spoolStream(
       if (result.done) break;
       count += result.value.length;
       if (maxSize !== undefined && count > maxSize) {
+        if (tooLong) throw tooLong();
         throw new StoreError("invalid_input", "The source is longer than maxSize", {
           details: { operation, maxSize },
         });
       }
       onChunk?.(count);
       digest.update(result.value);
+      if (headLength < head.length) {
+        const take = result.value.subarray(0, head.length - headLength);
+        head.set(take, headLength);
+        headLength += take.length;
+      }
       try {
         await temp.write(result.value);
       } catch (error) {
@@ -1336,7 +1416,13 @@ export async function spoolStream(
     await file.close().catch((error) => {
       throw tempFailure(error, dir);
     });
-    return { temp: file, hash: digest.digest("hex"), size: count, dir };
+    return {
+      temp: file,
+      hash: digest.digest("hex"),
+      size: count,
+      dir,
+      head: head.subarray(0, headLength),
+    };
   } catch (error) {
     // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
     reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
@@ -1363,6 +1449,12 @@ const recordStores = new WeakMap<object, RecordStore>();
 /** Internal, not exported by the package: the records a store's backend keeps, when it keeps any. */
 export function recordsOf(store: object): RecordStore | undefined {
   return recordStores.get(store);
+}
+
+/** Internal, not exported by the package: lets a wrapper of a store reach the same records. */
+export function shareRecords(from: object, to: object): void {
+  const records = recordStores.get(from);
+  if (records) recordStores.set(to, records);
 }
 
 const RECORD_KEY = /^[a-z0-9._~@-]+(?:\/[a-z0-9._~@-]+)*$/;
@@ -1576,6 +1668,44 @@ function wrapBackendAsStore(
     return backend.parts;
   }
 
+  async function inspectFile(
+    options: PutFileOptions | undefined,
+    files: LocalFiles,
+    path: string,
+    hash: string,
+    size: number,
+  ): Promise<void> {
+    const inspector = inspectorOf(options);
+    if (!inspector) return;
+    const signal = options?.signal;
+    if (inspector.maxSize !== undefined && size > inspector.maxSize) {
+      throw (
+        inspector.tooLong?.() ??
+        new StoreError("invalid_input", "The file is longer than maxSize", {
+          details: { operation: "putFile", path, maxSize: inspector.maxSize },
+        })
+      );
+    }
+    let head: Uint8Array;
+    try {
+      head = await fileHead(files, path, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      throw new StoreError("invalid_input", "The file cannot be read", {
+        details: { operation: "putFile", path },
+        cause: error,
+      });
+    }
+    await inspector.inspect({
+      hash,
+      size,
+      head,
+      open: () => files.read(path),
+      ...(signal ? { signal } : {}),
+    });
+    throwIfAborted(signal);
+  }
+
   async function putResumable(
     path: string,
     options: PutFileOptions,
@@ -1650,6 +1780,7 @@ function wrapBackendAsStore(
       });
     if (token && (token.hash !== hash || token.size !== size)) throw changed();
     if (!token && local.parts.length > parts.maxParts) throw changed();
+    if (inspectorOf(options)) await inspectFile(options, files, path, hash, size);
     const progress = progressReporter(options.onProgress, size);
     const held = () =>
       raceAbort(signal, () => learn("has", () => guarded(() => backend.has(hash, { signal }))));
@@ -1828,12 +1959,17 @@ function wrapBackendAsStore(
       const refresh = wantsRefresh(options);
       requireWrite();
       const operation = "put";
-      const maxSize = options?.maxSize;
-      if (maxSize !== undefined && !(Number.isSafeInteger(maxSize) && maxSize >= 0)) {
+      const givenMax = options?.maxSize;
+      if (givenMax !== undefined && !(Number.isSafeInteger(givenMax) && givenMax >= 0)) {
         throw new StoreError("invalid_input", "put takes a maxSize, a non-negative integer", {
-          details: { operation, maxSize },
+          details: { operation, maxSize: givenMax },
         });
       }
+      const inspector = inspectorOf(options);
+      const inspectorCaps =
+        inspector?.maxSize !== undefined &&
+        (givenMax === undefined || inspector.maxSize < givenMax);
+      const maxSize = inspectorCaps ? inspector?.maxSize : givenMax;
       const tempDir = options?.tempDir;
       if (tempDir !== undefined && (typeof tempDir !== "string" || tempDir === "")) {
         throw new StoreError("invalid_input", "put takes a tempDir, a folder path", {
@@ -1841,6 +1977,7 @@ function wrapBackendAsStore(
         });
       }
       const tooLong = () =>
+        (inspectorCaps ? inspector?.tooLong?.() : undefined) ??
         new StoreError("invalid_input", "The source is longer than maxSize", {
           details: { operation, maxSize },
         });
@@ -1849,6 +1986,16 @@ function wrapBackendAsStore(
         const progress = progressReporter(options?.onProgress, bytes.length);
         if (maxSize !== undefined && bytes.length > maxSize) throw tooLong();
         const hash = sha256(bytes);
+        if (inspector) {
+          await inspector.inspect({
+            hash,
+            size: bytes.length,
+            head: bytes.subarray(0, HEAD_BYTES),
+            open: () => bytesStream(bytes),
+            ...(signal ? { signal } : {}),
+          });
+          throwIfAborted(signal);
+        }
         if (backend.put) {
           const put = backend.put;
           const result = await settleWrite(signal, () =>
@@ -1902,6 +2049,17 @@ function wrapBackendAsStore(
           throw error;
         }
         const hash = digest.digest("hex");
+        if (inspector) {
+          const head = new Uint8Array(await blob.slice(0, HEAD_BYTES).arrayBuffer());
+          await inspector.inspect({
+            hash,
+            size,
+            head,
+            open: () => blob.stream(),
+            ...(signal ? { signal } : {}),
+          });
+          throwIfAborted(signal);
+        }
         await send(
           hash,
           () =>
@@ -1926,14 +2084,27 @@ function wrapBackendAsStore(
           temp: file,
           hash,
           size: count,
+          head,
         } = await spoolStream(source, {
           operation,
           tempDir,
           maxSize,
           signal,
           onChunk: (count) => progress?.update(count),
+          tooLong,
+          headBytes: inspector ? HEAD_BYTES : 0,
         });
         try {
+          if (inspector) {
+            await inspector.inspect({
+              hash,
+              size: count,
+              head,
+              open: () => file.read(),
+              ...(signal ? { signal } : {}),
+            });
+            throwIfAborted(signal);
+          }
           // Sent under the stream's hash and size, so bytes that differ from them fail hash_mismatch;
           // each call to the source reopens the file, so a backend can restart the write.
           await send(
@@ -2034,6 +2205,7 @@ function wrapBackendAsStore(
           cause: error,
         });
       }
+      if (inspectorOf(options)) await inspectFile(options, files, path, hash, size);
       await send(
         hash,
         () =>

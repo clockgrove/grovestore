@@ -1,0 +1,458 @@
+import {
+  type BlobHandle,
+  type BlobStore,
+  type CallOptions,
+  INSPECT,
+  type InspectedContent,
+  type Inspector,
+  inspectorOf,
+  type PutFileOptions,
+  type PutSource,
+  type PutSourceOptions,
+  type PutStreamOptions,
+  type ReadonlyBlobStore,
+  type ShareOptions,
+  shareRecords,
+  StoreError,
+  type UploadLinkOptions,
+} from "./blob-store-core.ts";
+import { DETECTABLE_TYPES, detectType, normalType, typeMatches } from "./blob-store-sniff.ts";
+
+export type RuleName = "size" | "type" | "name" | "check" | "link";
+
+/** A rule of withRules refused the call. Its kind is invalid_input and nothing was stored or signed. */
+export class RuleError extends StoreError {
+  readonly rule: RuleName;
+
+  constructor(rule: RuleName, message: string, details: Record<string, unknown> = {}) {
+    super("invalid_input", message, { details: { ...details, rule } });
+    this.name = "RuleError";
+    this.rule = rule;
+  }
+}
+
+export const isRuleError = (e: unknown): e is RuleError => e instanceof RuleError;
+
+/** What a content check sees of a file that passed the size, type and name rules. */
+export interface CheckedContent {
+  hash: string;
+  size: number;
+  /** The type worked out from the first bytes, when they show a common format. */
+  type?: string;
+  /** The type the caller claimed. */
+  claimedType?: string;
+  name?: string;
+  /** The first bytes, at most 4096. */
+  head: Uint8Array;
+  /** The whole content from its start; may be called again. */
+  stream(): ReadableStream<Uint8Array>;
+}
+
+/** Refuses a file by returning false, or any error by throwing; may be async. */
+export type ContentCheck = (
+  file: CheckedContent,
+  options: CallOptions,
+) => boolean | undefined | Promise<boolean | undefined>;
+
+export interface StoreRules {
+  /** The most bytes one blob may carry. */
+  maxSize?: number;
+  /** Allowed media types, such as `image/png`; `image/*` allows a whole family. Parameters and case are ignored. */
+  types?: readonly string[];
+  /** Refuse content whose first bytes show a type other than the claimed one. */
+  matchType?: boolean;
+  /** Allowed names: a pattern or a function. Applies where a name is given. */
+  names?: RegExp | ((name: string) => boolean);
+  /** Checks that run in order after the other rules and before the content is stored. */
+  checks?: readonly ContentCheck[];
+  /** The longest life, in seconds, of a share or upload link. */
+  maxLinkLifeS?: number;
+  /** Make every share link save the file instead of showing it. */
+  forceDownload?: boolean;
+}
+
+export interface RulePutOptions extends PutSourceOptions {
+  /** The type the caller claims, used only for the rules. */
+  contentType?: string;
+  /** The name the content will have, used only for the rules. */
+  name?: string;
+}
+
+export interface RulesStore extends BlobStore {
+  put(bytes: Uint8Array, options?: RulePutOptions): Promise<string>;
+  put(source: PutSource, options?: RulePutOptions): Promise<string>;
+}
+
+/** Internal: what a caller knows of content before it has any byte. */
+export interface Claim {
+  contentType?: string;
+  name?: string;
+}
+
+/** Internal: an out-parameter that receives the type the rules settled on. */
+export interface FoundType {
+  type?: string;
+}
+
+/** Internal option of a rules store's put: where to record the settled type. */
+export const FOUND_TYPE: unique symbol = Symbol("grovestore.foundType");
+
+/** Internal option of putStream: the caller already checked this content against `rulesOf(store)`, so the rules stores pass it on unchecked. */
+export const RULES_CHECKED: unique symbol = Symbol("grovestore.rulesChecked");
+
+/** Internal: the rules of a store, for code that checks content the store did not receive through put. */
+export interface RuleSet {
+  checkClaim(claim: { size?: number; type?: string; name?: string }): void;
+  checkContent(content: InspectedContent, claim: Claim): Promise<string | undefined>;
+  /** Whether the rules refuse these bytes whatever type is claimed and with no name: true for content no caller could store. */
+  refusesBytes(content: InspectedContent): Promise<boolean>;
+}
+
+/** One wrapper's own rules: what its calls use beyond what `rulesOf` gives. */
+interface OwnRules extends RuleSet {
+  readonly needsContent: boolean;
+  inspector(claim: Claim, found?: FoundType): Inspector;
+  checkLink(expiresInS: number): void;
+}
+
+/** A refusal of the rules: a RuleError, or a check's own invalid_input error. */
+export const isRefusal = (e: unknown): boolean =>
+  e instanceof RuleError || (e instanceof StoreError && e.kind === "invalid_input");
+
+const rulesByStore = new WeakMap<object, RuleSet>();
+
+export function rulesOf(store: object): RuleSet | undefined {
+  return rulesByStore.get(store);
+}
+
+const bad = (message: string, details: Record<string, unknown> = {}) =>
+  new StoreError("invalid_input", message, { details: { operation: "withRules", ...details } });
+
+const TYPE_RULE = /^[a-z0-9!#$&^_.+-]+\/(?:\*|[a-z0-9!#$&^_.+-]+)$/;
+
+function checkRules(rules: StoreRules): void {
+  if (typeof rules !== "object" || rules === null) throw bad("withRules takes a rules object");
+  const { maxSize, types, matchType, names, checks, maxLinkLifeS, forceDownload } = rules;
+  if (maxSize !== undefined && (!Number.isSafeInteger(maxSize) || maxSize < 0))
+    throw bad("maxSize is a non-negative integer", { maxSize });
+  if (maxLinkLifeS !== undefined && (!Number.isSafeInteger(maxLinkLifeS) || maxLinkLifeS < 1))
+    throw bad("maxLinkLifeS is a positive integer", { maxLinkLifeS });
+  if (types !== undefined) {
+    if (!Array.isArray(types)) throw bad("types is a list of media types");
+    for (const type of types) {
+      if (typeof type !== "string" || !TYPE_RULE.test(normalType(type)))
+        throw bad("types holds media types such as image/png or image/*", { type });
+    }
+  }
+  if (matchType !== undefined && typeof matchType !== "boolean")
+    throw bad("matchType is a boolean");
+  if (forceDownload !== undefined && typeof forceDownload !== "boolean")
+    throw bad("forceDownload is a boolean");
+  if (names !== undefined && !(names instanceof RegExp) && typeof names !== "function")
+    throw bad("names is a RegExp or a function");
+  if (checks !== undefined) {
+    if (!Array.isArray(checks) || checks.some((check) => typeof check !== "function"))
+      throw bad("checks is a list of functions");
+  }
+}
+
+function makeRuleSet(rules: StoreRules): OwnRules {
+  const { maxSize, matchType, names, maxLinkLifeS } = rules;
+  const types = rules.types?.map(normalType);
+  const checks = rules.checks ? [...rules.checks] : [];
+
+  const allowed = (type: string): boolean =>
+    types === undefined ||
+    types.some((rule) =>
+      rule.endsWith("/*") ? type.startsWith(rule.slice(0, -1)) : rule === type,
+    );
+
+  const refuseSize = (size: number) =>
+    new RuleError("size", "The content is longer than the rules allow", { maxSize, size });
+  const refuseType = (details: Record<string, unknown>) =>
+    new RuleError("type", "The content type is not allowed by the rules", details);
+
+  function checkName(name: string | undefined): void {
+    if (name === undefined || names === undefined) return;
+    let ok: boolean;
+    if (names instanceof RegExp) {
+      names.lastIndex = 0;
+      ok = names.test(name);
+      names.lastIndex = 0;
+    } else {
+      ok = names(name) !== false;
+    }
+    if (!ok) throw new RuleError("name", "The name is not allowed by the rules", { name });
+  }
+
+  function checkLink(expiresInS: number): void {
+    if (maxLinkLifeS !== undefined && expiresInS > maxLinkLifeS)
+      throw new RuleError("link", "The link would last longer than the rules allow", {
+        expiresInS,
+        maxLinkLifeS,
+      });
+  }
+
+  function settle(claimed: string | undefined, detected: string | undefined): string | undefined {
+    const claimedType = claimed === undefined ? undefined : normalType(claimed);
+    const match = claimedType === undefined ? "unknown" : typeMatches(claimedType, detected);
+    if (matchType && match === "mismatch")
+      throw refuseType({ type: detected, claimedType, reason: "mismatch" });
+    const effective =
+      claimedType !== undefined && match !== "mismatch" ? claimedType : (detected ?? claimedType);
+    if (types !== undefined) {
+      if (effective === undefined) throw refuseType({ claimedType, reason: "unknown" });
+      if (!allowed(normalType(effective)))
+        throw refuseType({ type: detected, claimedType, effective });
+    }
+    return effective;
+  }
+
+  async function checkContent(
+    content: InspectedContent,
+    claim: Claim,
+  ): Promise<string | undefined> {
+    if (maxSize !== undefined && content.size > maxSize) throw refuseSize(content.size);
+    checkName(claim.name);
+    const detected = detectType(content.head);
+    const effective = settle(claim.contentType, detected);
+    const file: CheckedContent = {
+      hash: content.hash,
+      size: content.size,
+      head: content.head,
+      stream: () => content.open(),
+    };
+    if (detected !== undefined) file.type = detected;
+    if (claim.contentType !== undefined) file.claimedType = claim.contentType;
+    if (claim.name !== undefined) file.name = claim.name;
+    const options: CallOptions = content.signal ? { signal: content.signal } : {};
+    for (const [index, check] of checks.entries()) {
+      if ((await check(file, options)) === false)
+        throw new RuleError("check", "A check of the rules refused the content", {
+          index,
+          hash: content.hash,
+          ...(claim.name === undefined ? {} : { name: claim.name }),
+        });
+    }
+    return effective;
+  }
+
+  // The types a caller could claim: none, each allowed type, and for a family rule each detectable member and an undetectable one.
+  const claims: Array<string | undefined> = [undefined];
+  for (const rule of types ?? []) {
+    if (!rule.endsWith("/*")) claims.push(rule);
+    else {
+      const family = rule.slice(0, -1);
+      for (const type of DETECTABLE_TYPES) if (type.startsWith(family)) claims.push(type);
+      claims.push(`${family}x-undetectable`);
+    }
+  }
+
+  async function refusesBytes(content: InspectedContent): Promise<boolean> {
+    if (maxSize !== undefined && content.size > maxSize) return true;
+    const detected = detectType(content.head);
+    const passing = claims.findIndex((claimed) => {
+      try {
+        settle(claimed, detected);
+        return true;
+      } catch (e) {
+        if (isRuleError(e)) return false;
+        throw e;
+      }
+    });
+    if (passing < 0) return true;
+    const claimed = claims[passing];
+    try {
+      await checkContent(content, claimed === undefined ? {} : { contentType: claimed });
+      return false;
+    } catch (e) {
+      if (isRefusal(e)) return true;
+      throw e;
+    }
+  }
+
+  return {
+    needsContent: types !== undefined || matchType === true || checks.length > 0,
+    refusesBytes,
+    checkClaim({ size, type, name }) {
+      if (size !== undefined && maxSize !== undefined && size > maxSize) throw refuseSize(size);
+      checkName(name);
+      if (type !== undefined && types !== undefined && !allowed(normalType(type)))
+        throw refuseType({ claimedType: type });
+    },
+    checkLink,
+    checkContent,
+    inspector(claim, found) {
+      return {
+        ...(maxSize === undefined ? {} : { maxSize }),
+        tooLong: () => refuseSize(maxSize as number),
+        async inspect(content) {
+          const type = await checkContent(content, claim);
+          if (found) {
+            if (type === undefined) delete found.type;
+            else found.type = type;
+          }
+        },
+      };
+    },
+  };
+}
+
+/** Puts an inspector before another one: both see the content, the tighter cap applies. */
+function chain(own: Inspector, outer: Inspector | undefined): Inspector {
+  if (!outer) return own;
+  const useOuter =
+    outer.maxSize !== undefined && (own.maxSize === undefined || outer.maxSize < own.maxSize);
+  const cap = useOuter ? outer : own;
+  return {
+    ...(cap.maxSize === undefined ? {} : { maxSize: cap.maxSize }),
+    ...(cap.tooLong ? { tooLong: () => (cap.tooLong as () => Error)() } : {}),
+    async inspect(content) {
+      await outer.inspect(content);
+      await own.inspect(content);
+    },
+  };
+}
+
+/** The rules of a store wrapped in more rules: the inner ones apply first, then the outer ones. */
+function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
+  return {
+    checkClaim(claim) {
+      inner.checkClaim(claim);
+      outer.checkClaim(claim);
+    },
+    async checkContent(content, claim) {
+      await inner.checkContent(content, claim);
+      return outer.checkContent(content, claim);
+    },
+    async refusesBytes(content) {
+      return (await inner.refusesBytes(content)) || outer.refusesBytes(content);
+    },
+  };
+}
+
+/** Wraps a store so that put, putFile, putStream, share and uploadLink keep to the rules. */
+export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
+  checkRules(rules);
+  const set = makeRuleSet(rules);
+  const { forceDownload } = rules;
+  // A rules store inside keeps its own rules: the claim is passed on so that they see it too.
+  const innerRules = rulesOf(store);
+
+  const view: Record<string, unknown> = {
+    uri: store.uri,
+    describe: (options?: CallOptions) => store.describe(options),
+    get: (hash: string, options?: CallOptions) => store.get(hash, options),
+    has: (hash: string, options?: CallOptions) => store.has(hash, options),
+    stat: (hash: string, options?: CallOptions) => store.stat(hash, options),
+    getStream: (hash: string, options?: Parameters<BlobStore["getStream"]>[1]) =>
+      store.getStream(hash, options),
+    getFile: (hash: string, path: string, options?: Parameters<BlobStore["getFile"]>[2]) =>
+      store.getFile(hash, path, options),
+    readonly: (): ReadonlyBlobStore => store.readonly(),
+    async put(
+      source: PutSource,
+      options?: RulePutOptions & { [FOUND_TYPE]?: FoundType },
+    ): Promise<string> {
+      const { contentType, name, [FOUND_TYPE]: found, ...rest } = options ?? {};
+      set.checkClaim({ name });
+      const claim: Claim = {};
+      if (contentType !== undefined) claim.contentType = contentType;
+      if (name !== undefined) claim.name = name;
+      const own = set.inspector(claim, found);
+      return store.put(source, {
+        ...rest,
+        ...(innerRules ? claim : {}),
+        [INSPECT]: chain(own, inspectorOf(options)),
+      } as PutSourceOptions);
+    },
+    putFile: (path: string, options?: PutFileOptions) =>
+      store.putFile(path, {
+        ...options,
+        [INSPECT]: chain(set.inspector({}), inspectorOf(options)),
+      } as PutFileOptions),
+    async putStream(
+      hash: string,
+      stream: ReadableStream<Uint8Array>,
+      options: PutStreamOptions,
+    ): Promise<string> {
+      if ((options as { [RULES_CHECKED]?: boolean } | undefined)?.[RULES_CHECKED])
+        return store.putStream(hash, stream, options);
+      const size = options?.size;
+      if (typeof size === "number") set.checkClaim({ size });
+      if (!set.needsContent || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)
+        return store.putStream(hash, stream, options);
+      const mismatch = (actual?: string, actualSize?: number) =>
+        new StoreError("hash_mismatch", "The bytes do not match the hash or size", {
+          details: { hash, actual, actualSize },
+        });
+      const rulesInspector = set.inspector({});
+      const own: Inspector = {
+        maxSize: size,
+        tooLong: () => mismatch(),
+        async inspect(content) {
+          if (content.hash !== hash || content.size !== size)
+            throw mismatch(content.hash, content.size);
+          await rulesInspector.inspect(content);
+        },
+      };
+      const { size: _size, ...rest } = options;
+      await store.put(stream, {
+        ...rest,
+        [INSPECT]: chain(own, inspectorOf(options)),
+      } as PutSourceOptions);
+      return hash;
+    },
+    blob(hash: string): BlobHandle {
+      const handle = store.blob(hash);
+      if (!handle.share) return handle;
+      const share = view.share as (hash: string, options: ShareOptions) => Promise<unknown>;
+      return { ...handle, share: (options: ShareOptions) => share(hash, options) } as BlobHandle;
+    },
+  };
+
+  const {
+    getRangeUnverified,
+    list,
+    listEntries,
+    remove,
+    removeIf,
+    abandonUpload,
+    share,
+    uploadLink,
+  } = store;
+  if (getRangeUnverified)
+    view.getRangeUnverified = (...args: Parameters<typeof getRangeUnverified>) =>
+      getRangeUnverified.apply(store, args);
+  if (list) view.list = (options?: Parameters<typeof list>[0]) => list.call(store, options);
+  if (listEntries)
+    view.listEntries = (options?: Parameters<typeof listEntries>[0]) =>
+      listEntries.call(store, options);
+  if (remove)
+    view.remove = (hash: string, options?: CallOptions) => remove.call(store, hash, options);
+  if (removeIf)
+    view.removeIf = (...args: Parameters<typeof removeIf>) => removeIf.apply(store, args);
+  if (abandonUpload)
+    view.abandonUpload = (token: string, options?: CallOptions) =>
+      abandonUpload.call(store, token, options);
+  if (share)
+    view.share = async (hash: string, options: ShareOptions) => {
+      if (options && typeof options.expiresInS === "number") set.checkLink(options.expiresInS);
+      return share.call(
+        store,
+        hash,
+        forceDownload ? { ...options, disposition: "attachment" } : options,
+      );
+    };
+  if (uploadLink)
+    view.uploadLink = async (hash: string, options: UploadLinkOptions) => {
+      if (options && typeof options.size === "number") set.checkClaim({ size: options.size });
+      if (options && typeof options.expiresInS === "number") set.checkLink(options.expiresInS);
+      return uploadLink.call(store, hash, options);
+    };
+
+  const result = Object.freeze(view) as unknown as RulesStore;
+  rulesByStore.set(result, innerRules ? stackRules(innerRules, set) : set);
+  shareRecords(store, result);
+  return result;
+}
