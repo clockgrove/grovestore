@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { storeTools } from "../src/agent-tools.ts";
-import type { BlobStore, ShareOptions } from "../src/blob-store.ts";
+import type { BlobStore, ShareOptions, StoreAdapter } from "../src/blob-store.ts";
+import { memoryAdapter } from "../src/blob-store-memory.ts";
 import { openBlobStore, StoreError } from "../src/blob-store.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
@@ -161,9 +162,23 @@ describe("storeTools calls", () => {
     const second = await list.call({ after: first.next });
     assert.deepEqual(second.hashes, all.slice(3));
     assert.equal(second.next, undefined);
-    const memory = await openBlobStore("memory:");
-    for (let i = 0; i < 5; i++) await memory.put(`blob ${i}`);
-    const plain = await tool(storeTools(memory, { maxOutputBytes: 256 }), "list_blobs").call({});
+    // A backend that cannot list from a point: memory's, without `resumesList`.
+    const noResume: StoreAdapter = {
+      scheme: "noresume",
+      async open(_uri, context) {
+        const { resumesList: _, ...backend } = await memoryAdapter.open(
+          new URL("memory:"),
+          context,
+        );
+        return backend;
+      },
+    };
+    const plainStore = await openBlobStore("noresume:", { adapters: [noResume] });
+    assert.notEqual((await plainStore.describe()).operations.list.resumes, true);
+    for (let i = 0; i < 5; i++) await plainStore.put(`blob ${i}`);
+    const plain = await tool(storeTools(plainStore, { maxOutputBytes: 256 }), "list_blobs").call(
+      {},
+    );
     assert.match(String(plain.more), /only the first 3/);
   });
 
