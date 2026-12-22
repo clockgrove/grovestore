@@ -22,6 +22,8 @@ export type {
   ServeOperation,
   ServeOptions,
 } from "./blob-store-serve.ts";
+export { syncStores } from "./blob-store-sync.ts";
+export type { SyncOptions, SyncPlan, SyncResult } from "./blob-store-sync.ts";
 export type {
   EraseResult,
   FileEntry,

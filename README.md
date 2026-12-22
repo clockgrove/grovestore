@@ -174,6 +174,8 @@ Costs, limits and sweeping: [Files with names](docs/concepts.md#files-with-names
 
 To move, check or remove many blobs in one call, use `putFiles`, `getFiles`, `hasMany` and `removeMany`: they run several calls at once, take any iterable or async iterable (so `hasMany` and `removeMany` take `store.list()` straight in) and keep memory flat. See [Bulk calls](docs/reference.md#bulk-calls).
 
+To bring one store up to date with another, use `syncStores(source, target)`: it copies the blobs and named files the target lacks, `mirror: true` removes what the source lacks, and `dryRun: true` returns the plan only. See [Keeping two stores in step](docs/reference.md#keeping-two-stores-in-step).
+
 ### Keep Git LFS media in your own store
 
 The package's `grovestore` command makes any store the home of a Git repository's LFS media, such as a bucket or a shared folder. `grovestore lfs setup <store-uri>` turns it on for one clone, and `git push` and `git lfs pull` then work as before. See [Git LFS](docs/git-lfs.md).

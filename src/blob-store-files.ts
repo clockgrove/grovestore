@@ -33,7 +33,7 @@ export interface FileRef {
 }
 
 export interface FilePutOptions extends Omit<PutSourceOptions, "refresh"> {
-  /** A name of up to 900 encoded characters, fewer where the store's keys are short (s3, az and gs with a long prefix); parts are separated by "/". Storing a name again adds an entry. */
+  /** A name of up to 900 encoded characters, fewer where the store's keys or paths are short (s3, az and gs with a long prefix, file in a deeply nested folder); parts are separated by "/". Storing a name again adds an entry. */
   name?: string;
   contentType?: string;
   metadata?: Record<string, string>;
@@ -91,8 +91,8 @@ export interface FileStore {
 }
 
 const NO_EXPIRY = "zzzzzzzzz";
-const TID = /^[0-9a-z]{9}-[0-9a-z]{16}$/;
-const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
+export const TID = /^[0-9a-z]{9}-[0-9a-z]{16}$/;
+export const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
 const HEX_BOUND = /^[0-9a-f]{0,64}$/;
 const DAY_MS = 86_400_000;
 const encoder = new TextEncoder();
@@ -143,7 +143,7 @@ const entryKey = ({ tid, encoded }: ParsedId): string =>
 const expOf = (expiresAt: Date | undefined): string =>
   expiresAt === undefined ? NO_EXPIRY : expiresAt.getTime().toString(36).padStart(9, "0");
 
-const markerKey = (hash: string, expiresAt: Date | undefined, id: string): string =>
+export const markerKey = (hash: string, expiresAt: Date | undefined, id: string): string =>
   `hashes/${hash}/${expOf(expiresAt)}/${id}`;
 
 interface Marker {
@@ -153,7 +153,7 @@ interface Marker {
   key: string;
 }
 
-function parseMarker(key: string): Marker | undefined {
+export function parseMarker(key: string): Marker | undefined {
   const match = /^hashes\/([0-9a-f]{64})\/([0-9a-z]{9})\/(.+)$/.exec(key);
   if (!match) return undefined;
   try {
@@ -199,7 +199,7 @@ function knownSize(source: PutSource): number | undefined {
   return undefined;
 }
 
-function entryFrom(bytes: Uint8Array): FileEntry {
+export function entryFrom(bytes: Uint8Array): FileEntry {
   const raw = JSON.parse(decoder.decode(bytes)) as Record<string, unknown>;
   const entry: FileEntry = {
     id: raw.id as string,
@@ -377,15 +377,23 @@ export function openFiles(store: BlobStore): FileStore {
     }
   }
 
-  // Checked before the blob is stored: the marker is the longest key an entry writes.
-  const checkRoom = (encoded: string | undefined, expiresAt: Date | undefined): void => {
-    const room = records().maxKeyLength;
-    if (
-      encoded !== undefined &&
-      room !== undefined &&
-      markerKey("0".repeat(64), expiresAt, `${"0".repeat(26)}/${encoded}`).length > room
-    )
-      throw invalid("The name is too long for this store's keys", "too_long");
+  // Checked before the blob is stored: the marker is the longest key an entry writes. A store
+  // that writes a temporary sibling first needs room for it when the name's last part is shorter.
+  // Takes the name checked without a length limit and returns it encoded within this store's limit.
+  const checkRoom = (
+    name: string | undefined,
+    checked: string | undefined,
+    expiresAt: Date | undefined,
+  ): string | undefined => {
+    if (name === undefined) return undefined;
+    const { maxKeyLength: room, tempPartLength = 0 } = records();
+    const overhead = markerKey("0".repeat(64), expiresAt, `${"0".repeat(26)}/`).length;
+    const lastPart = checked?.slice(checked.lastIndexOf("/") + 1).length ?? 0;
+    const limit =
+      room === undefined
+        ? 900
+        : Math.max(0, Math.min(900, room - overhead - Math.max(0, tempPartLength - lastPart)));
+    return checkName(name, limit);
   };
 
   async function writeEntry(
@@ -434,9 +442,10 @@ export function openFiles(store: BlobStore): FileStore {
     async put(source, options = {}) {
       const { name, contentType, metadata, expiresAt, replaces, signal, ...rest } = options;
       records();
-      const encoded = name === undefined ? undefined : checkName(name);
+      // A malformed name fails before the options; its length is checked below against this store's limit.
+      const checked = name === undefined ? undefined : checkName(name, null);
       checkPutOptions(options);
-      checkRoom(encoded, expiresAt);
+      const encoded = checkRoom(name, checked, expiresAt);
       const old = replaces === undefined ? undefined : parseId(replaces);
       const hash = await store.put(source, { ...rest, signal, refresh: true });
       const size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
@@ -670,9 +679,9 @@ export function openFiles(store: BlobStore): FileStore {
     async record(hash, size, options) {
       records();
       const { name, contentType, signal } = options;
-      const encoded = name === undefined ? undefined : checkName(name);
+      const checked = name === undefined ? undefined : checkName(name, null);
       checkPutOptions({ contentType });
-      checkRoom(encoded, undefined);
+      const encoded = checkRoom(name, checked, undefined);
       return writeEntry(hash, size, { name, encoded, contentType, signal });
     },
   });
