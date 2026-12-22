@@ -453,12 +453,19 @@ export class S3Stub {
         );
       case "ListObjectsV2": {
         const prefix = query.prefix ?? "";
-        const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
-        const start = query["continuation-token"] ? Number(query["continuation-token"]) : 0;
+        // The token is "<index>:<start-after>", an index into the filtered list.
+        const token = query["continuation-token"];
+        const startAfter = token
+          ? token.slice(token.indexOf(":") + 1)
+          : (query["start-after"] ?? "");
+        const keys = [...this.objects.keys()]
+          .filter((k) => k.startsWith(prefix) && k > startAfter)
+          .sort();
+        const start = token ? Number(token.slice(0, token.indexOf(":"))) : 0;
         const page = keys.slice(start, start + this.pageSize);
         const more = start + this.pageSize < keys.length;
         return xml(
-          `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${BUCKET}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${page.length}</KeyCount><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${start + this.pageSize}</NextContinuationToken>` : ""}${page
+          `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${BUCKET}</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${page.length}</KeyCount><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${start + this.pageSize}:${escapeXml(startAfter)}</NextContinuationToken>` : ""}${page
             .map(
               (k) =>
                 `<Contents><Key>${escapeXml(k)}</Key><LastModified>${this.objects.get(k)?.modified.toISOString()}</LastModified><ETag>${escapeXml(this.objects.get(k)?.etag ?? "")}</ETag><Size>${this.objects.get(k)?.bytes.length}</Size></Contents>`,

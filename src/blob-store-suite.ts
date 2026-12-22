@@ -50,6 +50,7 @@ export function withStoreFaults(
         ...(backend.shareMaxExpiresInS === undefined
           ? {}
           : { shareMaxExpiresInS: backend.shareMaxExpiresInS }),
+        ...(backend.resumesList === undefined ? {} : { resumesList: backend.resumesList }),
         ...(backend.shareResponseHeaders === undefined
           ? {}
           : { shareResponseHeaders: backend.shareResponseHeaders }),
@@ -547,6 +548,62 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           for await (const { hash } of listEntries()) seen.add(hash);
           const missed = hashes.filter((hash) => !seen.has(hash)).length;
           assert(missed === 0, `listEntries misses ${missed} of ${LISTED} blobs`);
+        }
+      },
+    ],
+    [
+      "resume list",
+      async () => {
+        const store = await open();
+        if (!store.list && !store.listEntries) throw new Skip("the store offers no list");
+        if ((await store.describe()).operations.list.resumes !== true) {
+          throw new Skip("the store does not resume listings");
+        }
+        const seeded = [
+          await seed(store, dataFor("resume list 1", 20)),
+          await seed(store, dataFor("resume list 2", 21)),
+          await seed(store, dataFor("resume list 3", 22)),
+        ].sort();
+        const after = seeded[1] as string;
+        const listings: [string, (after?: string) => AsyncIterable<string>][] = [];
+        const { list, listEntries } = store;
+        if (list)
+          listings.push(["list", (from) => list(from === undefined ? {} : { after: from })]);
+        if (listEntries) {
+          listings.push([
+            "listEntries",
+            async function* (from) {
+              for await (const entry of listEntries(from === undefined ? {} : { after: from })) {
+                yield entry.hash;
+              }
+            },
+          ]);
+        }
+        for (const [name, run] of listings) {
+          const collect = async (from?: string) => {
+            const hashes: string[] = [];
+            for await (const hash of run(from)) hashes.push(hash);
+            return hashes;
+          };
+          const full = await collect();
+          for (let i = 1; i < full.length; i++) {
+            assert(
+              (full[i - 1] as string) < (full[i] as string),
+              `${name} is not in strictly ascending order`,
+            );
+          }
+          const expected = full.filter((hash) => hash > after);
+          const resumed = await collect(after);
+          assert(
+            resumed.length === expected.length && resumed.every((hash, i) => hash === expected[i]),
+            `${name} after ${after} yielded ${resumed.length} hashes, expected ${expected.length} in the same order`,
+          );
+          const highest = full[full.length - 1] as string;
+          const past = await collect(highest);
+          assert(past.length === 0, `${name} after the highest hash yielded ${past.length} hashes`);
+          await rejectsWith("invalid_input", `${name} after not-a-hash`, () =>
+            collect("not-a-hash"),
+          );
         }
       },
     ],

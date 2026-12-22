@@ -602,7 +602,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         }
         return { modifiedAt, generation };
       }
-      async function* objects(signal: AbortSignal | undefined) {
+      async function* objects(signal: AbortSignal | undefined, after?: string) {
         let pageToken: string | undefined;
         do {
           if (signal?.aborted) throw signal.reason;
@@ -611,7 +611,12 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             checkExpiry("list");
             const [found, next] = await retrying(signal, () =>
               scoped(signal, () =>
-                session.bucket.getFiles({ prefix, autoPaginate: false, pageToken }),
+                session.bucket.getFiles({
+                  prefix,
+                  autoPaginate: false,
+                  pageToken,
+                  ...(after === undefined ? {} : { startOffset: `${prefix}${after}` }),
+                }),
               ),
             );
             files = found;
@@ -622,7 +627,11 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           }
           for (const item of files) {
             const hash = item.name.slice(prefix.length);
-            if (item.name.startsWith(prefix) && HASH.test(hash))
+            if (
+              item.name.startsWith(prefix) &&
+              HASH.test(hash) &&
+              (after === undefined || hash > after)
+            )
               yield { hash, metadata: item.metadata };
           }
         } while (pageToken !== undefined);
@@ -811,6 +820,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         return fail("share", raw);
       }
       return {
+        resumesList: true,
         shareMaxExpiresInS: answer.kind === "serviceAccount" ? 604800 : 43200,
         shareResponseHeaders: true,
         async share(hash, { expiresInS, signal, contentType, contentDisposition }) {
@@ -919,11 +929,11 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         getRange,
         putStream: upload,
         put: session.client ? put : undefined,
-        async *list({ signal } = {}) {
-          for await (const { hash } of objects(signal)) yield hash;
+        async *list({ signal, after } = {}) {
+          for await (const { hash } of objects(signal, after)) yield hash;
         },
-        async *listEntries({ signal } = {}) {
-          for await (const { hash, metadata } of objects(signal)) {
+        async *listEntries({ signal, after } = {}) {
+          for await (const { hash, metadata } of objects(signal, after)) {
             yield {
               hash,
               identity: writeIdentity(metadata, "list"),

@@ -226,6 +226,8 @@ console.log(removed.length, removed.includes(orphan)); // 1 false
 console.log(await store.has(kept)); // true
 ```
 
+A sweep over many blobs can stop and carry on: `list({ after })` and `listEntries({ after })` yield only hashes greater than `after` (64 lowercase hex), in ascending order, so keep the last hash handled and pass it back. Check `(await store.describe()).operations.list.resumes` first; without it `after` rejects `unsupported`, and a bad `after` rejects `invalid_input`. The `file`, `s3`, `az` and `gs` stores resume.
+
 Store with `store.put(bytes, { refresh: true })` (also on `putStream`, `putFile` and `putStreamUnhashed`) when the bytes may already be held: a held blob's write time becomes current, so a sweep with an earlier cutoff keeps it. Without `refresh`, S3, R2, Azure and Google Cloud Storage leave the first write time, and an upload can reuse an old orphan just before the sweep deletes it; a `file` or `memory` store always makes it current. `refresh` adds a version on a versioned bucket. It does not close the gap between `removeIf`'s check and its delete, so keep the lock or the second check where that matters.
 
 ## Test code that uses a store

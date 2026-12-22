@@ -811,7 +811,7 @@ async function openBackend(
 
   const directoryBucket = bucket.endsWith("--x-s3");
 
-  async function* objects(prefix = listPrefix, signal?: AbortSignal) {
+  async function* objects(prefix = listPrefix, signal?: AbortSignal, startAfter?: string) {
     let token: string | undefined;
     do {
       signal?.throwIfAborted();
@@ -822,6 +822,7 @@ async function openBackend(
             Bucket: bucket,
             Prefix: prefix,
             ContinuationToken: token,
+            ...(token === undefined && startAfter !== undefined ? { StartAfter: startAfter } : {}),
           }),
           { abortSignal: signal },
         );
@@ -897,6 +898,8 @@ async function openBackend(
 
   return {
     shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
+    // Directory buckets list keys out of order and take no StartAfter, so `after` is unsupported there.
+    resumesList: !directoryBucket,
     shareResponseHeaders: true,
     async describe({ signal } = {}) {
       signal?.throwIfAborted();
@@ -970,12 +973,17 @@ async function openBackend(
     },
     putStream: (hash, source, { size, signal, refresh }) =>
       upload(hash, source, size, signal, refresh),
-    async *list({ signal } = {}) {
-      for await (const { hash } of objects(listPrefix, signal)) yield hash;
+    async *list({ signal, after } = {}) {
+      const startAfter = after === undefined ? undefined : `${listPrefix}${after}`;
+      for await (const { hash } of objects(listPrefix, signal, startAfter))
+        if (after === undefined || hash > after) yield hash;
     },
-    async *listEntries({ signal } = {}) {
-      for await (const { hash, item } of objects(listPrefix, signal))
+    async *listEntries({ signal, after } = {}) {
+      const startAfter = after === undefined ? undefined : `${listPrefix}${after}`;
+      for await (const { hash, item } of objects(listPrefix, signal, startAfter)) {
+        if (after !== undefined && hash <= after) continue;
         yield { hash, identity: writeIdentity(item, "list"), size: item.Size };
+      }
     },
     async removeIf(hash, condition, { signal } = {}) {
       const identity = await currentIdentity(hash, signal);

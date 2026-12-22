@@ -42,11 +42,18 @@ export const isStoreError = (e: unknown): e is StoreError => e instanceof StoreE
 
 export type OperationState = "allowed" | "denied" | "unsupported" | "unknown";
 export type LearnedBy = "adapter" | "probe" | "credential";
+/** Options of `list` and `listEntries`. */
+export interface ListOptions extends CallOptions {
+  /** A hash to continue after: only later hashes are yielded, in ascending order. Needs a store whose `describe()` reports `operations.list.resumes`. */
+  after?: string;
+}
 export interface OperationReport {
   state: OperationState;
   learnedBy: LearnedBy;
   /** Only on `share`: the longest link, in seconds, the store can sign. */
   maxExpiresInS?: number;
+  /** Only on `list`: true when list and listEntries take `after`. */
+  resumes?: boolean;
 }
 export type CredentialKind = CredentialAnswer["kind"];
 export type AuthKind = "none" | "local" | CredentialKind;
@@ -221,8 +228,8 @@ export interface BlobStore {
   putFile(path: string, options?: PutOptions): Promise<string>;
   /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
   getFile(hash: string, path: string, options?: CallOptions): Promise<void>;
-  list?(options?: CallOptions): AsyncIterable<string>;
-  listEntries?(options?: CallOptions): AsyncIterable<StoreEntry>;
+  list?(options?: ListOptions): AsyncIterable<string>;
+  listEntries?(options?: ListOptions): AsyncIterable<StoreEntry>;
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
   remove?(hash: string, options?: CallOptions): Promise<boolean>;
   share?(hash: string, options: ShareOptions): Promise<SharedLink>;
@@ -260,13 +267,15 @@ export interface StoreBackend {
    * An offset at or past the end resolves an empty stream with start = offset; an absent blob throws not_found.
    * The registry skips and trims, and does not verify. */
   getRange?(hash: string, range: ByteRange, options?: CallOptions): Promise<RangeRead>;
-  list?(options?: CallOptions): AsyncIterable<string>;
-  listEntries?(options?: CallOptions): AsyncIterable<StoreEntry>;
+  list?(options?: ListOptions): AsyncIterable<string>;
+  listEntries?(options?: ListOptions): AsyncIterable<StoreEntry>;
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
   remove?(hash: string, options?: CallOptions): Promise<boolean>;
   share?(hash: string, options: BackendShareOptions): Promise<SharedLink>;
   /** The longest link, in seconds, the backend can sign. */
   shareMaxExpiresInS?: number;
+  /** Set when list and listEntries honour `after` and yield hashes in ascending order. */
+  resumesList?: boolean;
   /** Set when share signs contentType and contentDisposition into its links; without it the store refuses those options with unsupported. */
   shareResponseHeaders?: boolean;
 }
@@ -1059,6 +1068,9 @@ function wrapBackendAsStore(
         if (op === "share" && implemented[op] && backend.shareMaxExpiresInS !== undefined) {
           operations[op] = { ...operations[op], maxExpiresInS: backend.shareMaxExpiresInS };
         }
+        if (op === "list" && implemented[op] && backend.resumesList === true) {
+          operations[op] = { ...operations[op], resumes: true };
+        }
       }
       return {
         uri: shown,
@@ -1358,9 +1370,13 @@ function wrapBackendAsStore(
   }
 
   const { list, listEntries, remove, removeIf, share } = backend;
-  function wrapList<T>(iterate: (options?: CallOptions) => AsyncIterable<T>) {
-    return (options?: CallOptions): AsyncIterableIterator<T> => {
+  function wrapList<T>(
+    iterate: (options?: ListOptions) => AsyncIterable<T>,
+    hashOf: (value: T) => string,
+  ) {
+    return (options?: ListOptions): AsyncIterableIterator<T> => {
       const signal = options?.signal;
+      const after = options?.after;
       let inner: AsyncIterator<T> | undefined;
       let first = true;
       let finished = false;
@@ -1380,12 +1396,37 @@ function wrapBackendAsStore(
           if (finished) return { done: true, value: undefined };
           try {
             throwIfAborted(signal);
+            if (after !== undefined) {
+              if (typeof after !== "string" || !/^[0-9a-f]{64}$/.test(after)) {
+                throw new StoreError(
+                  "invalid_input",
+                  "after must be a 64-character lowercase hex hash",
+                  {
+                    details: { operation: "list" },
+                  },
+                );
+              }
+              if (backend.resumesList !== true) {
+                throw new StoreError(
+                  "unsupported",
+                  "This store cannot continue a listing after a hash",
+                  {
+                    details: { operation: "list" },
+                  },
+                );
+              }
+            }
             if (signal && !onAbort) {
               onAbort = () => void closeInner()?.catch(noop);
               signal.addEventListener("abort", onAbort, { once: true });
             }
-            const current = (inner ??= iterate.call(backend, { signal })[Symbol.asyncIterator]());
-            const result = await raceAbort(signal, () => current.next());
+            const current = (inner ??= iterate
+              .call(backend, after === undefined ? { signal } : { signal, after })
+              [Symbol.asyncIterator]());
+            let result = await raceAbort(signal, () => current.next());
+            while (!result.done && after !== undefined && !(hashOf(result.value) > after)) {
+              result = await raceAbort(signal, () => current.next());
+            }
             if (result.done) {
               finish();
               learned.list = { state: "allowed", learnedBy: "probe" };
@@ -1424,8 +1465,8 @@ function wrapBackendAsStore(
       return iterator;
     };
   }
-  if (list) store.list = wrapList(list);
-  if (listEntries) store.listEntries = wrapList(listEntries);
+  if (list) store.list = wrapList(list, (hash) => hash);
+  if (listEntries) store.listEntries = wrapList(listEntries, (entry) => entry.hash);
   if (removeIf) {
     store.removeIf = async (hash, condition, options) => {
       const signal = options?.signal;

@@ -356,10 +356,15 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           throw fail("unavailable", operation);
         return { modifiedAt, etag };
       };
-      async function* blobs(signal: AbortSignal | undefined) {
+      async function* blobs(signal: AbortSignal | undefined, after?: string) {
         const names = `${prefix}/`;
         signal?.throwIfAborted();
-        const pages = client.listBlobsFlat({ prefix: names }).byPage({ maxPageSize: 5000 });
+        const pages = client
+          .listBlobsFlat({
+            prefix: names,
+            ...(after === undefined ? {} : { startFrom: `${names}${after}` }),
+          })
+          .byPage({ maxPageSize: 5000 });
         const pager = pages[Symbol.asyncIterator]();
         try {
           for (;;) {
@@ -374,6 +379,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             if (next.done) return;
             for (const item of next.value.segment.blobItems) {
               const hash = item.name.slice(names.length);
+              if (after !== undefined && hash <= after) continue;
               if (item.name.startsWith(names) && /^[0-9a-f]{64}$/.test(hash)) yield { hash, item };
             }
           }
@@ -514,6 +520,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
       });
       return {
         shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
+        resumesList: true,
         shareResponseHeaders: true,
         async describe() {
           return {
@@ -608,11 +615,11 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             if (contentLength === undefined) throw new Error("The store reported no size");
             return { size: contentLength, modifiedAt: lastModified?.getTime() };
           }),
-        async *list({ signal } = {}) {
-          for await (const { hash } of blobs(signal)) yield hash;
+        async *list({ signal, after } = {}) {
+          for await (const { hash } of blobs(signal, after)) yield hash;
         },
-        async *listEntries({ signal } = {}) {
-          for await (const { hash, item } of blobs(signal)) {
+        async *listEntries({ signal, after } = {}) {
+          for await (const { hash, item } of blobs(signal, after)) {
             yield {
               hash,
               identity: writeIdentity(

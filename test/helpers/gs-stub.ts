@@ -52,6 +52,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
   }
   const knobs = {
     pageSize: 1000,
+    startOffsets: [] as string[],
     deletes: [] as { hash: string; ifGenerationMatch: string | null }[],
     publicKeys: new Map<string, string>(),
     signBlobCalls: 0,
@@ -251,9 +252,13 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       stats.pages++;
       const listPrefix = searchParams.get("prefix") ?? "";
       const after = searchParams.get("pageToken") ?? "";
+      const startOffset = searchParams.get("startOffset");
+      if (startOffset !== null) knobs.startOffsets.push(startOffset);
       const names = [...objects]
         .map((h) => `${prefix}/sha256/${h}`)
-        .filter((name) => name.startsWith(listPrefix) && name > after)
+        .filter(
+          (name) => name.startsWith(listPrefix) && name > after && name >= (startOffset ?? ""),
+        )
         .sort();
       const page = names.slice(0, knobs.pageSize);
       const items = await Promise.all(
