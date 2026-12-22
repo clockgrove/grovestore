@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
+import { createS3Adapter } from "../src/blob-store-s3.ts";
+import { createS3Stub, type S3Profile, type S3Stub } from "./helpers/s3-stub.ts";
+
+const PROFILES: S3Profile[] = ["aws", "r2"];
+const MIB = 1024 * 1024;
+const HOUR = 3600 * 1000;
+
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const objectKey = (hash: string) => `pre/fix/sha256/${hash}`;
+
+function data(length: number, seed: number): Uint8Array {
+  const out = new Uint8Array(length);
+  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
+  return out;
+}
+
+async function open(
+  profile: S3Profile,
+  conditionalWrites = true,
+): Promise<{ stub: S3Stub; store: BlobStore }> {
+  const stub = createS3Stub(profile);
+  const registry = new StoreRegistry({ builtIns: false })
+    .registerAdapter(createS3Adapter({ requestHandler: stub }))
+    .registerCredentialSource({
+      name: "keys",
+      resolve: async () => ({ kind: "key", id: "AKIASTUBKEYID0123456", secret: "stub-secret" }),
+    });
+  const base =
+    profile === "aws"
+      ? "s3://bucket/pre/fix?"
+      : "s3://bucket/pre/fix?endpoint=https://acct.r2.cloudflarestorage.com&region=auto&";
+  return { stub, store: await registry.open(`${base}conditionalWrites=${conditionalWrites}`) };
+}
+
+const attributes = {
+  contentType: "application/x-grove",
+  metadata: { owner: "grove" },
+  storageClass: "STANDARD_IA",
+  sse: "aws:kms",
+  kmsKeyId: "key-id-1",
+};
+
+function plantOld(stub: S3Stub, bytes: Uint8Array): { hash: string; cutoff: number } {
+  const hash = sha(bytes);
+  stub.plant(objectKey(hash), bytes, { ...attributes, modified: new Date(Date.now() - HOUR) });
+  return { hash, cutoff: Date.now() - 60_000 };
+}
+
+async function assertRefreshed(store: BlobStore, stub: S3Stub, hash: string, cutoff: number) {
+  assert.ok(store.removeIf);
+  assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: cutoff }), {
+    status: "kept",
+    reason: "newer",
+  });
+  assert.equal(await store.has(hash), true);
+  const object = stub.objects.get(objectKey(hash));
+  assert.ok(object);
+  assert.equal(object.contentType, attributes.contentType);
+  assert.deepEqual(object.metadata, attributes.metadata);
+  assert.equal(object.storageClass, attributes.storageClass);
+  assert.equal(object.sse, attributes.sse);
+  assert.equal(object.kmsKeyId, attributes.kmsKeyId);
+}
+
+for (const profile of PROFILES) {
+  for (const conditionalWrites of [true, false]) {
+    const mode = `${profile}, conditionalWrites=${conditionalWrites}`;
+
+    test(`put with refresh renews a held blob and keeps its attributes (${mode})`, async () => {
+      const { store, stub } = await open(profile, conditionalWrites);
+      const bytes = data(64, 1);
+      const { hash, cutoff } = plantOld(stub, bytes);
+      assert.equal(await store.put(bytes, { refresh: true }), hash);
+      assert.equal(stub.calls("CopyObject").length, 1);
+      const copy = stub.calls("CopyObject")[0];
+      assert.equal(copy?.headers["x-amz-copy-source"], `bucket/pre/fix/sha256/${hash}`);
+      await assertRefreshed(store, stub, hash, cutoff);
+    });
+
+    test(`put without refresh sends no CopyObject and the sweep removes the blob (${mode})`, async () => {
+      const { store, stub } = await open(profile, conditionalWrites);
+      const bytes = data(64, 2);
+      const { hash, cutoff } = plantOld(stub, bytes);
+      await store.put(bytes);
+      assert.equal(stub.calls("CopyObject").length, 0);
+      assert.ok(store.removeIf);
+      assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: cutoff }), {
+        status: "removed",
+      });
+    });
+  }
+
+  test(`a refresh of a new blob writes it and copies nothing (${profile})`, async () => {
+    const { store, stub } = await open(profile);
+    await store.put(data(64, 3), { refresh: true });
+    assert.equal(stub.calls("CopyObject").length, 0);
+  });
+
+  test(`the large path refreshes a held blob through putStream (${profile})`, async () => {
+    const { store, stub } = await open(profile);
+    const bytes = data(6 * MIB, 4);
+    const { hash, cutoff } = plantOld(stub, bytes);
+    await store.putStream(hash, new Blob([bytes as Uint8Array<ArrayBuffer>]).stream(), {
+      size: bytes.length,
+      refresh: true,
+    });
+    assert.equal(stub.calls("HeadObject").length >= 2, true);
+    assert.equal(stub.calls("CompleteMultipartUpload").length, 0);
+    assert.equal(stub.calls("CopyObject").length, 1);
+    await assertRefreshed(store, stub, hash, cutoff);
+  });
+
+  test(`a copy that finds the object gone uploads it again once (${profile})`, async () => {
+    const { store, stub } = await open(profile);
+    const bytes = data(64, 5);
+    const { hash } = plantOld(stub, bytes);
+    const handle = stub.handle.bind(stub);
+    let swept = false;
+    stub.handle = (request, options) => {
+      // a sweep deletes the object between the HEAD and the copy
+      if (
+        !swept &&
+        Object.keys(request.headers).some((n) => n.toLowerCase() === "x-amz-copy-source")
+      ) {
+        swept = true;
+        stub.objects.delete(objectKey(hash));
+      }
+      return handle(request, options);
+    };
+    await store.put(bytes, { refresh: true });
+    assert.equal(stub.calls("CopyObject").length, 1);
+    assert.equal(stub.calls("PutObject").length, 2);
+    assert.deepEqual(await store.get(hash), bytes);
+  });
+
+  test(`an object deleted twice during a refresh fails unavailable (${profile})`, async () => {
+    const { store, stub } = await open(profile);
+    const bytes = data(64, 6);
+    plantOld(stub, bytes);
+    stub.script("CopyObject", { status: 404, code: "NoSuchKey" });
+    stub.script("CopyObject", { status: 404, code: "NoSuchKey" });
+    // The second upload finds the (re-planted) object held only if it is still there: keep it there.
+    stub.script("PutObject", { status: 412, code: "PreconditionFailed" });
+    await assert.rejects(
+      store.put(bytes, { refresh: true }),
+      (error) => error instanceof StoreError && error.kind === "unavailable",
+    );
+    assert.equal(stub.calls("CopyObject").length, 2);
+  });
+
+  test(`an object over 5 GiB cannot be refreshed (${profile})`, async () => {
+    const { store, stub } = await open(profile);
+    const bytes = data(64, 7);
+    plantOld(stub, bytes);
+    const handle = stub.handle.bind(stub);
+    let heads = 0;
+    stub.handle = async (request, options) => {
+      const answer = await handle(request, options);
+      if (request.method === "HEAD" && ++heads === 2) {
+        answer.response.headers["content-length"] = String(5 * 1024 ** 3 + 1);
+      }
+      return answer;
+    };
+    await assert.rejects(
+      store.put(bytes, { refresh: true }),
+      (error) =>
+        error instanceof StoreError &&
+        error.kind === "unsupported" &&
+        error.details.operation === "put" &&
+        error.details.size === 5 * 1024 ** 3 + 1 &&
+        /5 GiB/.test(error.message),
+    );
+    assert.equal(stub.calls("CopyObject").length, 0);
+  });
+}

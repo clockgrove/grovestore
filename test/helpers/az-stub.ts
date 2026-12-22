@@ -35,10 +35,15 @@ export async function azStub(
     listPages: 0,
     deleteIfMatch: "",
     delegationKeys: [] as { start: string; expiry: string; value: string }[],
+    metadataCalls: 0,
+    onMetadata: undefined as (() => void) | undefined,
     onDelete: undefined as ((key: string) => Promise<void> | void) | undefined,
   };
   const modified = new Map<string, Date>();
   const etags = new Map<string, string>();
+  const metadata = new Map<string, Record<string, string>>();
+  const contentTypes = new Map<string, string>();
+  const tiers = new Map<string, string>();
   let version = 0;
   const stamp = (key: string) => {
     modified.set(key, new Date());
@@ -151,9 +156,26 @@ export async function azStub(
         objects.delete(key);
         modified.delete(key);
         etags.delete(key);
+        metadata.delete(key);
+        contentTypes.delete(key);
+        tiers.delete(key);
         return { request, headers, status: 202 };
       }
       const blocks = objects.get(key);
+      if (request.method === "PUT" && url.searchParams.get("comp") === "metadata") {
+        state.metadataCalls++;
+        state.onMetadata?.();
+        if (!objects.has(key)) return fail(404, "BlobNotFound");
+        const next: Record<string, string> = {};
+        for (const [name, value] of Object.entries(headers.rawHeaders()))
+          if (name.toLowerCase().startsWith("x-ms-meta-"))
+            next[name.slice("x-ms-meta-".length)] = value;
+        metadata.set(key, next);
+        stamp(key);
+        headers.set("last-modified", (modified.get(key) as Date).toUTCString());
+        headers.set("etag", `"${etags.get(key)}"`);
+        return { request, headers, status: 200 };
+      }
       if (request.method === "PUT") {
         const body = typeof request.body === "function" ? request.body() : request.body;
         if (url.searchParams.get("comp") === "block") {
@@ -190,6 +212,12 @@ export async function azStub(
       const total = blocks.reduce((n, b) => n + b.size, 0);
       headers.set("last-modified", (modified.get(key) ?? new Date(0)).toUTCString());
       headers.set("etag", `"${etags.get(key)}"`);
+      for (const [name, value] of Object.entries(metadata.get(key) ?? {}))
+        headers.set(`x-ms-meta-${name}`, value);
+      const contentType = contentTypes.get(key);
+      if (contentType) headers.set("content-type", contentType);
+      const tier = tiers.get(key);
+      if (tier) headers.set("x-ms-access-tier", tier);
       const range = /^bytes=(\d+)-(\d*)$/.exec(
         headers.get("x-ms-range") ?? headers.get("range") ?? "",
       );
@@ -272,12 +300,43 @@ export async function azStub(
   };
   return {
     transport,
+    /** What the stub keeps for a stored blob. */
+    inspect(hash: string) {
+      const key = `/container/pre/sha256/${hash}`;
+      return {
+        exists: objects.has(key),
+        metadata: metadata.get(key),
+        contentType: contentTypes.get(key),
+        tier: tiers.get(key),
+        modified: modified.get(key),
+      };
+    },
+    /** Deletes a blob the way a sweep would, without going through the adapter. */
+    drop(hash: string) {
+      const key = `/container/pre/sha256/${hash}`;
+      objects.delete(key);
+      modified.delete(key);
+      etags.delete(key);
+    },
     state,
     fetch: fetchLink,
-    async place(hash: string, bytes: Uint8Array) {
+    async place(
+      hash: string,
+      bytes: Uint8Array,
+      extra: {
+        metadata?: Record<string, string>;
+        contentType?: string;
+        tier?: string;
+        modified?: Date;
+      } = {},
+    ) {
       const key = `/container/pre/sha256/${hash}`;
       objects.set(key, [await save(bytes)]);
       stamp(key);
+      if (extra.metadata) metadata.set(key, extra.metadata);
+      if (extra.contentType) contentTypes.set(key, extra.contentType);
+      if (extra.tier) tiers.set(key, extra.tier);
+      if (extra.modified) modified.set(key, extra.modified);
     },
   };
 }

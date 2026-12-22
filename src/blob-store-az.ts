@@ -452,35 +452,60 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           return false;
         }
       };
+      /** Makes a held blob's Last-Modified and ETag current without touching its content; false when the blob is gone. */
+      const touch = async (hash: string, abortSignal?: AbortSignal) => {
+        try {
+          const properties = await blob(hash).getProperties({ abortSignal });
+          await blob(hash).setMetadata(properties.metadata ?? {}, { abortSignal });
+          return true;
+        } catch (error) {
+          if (sdk.isRestError(error) && (error.statusCode === 404 || error.code === "BlobNotFound"))
+            return false;
+          throw error;
+        }
+      };
       const putStream = (
         hash: string,
         source: StreamSource,
-        { size, signal }: { size: number; signal?: AbortSignal },
+        { size, signal, refresh }: { size: number; signal?: AbortSignal; refresh?: boolean },
       ) =>
         run("put", signal, async () => {
-          // Above one block, ask first: a held name is refused only after every block was sent.
-          if (size > BLOCK_BYTES && (await holds(hash, size, signal))) return drain(source());
-          const body = Readable.fromWeb(source() as NodeWebStream<Uint8Array>);
-          try {
-            // The SDK stages private blocks and commits the block list only after clean EOF.
-            await blob(hash).uploadStream(body, BLOCK_BYTES, 2, {
-              abortSignal: signal,
-              conditions: { ifNoneMatch: "*" },
-            });
-          } catch (error) {
-            // The commit may have landed before the abort took effect: a blob of this size under the name is success.
-            if (signal?.aborted && (await holds(hash, size, AbortSignal.timeout(ABORT_SETTLE_MS))))
-              return;
-            if (
-              sdk.isRestError(error) &&
-              ((error.statusCode === 412 && error.code === "ConditionNotMet") ||
-                (error.statusCode === 409 && error.code === "BlobAlreadyExists"))
-            )
-              return;
-            throw error;
-          } finally {
-            body.destroy();
-          }
+          // Returns whether the name was already held.
+          const upload = async (check: boolean) => {
+            // Above one block, ask first: a held name is refused only after every block was sent.
+            if (check && size > BLOCK_BYTES && (await holds(hash, size, signal))) {
+              await drain(source());
+              return true;
+            }
+            const body = Readable.fromWeb(source() as NodeWebStream<Uint8Array>);
+            try {
+              // The SDK stages private blocks and commits the block list only after clean EOF.
+              await blob(hash).uploadStream(body, BLOCK_BYTES, 2, {
+                abortSignal: signal,
+                conditions: { ifNoneMatch: "*" },
+              });
+              return false;
+            } catch (error) {
+              // The commit may have landed before the abort took effect: a blob of this size under the name is success.
+              if (
+                signal?.aborted &&
+                (await holds(hash, size, AbortSignal.timeout(ABORT_SETTLE_MS)))
+              )
+                return false;
+              if (
+                sdk.isRestError(error) &&
+                ((error.statusCode === 412 && error.code === "ConditionNotMet") ||
+                  (error.statusCode === 409 && error.code === "BlobAlreadyExists"))
+              )
+                return true;
+              throw error;
+            } finally {
+              body.destroy();
+            }
+          };
+          if (!(await upload(true)) || !refresh) return;
+          // A sweep may delete the blob between the check and the refresh: write it once more.
+          if (!(await touch(hash, signal))) await upload(false);
         });
       const sasPermissions = answer.kind === "sas" ? sasToken(answer.token) : undefined;
       const credentialSaid = (allowed: boolean) => ({
@@ -645,7 +670,11 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         put: federated
           ? async (hash, bytes, options) => {
               const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
-              const size = { size: bytes.byteLength, signal: options?.signal };
+              const size = {
+                size: bytes.byteLength,
+                signal: options?.signal,
+                refresh: options?.refresh,
+              };
               try {
                 await putStream(hash, source, size);
               } catch (error) {
