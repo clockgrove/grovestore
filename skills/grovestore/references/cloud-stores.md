@@ -19,7 +19,7 @@
 
 The path is an optional prefix. Blobs are at `<prefix>/sha256/<hash>`, so a public address for the same bucket is also an `https` store.
 
-Name the S3 region: without it the store uses `us-east-1`. The `s3` options are `endpoint`, `region` and `forcePathStyle`; any other fails `invalid_input`.
+Name the S3 region: without it the store uses `us-east-1`. The `s3` options are `endpoint`, `region`, `forcePathStyle` and `conditionalWrites`; any other fails `invalid_input`. Set `conditionalWrites=false` for an S3-compatible service whose writes fail 501 or 400 on `If-None-Match`: the store then checks with a HEAD before each upload, so a write that races another of the same blob can replace the object instead of leaving it.
 
 Install the SDK for the store:
 
@@ -67,6 +67,16 @@ Return `undefined` when a variable is missing. An answer with empty strings turn
 | `az`   | a managed identity or `az login`           | `{ kind: "identity" }`, after `npm install @azure/identity@^4.14.1`                           |
 | `gs`   | a service account key                      | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }`                              |
 | `gs`   | Application Default Credentials            | `{ kind: "identity" }`, after `npm install google-auth-library@^11.4.1`                       |
+
+### Azure permissions
+
+| Credential   | `list`                                    | `remove`                                      | `share`                                                                                        |
+| ------------ | ----------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `accountKey` | allowed                                   | allowed                                       | signed locally; shortened to the answer's `expiresAt`                                          |
+| `sas`        | needs `l` in `sp`                         | needs `d` in `sp`                             | `forbidden`, `details.accepts: ["accountKey", "identity"]`                                     |
+| `identity`   | Storage Blob Data Reader                  | Storage Blob Data Contributor                 | needs `generateUserDelegationKey` (Storage Blob Delegator, or Data Reader, Contributor, Owner) |
+
+An `identity` link can read only what the identity can read, and it is not shortened when the token lapses. Reading needs `r` in a SAS and writing `c` or `w`.
 
 Prefer `identity` in production where the platform has one: there is no secret to store or rotate.
 

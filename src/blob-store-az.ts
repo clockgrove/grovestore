@@ -8,12 +8,14 @@ import type {
   ByteRange,
   CallOptions,
   RangeRead,
+  RemoveResult,
   StoreAdapter,
   StoreErrorKind,
   StreamSource,
 } from "./blob-store.ts";
 import {
   ABORT_SETTLE_MS,
+  checkRemoveCondition,
   collect,
   DEFAULT_IDLE_TIMEOUT_MS,
   drain,
@@ -23,6 +25,12 @@ import {
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
 const BLOCK_BYTES = 4 * 1024 * 1024;
+const SHARE_MAX_EXPIRES_IN_S = 604800;
+
+/** The permissions a SAS token grants, when it says. */
+function sasToken(token: string | undefined) {
+  return new URLSearchParams(token).get("sp") ?? undefined;
+}
 
 /**
  * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
@@ -89,7 +97,10 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
       const sdk = await import("@azure/storage-blob").catch(missing(SDK_PACKAGES.az.base[0]));
       const store = uri.href;
       const accepts: ("accountKey" | "sas" | "identity")[] = ["accountKey", "sas", "identity"];
-      const answer = await context.credential({ accepts, operations: ["get", "has", "put"] });
+      const answer = await context.credential({
+        accepts,
+        operations: ["put", "get", "has", "list", "remove", "share"],
+      });
       if (!answer) {
         throw new StoreError(
           "unauthenticated",
@@ -154,10 +165,19 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           },
         }),
       };
+      const services = new WeakMap<object, InstanceType<typeof sdk.BlobServiceClient>>();
       const pipelineFor = (credential: Parameters<typeof sdk.newPipeline>[0]) => {
         const pipeline = sdk.newPipeline(credential, { httpClient });
         pipeline.factories.push(idleFactory as never);
-        return new sdk.ContainerClient(url.href, pipeline);
+        const container = new sdk.ContainerClient(url.href, pipeline);
+        services.set(
+          container,
+          new sdk.BlobServiceClient(
+            `${url.origin}${url.pathname.replace(/\/[^/]*$/, "")}`,
+            pipeline,
+          ),
+        );
+        return container;
       };
       const federated = answer.kind === "identity";
       const identity =
@@ -233,6 +253,35 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
       if (expiry !== undefined && !Number.isFinite(expiry)) throw invalid();
       checkExpiry("open");
       const blob = (hash: string) => client.getBlockBlobClient(`${prefix}/${hash}`);
+      function mapError(operation: string, signal: AbortSignal | undefined, error: unknown): never {
+        if (signal?.aborted) throw signal.reason;
+        if (idleCause(error))
+          throw fail("unavailable", operation, undefined, undefined, idleTimeoutMs);
+        if (error instanceof StoreError) {
+          if (federated && error.kind === "expired") throw fail("expired", operation);
+          throw error;
+        }
+        if (!sdk.isRestError(error)) throw fail("unavailable", operation);
+        const { statusCode: status, code, details } = error;
+        const detail =
+          details && typeof details === "object" && "authenticationErrorDetail" in details
+            ? details.authenticationErrorDetail
+            : undefined;
+        checkExpiry(operation);
+        if (
+          code === "ExpiredAuthenticationToken" ||
+          ((code === "InvalidAuthenticationInfo" || code === "AuthenticationFailed") &&
+            typeof detail === "string" &&
+            /expired|expiry .*current/i.test(detail)) ||
+          (code === "AuthenticationFailed" && /expired|expiry .*current/i.test(error.message))
+        )
+          throw fail("expired", operation, status, code);
+        if (status === 404) throw fail("not_found", operation, status, code);
+        if (status === 401 || code === "AuthenticationFailed")
+          throw fail("unauthenticated", operation, status, code);
+        if (status === 403) throw fail("forbidden", operation, status, code);
+        throw fail("unavailable", operation, status, code);
+      }
       async function run<T>(
         operation: string,
         signal: AbortSignal | undefined,
@@ -243,33 +292,45 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         try {
           return await call();
         } catch (error) {
-          if (signal?.aborted) throw signal.reason;
-          if (idleCause(error))
-            throw fail("unavailable", operation, undefined, undefined, idleTimeoutMs);
-          if (error instanceof StoreError) {
-            if (federated && error.kind === "expired") throw fail("expired", operation);
-            throw error;
+          return mapError(operation, signal, error);
+        }
+      }
+      /** List Blobs reports ETags bare and HEAD quoted; the quoted form is the one a condition sends. */
+      const quoted = (etag: string | undefined) =>
+        etag === undefined || etag === "" ? undefined : /^(W\/)?"/.test(etag) ? etag : `"${etag}"`;
+      const writeIdentity = (
+        properties: { lastModified?: Date; etag?: string },
+        operation: string,
+      ) => {
+        const modifiedAt = properties.lastModified?.getTime();
+        const etag = quoted(properties.etag);
+        if (modifiedAt === undefined || !Number.isFinite(modifiedAt) || !etag)
+          throw fail("unavailable", operation);
+        return { modifiedAt, etag };
+      };
+      async function* blobs(signal: AbortSignal | undefined) {
+        const names = `${prefix}/`;
+        signal?.throwIfAborted();
+        const pages = client.listBlobsFlat({ prefix: names }).byPage({ maxPageSize: 5000 });
+        const pager = pages[Symbol.asyncIterator]();
+        try {
+          for (;;) {
+            signal?.throwIfAborted();
+            checkExpiry("list");
+            let next: Awaited<ReturnType<typeof pager.next>>;
+            try {
+              next = await pager.next();
+            } catch (error) {
+              return mapError("list", signal, error);
+            }
+            if (next.done) return;
+            for (const item of next.value.segment.blobItems) {
+              const hash = item.name.slice(names.length);
+              if (item.name.startsWith(names) && /^[0-9a-f]{64}$/.test(hash)) yield { hash, item };
+            }
           }
-          if (!sdk.isRestError(error)) throw fail("unavailable", operation);
-          const { statusCode: status, code, details } = error;
-          const detail =
-            details && typeof details === "object" && "authenticationErrorDetail" in details
-              ? details.authenticationErrorDetail
-              : undefined;
-          checkExpiry(operation);
-          if (
-            code === "ExpiredAuthenticationToken" ||
-            ((code === "InvalidAuthenticationInfo" || code === "AuthenticationFailed") &&
-              typeof detail === "string" &&
-              /expired|expiry .*current/i.test(detail)) ||
-            (code === "AuthenticationFailed" && /expired|expiry .*current/i.test(error.message))
-          )
-            throw fail("expired", operation, status, code);
-          if (status === 404) throw fail("not_found", operation, status, code);
-          if (status === 401 || code === "AuthenticationFailed")
-            throw fail("unauthenticated", operation, status, code);
-          if (status === 403) throw fail("forbidden", operation, status, code);
-          throw fail("unavailable", operation, status, code);
+        } finally {
+          await pager.return?.();
         }
       }
       /** Hands a download's body on as a web stream that fails with the abort's reason or an idle-timeout error. */
@@ -373,12 +434,92 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             body.destroy();
           }
         });
+      const sasPermissions = answer.kind === "sas" ? sasToken(answer.token) : undefined;
+      const credentialSaid = (allowed: boolean) => ({
+        state: allowed ? ("allowed" as const) : ("denied" as const),
+        learnedBy: "credential" as const,
+      });
       return {
+        shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
         async describe() {
           return {
             identity,
             auth: answer.kind,
             expiresAt: expiry === undefined ? undefined : new Date(expiry),
+            operations:
+              answer.kind === "accountKey"
+                ? { share: credentialSaid(true) }
+                : answer.kind === "sas"
+                  ? {
+                      share: credentialSaid(false),
+                      ...(sasPermissions === undefined
+                        ? {}
+                        : {
+                            list: credentialSaid(sasPermissions.includes("l")),
+                            remove: credentialSaid(sasPermissions.includes("d")),
+                          }),
+                    }
+                  : {},
+          };
+        },
+        async share(hash, { expiresInS, signal }) {
+          if (answer.kind === "sas") {
+            throw new StoreError(
+              "forbidden",
+              `A SAS token cannot sign a share link; share needs an accountKey or identity credential (share on ${store} as ${identity})`,
+              {
+                details: {
+                  store,
+                  operation: "share",
+                  identity,
+                  accepts: ["accountKey", "identity"],
+                },
+              },
+            );
+          }
+          if (!(await run("share", signal, () => blob(hash).exists({ abortSignal: signal })))) {
+            throw new StoreError("not_found", `The blob ${hash} is not in ${store}`, {
+              details: { store, operation: "share", identity, hash },
+            });
+          }
+          // The SAS carries its expiry in whole seconds; start from one so expiresAt matches the link.
+          const now = Math.floor(Date.now() / 1000) * 1000;
+          let granted = expiresInS;
+          let limited = false;
+          if (!federated && expiry !== undefined) {
+            const remaining = Math.floor((expiry - now) / 1000);
+            if (remaining < 1) throw fail("expired", "share");
+            if (remaining < expiresInS) {
+              granted = remaining;
+              limited = true;
+            }
+          }
+          const expiresOn = new Date(now + granted * 1000);
+          const values = {
+            containerName: container,
+            blobName: `${prefix}/${hash}`,
+            permissions: sdk.BlobSASPermissions.parse("r"),
+            expiresOn,
+          };
+          let sas: { toString(): string };
+          if (federated) {
+            const service = services.get(client);
+            if (!service) throw fail("unavailable", "share");
+            const key = await run("share", signal, () =>
+              service.getUserDelegationKey(new Date(now), expiresOn, { abortSignal: signal }),
+            );
+            sas = sdk.generateBlobSASQueryParameters(values, key, account);
+          } else {
+            sas = sdk.generateBlobSASQueryParameters(
+              values,
+              new sdk.StorageSharedKeyCredential(account, answer.accountKey ?? ""),
+            );
+          }
+          return {
+            url: `${blob(hash).url}?${sas.toString()}`,
+            expiresAt: expiresOn,
+            expiresInS: granted,
+            ...(limited ? { limitedBy: "credential" as const } : {}),
           };
         },
         has: (hash, { signal } = {}) =>
@@ -390,6 +531,59 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             });
             if (contentLength === undefined) throw new Error("The store reported no size");
             return { size: contentLength, modifiedAt: lastModified?.getTime() };
+          }),
+        async *list({ signal } = {}) {
+          for await (const { hash } of blobs(signal)) yield hash;
+        },
+        async *listEntries({ signal } = {}) {
+          for await (const { hash, item } of blobs(signal)) {
+            yield {
+              hash,
+              identity: writeIdentity(
+                { lastModified: item.properties.lastModified, etag: item.properties.etag },
+                "list",
+              ),
+              size: item.properties.contentLength,
+            };
+          }
+        },
+        remove: (hash, { signal } = {}) =>
+          run("remove", signal, async () => {
+            const { succeeded } = await blob(hash).deleteIfExists({
+              deleteSnapshots: "include",
+              abortSignal: signal,
+            });
+            return succeeded;
+          }),
+        removeIf: (hash, condition, { signal } = {}) =>
+          run("remove", signal, async (): Promise<RemoveResult> => {
+            let identity: ReturnType<typeof writeIdentity>;
+            try {
+              identity = writeIdentity(
+                await blob(hash).getProperties({ abortSignal: signal }),
+                "remove",
+              );
+            } catch (error) {
+              if (sdk.isRestError(error) && error.statusCode === 404)
+                return { status: "kept", reason: "missing" };
+              throw error;
+            }
+            const reason = checkRemoveCondition(identity, condition);
+            if (reason) return { status: "kept", reason };
+            try {
+              await blob(hash).delete({
+                abortSignal: signal,
+                deleteSnapshots: "include",
+                conditions: { ifMatch: identity.etag },
+              });
+            } catch (error) {
+              if (sdk.isRestError(error)) {
+                if (error.statusCode === 412) return { status: "kept", reason: "changed" };
+                if (error.statusCode === 404) return { status: "kept", reason: "missing" };
+              }
+              throw error;
+            }
+            return { status: "removed" };
           }),
         getStream,
         getRange,

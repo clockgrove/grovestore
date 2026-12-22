@@ -116,7 +116,7 @@ Keep secrets and signed URLs out of `message` and `details`.
 ## 4. Ask for credentials and use the given fetch
 
 - Need a secret? Call `await context.credential({ accepts: ["bearer"], operations: ["get", "has", "put"] })` in `open`. It returns the first answer from the caller's sources. Throw `unauthenticated` when it is `undefined`. Do not read environment variables or take secrets from the URI: the caller decides where secrets live.
-- Speak HTTP? Use `context.fetch`, not the global, so tests and proxies can replace it. It fails a request that moves no bytes for `context.idleTimeoutMs` (default 30 s) with `unavailable`; a client of your own should honour that value.
+- Speak HTTP? Use `context.fetch`, not the global, so tests and proxies can replace it. It fails a request that moves no bytes for `context.idleTimeoutMs` (default 30 s) with `unavailable`; a client of your own should honour that value. `context.maxGetBytes` (unset means no limit) is the largest blob `get` may read into memory and the store applies it to `get`; an adapter with its own `getStream` lets the store stop reading early.
 - Throw a timeout as `unavailable` with `details.timeoutMs`. Let an abort through as the signal's reason: it is not a `StoreError`.
 - Need a vendor SDK? Import it inside `open`, so apps that never use the scheme never load it.
 

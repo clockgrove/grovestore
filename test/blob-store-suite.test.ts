@@ -81,6 +81,7 @@ test("the store suite passes the https adapter against a stubbed server", async 
     "stream mismatch",
     "upload in progress",
     "broken upload",
+    "put unhashed",
     "abort put stream",
     "abort list",
   ]);
@@ -109,6 +110,7 @@ test("the https suite skips the checks that need seeding when nothing can place 
     "stream mismatch",
     "upload in progress",
     "broken upload",
+    "put unhashed",
     "get stream",
     "range",
     "files",
