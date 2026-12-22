@@ -360,6 +360,34 @@ function checkHash(hash: unknown): string {
   return hash;
 }
 
+const HASH_ANY_CASE = /^[0-9a-f]{64}$/i;
+const HEX_PREFIXED = /^sha256:([0-9a-f]{64})$/i;
+
+/** Reads a sha256 hash as hex, `sha256:<hex>` or `sha256-<base64>` and returns 64 lowercase hex characters. */
+export function parseHash(text: string): string {
+  if (typeof text === "string") {
+    if (HASH_ANY_CASE.test(text)) return text.toLowerCase();
+    const prefixed = HEX_PREFIXED.exec(text);
+    if (prefixed?.[1]) return prefixed[1].toLowerCase();
+    if (/^sha256-/i.test(text)) {
+      const encoded = text.slice(7);
+      if (/^[A-Za-z0-9+/]{43}=$/.test(encoded)) {
+        const binary = atob(encoded);
+        if (binary.length === 32 && btoa(binary) === encoded) {
+          let hex = "";
+          for (let i = 0; i < 32; i++) hex += binary.charCodeAt(i).toString(16).padStart(2, "0");
+          return hex;
+        }
+      }
+    }
+  }
+  throw new StoreError(
+    "invalid_input",
+    "A hash is 64 hex characters, sha256:<64 hex characters> or sha256-<base64 of 32 bytes, padded>",
+    { details: { hash: text } },
+  );
+}
+
 function wrapBackend(error: unknown): StoreError {
   if (isStoreError(error)) return error;
   const message = error instanceof Error ? error.message : String(error);
