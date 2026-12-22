@@ -25,6 +25,7 @@ export type {
   CredentialRequest,
   CredentialSource,
   LearnedBy,
+  ListOptions,
   OpenBlobStoreOptions,
   OperationReport,
   OperationState,
