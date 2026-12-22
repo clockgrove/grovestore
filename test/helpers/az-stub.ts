@@ -23,6 +23,7 @@ export async function azStub(t: TestContext) {
     sig: "",
     condition: "",
   };
+  const modified = new Map<string, Date>();
   let id = 0;
   async function save(bytes: Uint8Array): Promise<Block> {
     const path = join(dir, String(id++));
@@ -83,12 +84,14 @@ export async function azStub(t: TestContext) {
             committed.push(block);
           }
           objects.set(key, committed);
+          modified.set(key, new Date());
           state.commits++;
         }
         return { request, headers, status: 201 };
       }
       if (!blocks) return fail(404, "BlobNotFound");
       headers.set("content-length", String(blocks.reduce((n, b) => n + b.size, 0)));
+      headers.set("last-modified", (modified.get(key) ?? new Date(0)).toUTCString());
       headers.set("etag", '"1"');
       return {
         request,
@@ -102,7 +105,9 @@ export async function azStub(t: TestContext) {
     transport,
     state,
     async place(hash: string, bytes: Uint8Array) {
-      objects.set(`/container/pre/sha256/${hash}`, [await save(bytes)]);
+      const key = `/container/pre/sha256/${hash}`;
+      objects.set(key, [await save(bytes)]);
+      modified.set(key, new Date());
     },
   };
 }

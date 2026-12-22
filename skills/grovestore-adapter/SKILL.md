@@ -68,6 +68,7 @@ console.log(failed.length, report.passed); // 0 true
 | `putStream(hash, source, { size })`          | Call `source()` for the body. See below.                                                               |
 | `getStream(hash)`                            | A web stream. Throw `not_found` before returning it.                                                   |
 | `list()`                                     | Hashes only. Page through all of them and skip other files.                                            |
+| `stat(hash)`                                 | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
 | `listEntries()`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither.                             |
 | `remove(hash)`                               | `true` when removed, `false` when there was none.                                                      |
 | `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.            |
@@ -115,6 +116,8 @@ Keep secrets and signed URLs out of `message` and `details`.
 - Need a vendor SDK? Import it inside `open`, so apps that never use the scheme never load it.
 
 ## 5. Prove it
+
+`runStoreSuite` also checks `stat` sizes, `not_found` for an absent blob, and any `size` that `listEntries` gives.
 
 Run `runStoreSuite` in the project's own tests, as above, against an empty store it may write to. It needs no test framework. Assert `report.passed`, and print the failed checks' `name` and `error` when it is false.
 

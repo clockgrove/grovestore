@@ -101,9 +101,18 @@ export interface WriteIdentity {
   generation?: string;
 }
 
+export interface BlobStat {
+  /** The blob's length in bytes. */
+  size: number;
+  /** Unix milliseconds of the last write, at the precision the store reports; absent when the store does not say. */
+  modifiedAt?: number;
+}
+
 export interface StoreEntry {
   hash: string;
   identity: WriteIdentity;
+  /** The blob's length in bytes, where the store lists it. */
+  size?: number;
 }
 
 export type RemoveCondition = { notWrittenAfter: number } | { unchangedSince: WriteIdentity };
@@ -153,6 +162,8 @@ export interface BlobStore {
   put(bytes: Uint8Array): Promise<string>;
   get(hash: string): Promise<Uint8Array>;
   has(hash: string): Promise<boolean>;
+  /** The blob's size and, where the store keeps it, its write time, read without the blob; an absent blob fails not_found. */
+  stat(hash: string): Promise<BlobStat>;
   /** Hashes while it sends; a stream that differs from `hash` or `size` fails hash_mismatch and leaves nothing under the key. */
   putStream(
     hash: string,
@@ -184,6 +195,9 @@ export interface StoreBackend {
   get(hash: string): Promise<Uint8Array>;
   has(hash: string): Promise<boolean>;
   put?(hash: string, bytes: Uint8Array): Promise<void>;
+  /** Answers from metadata, never reads the blob; throws not_found for an absent blob.
+   * A backend without it gets stat from the registry, which reads the blob. */
+  stat?(hash: string): Promise<BlobStat>;
   /** The streams `source` returns are already verified by the registry: they error (hash_mismatch) at their end,
    * holding back their last chunk until the hash and size check out, so a write that ends cleanly is the right bytes.
    * The backend must make nothing visible under the key unless the stream ended cleanly. */
@@ -646,6 +660,30 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
     async has(hash) {
       checkHash(hash);
       return learn("has", () => guarded(() => backend.has(hash)));
+    },
+    async stat(hash) {
+      checkHash(hash);
+      if (!backend.stat) {
+        const reader = (await store.getStream(hash)).getReader();
+        let size = 0;
+        for (let next = await reader.read(); !next.done; next = await reader.read())
+          size += next.value.byteLength;
+        return { size };
+      }
+      const reported = await learn("has", () => guarded(() => backend.stat!.call(backend, hash)));
+      const { size, modifiedAt } = reported ?? ({} as Partial<BlobStat>);
+      if (
+        !Number.isSafeInteger(size) ||
+        (size as number) < 0 ||
+        (modifiedAt !== undefined && !Number.isFinite(modifiedAt))
+      ) {
+        throw new StoreError("unavailable", "The store reported an invalid size or write time", {
+          details: { operation: "stat", hash, size, modifiedAt },
+        });
+      }
+      return modifiedAt === undefined
+        ? { size: size as number }
+        : { size: size as number, modifiedAt };
     },
   };
 

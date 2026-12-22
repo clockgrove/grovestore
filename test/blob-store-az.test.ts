@@ -267,3 +267,21 @@ test("az does not send a large blob the container holds", async (t) => {
     kind: "hash_mismatch",
   });
 });
+
+test("az stat gives a blob's length and write time without downloading it", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const bytes = new Uint8Array(1234).fill(3);
+  const before = Date.now() - 2000;
+  const hash = await store.put(bytes);
+  const sent = stub.state.sent;
+  const info = await store.stat(hash);
+  assert.equal(info.size, bytes.length);
+  assert.ok(info.modifiedAt !== undefined && info.modifiedAt >= before);
+  assert.equal(stub.state.sent, sent);
+});
+
+test("az stat of an absent blob is not_found", async (t) => {
+  const store = await open(await azStub(t));
+  await assert.rejects(store.stat("0".repeat(64)), { kind: "not_found" });
+});

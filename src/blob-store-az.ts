@@ -231,6 +231,12 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
           };
         },
         has: (hash) => run("has", () => blob(hash).exists()),
+        stat: (hash) =>
+          run("stat", async () => {
+            const { contentLength, lastModified } = await blob(hash).getProperties();
+            if (contentLength === undefined) throw new Error("The store reported no size");
+            return { size: contentLength, modifiedAt: lastModified?.getTime() };
+          }),
         getStream,
         async get(hash) {
           return collect(await getStream(hash));
