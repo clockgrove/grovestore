@@ -8,7 +8,7 @@ license: MIT
 
 An adapter is a `scheme` and an `open(uri, context)` that returns a backend: a few methods that move bytes. The store wraps the backend with hash checks, typed errors, streaming and `describe()`. So keep the backend thin and let `runStoreSuite` prove it.
 
-GroveStore needs Node 26 or later and ESM. First check that a built-in does not already do the job. `s3` takes an `endpoint` for R2, and `https` reads any host with the `<base>/sha256/<hash>` layout.
+GroveStore needs Node 24 or later and ESM. First check that a built-in does not already do the job. `s3` takes an `endpoint` for R2, and `https` reads any host with the `<base>/sha256/<hash>` layout.
 
 ## 1. Write the backend
 
