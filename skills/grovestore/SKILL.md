@@ -48,7 +48,7 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | a file on disk                         | `putFile(path)`                                  | flat           |
 | small bytes in memory                  | `put(bytes)`                                     | the whole blob |
 | a stream, with its hash and size known | `putStream(hash, stream, { size })`              | flat           |
-| a stream whose hash you do not know    | write a temporary file, `putFile`                | flat           |
+| a stream whose hash you do not know    | `putStreamUnhashed(stream, { maxSize?, tempDir? })`: `{ hash, size }` | flat; needs disk in `tempDir` |
 | a hash, and want a file                | `getFile(hash, path)`                            | flat           |
 | a hash, and want to pipe it            | `getStream(hash)`                                | flat           |
 | a hash, and want only part of it       | `getRangeUnverified?(hash, { offset, length? })` | flat           |
@@ -63,7 +63,7 @@ Streams are web `ReadableStream`s. `pipeline` from `node:stream/promises` takes 
 
 ## Accept uploads and serve them over HTTP
 
-A request body has no known hash, so it goes through a temporary file:
+A request body has no known hash, so it goes through a temporary file (`putStreamUnhashed(Readable.toWeb(req), { maxSize })` does this for you):
 
 ```ts
 import { randomUUID } from "node:crypto";
