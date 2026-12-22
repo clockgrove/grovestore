@@ -19,7 +19,7 @@
 
 The path is an optional prefix. Blobs are at `<prefix>/sha256/<hash>`, so a public address for the same bucket is also an `https` store.
 
-Name the S3 region: without it the store uses `us-east-1`. The `s3` options are `endpoint`, `region` and `forcePathStyle`; any other fails `invalid_input`.
+Name the S3 region: without it the store uses `us-east-1`. The `s3` options are `endpoint`, `region`, `forcePathStyle` and `conditionalWrites`; any other fails `invalid_input`. Set `conditionalWrites=false` for an S3-compatible service whose writes fail 501 or 400 on `If-None-Match`: the store then checks with a HEAD before each upload, so a write that races another of the same blob can replace the object instead of leaving it.
 
 Install the SDK for the store:
 

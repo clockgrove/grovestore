@@ -130,6 +130,8 @@ export class S3Stub {
   versioning: "Enabled" | "Suspended" | undefined;
   callerArn = "arn:aws:iam::123456789012:user/stub-caller";
   pageSize = 1000;
+  /** A PutObject or CompleteMultipartUpload that carries if-none-match answers 501, as some S3-compatible services do. */
+  rejectConditionalWrites = false;
   readonly metadata = { handlerProtocol: "http/1.1" };
   #scripts = new Map<string, Scripted[]>();
   #failing = new Map<string, Scripted>();
@@ -414,6 +416,13 @@ export class S3Stub {
         );
       }
       case "PutObject": {
+        if (this.rejectConditionalWrites && headers["if-none-match"] !== undefined) {
+          return this.#error(
+            501,
+            "NotImplemented",
+            "A header you provided implies functionality that is not implemented",
+          );
+        }
         if (headers["if-none-match"] === "*" && this.objects.has(key)) {
           return this.#error(
             412,
@@ -499,6 +508,13 @@ export class S3Stub {
         const upload = this.uploads.get(query.uploadId ?? "");
         if (!upload)
           return this.#error(404, "NoSuchUpload", "The specified upload does not exist.");
+        if (this.rejectConditionalWrites && headers["if-none-match"] !== undefined) {
+          return this.#error(
+            501,
+            "NotImplemented",
+            "A header you provided implies functionality that is not implemented",
+          );
+        }
         if (headers["if-none-match"] === "*" && this.objects.has(key)) {
           return this.#error(
             412,
