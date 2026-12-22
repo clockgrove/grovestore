@@ -323,12 +323,30 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
       const Fixed = (globalThis as { FixedLengthStream?: new (size: number) => TransformStream })
         .FixedLengthStream;
       if (Fixed) {
-        await write(
-          hash,
-          () => source().pipeThrough(new Fixed(options.size)) as ReadableStream,
-          options.size,
-          options,
-        );
+        // A source that fails (wrong bytes, a broken read) fails the write with its own error, not the binding's.
+        let failed: { error: unknown } | undefined;
+        const watched = () => {
+          const reader = source().getReader();
+          return new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              try {
+                const { done, value } = await reader.read();
+                if (done) controller.close();
+                else controller.enqueue(value);
+              } catch (error) {
+                failed = { error };
+                controller.error(error);
+              }
+            },
+            cancel: (reason) => reader.cancel(reason),
+          }).pipeThrough(new Fixed(options.size)) as ReadableStream;
+        };
+        try {
+          await write(hash, watched, options.size, options);
+        } catch (error) {
+          if (failed && !options.signal?.aborted) throw failed.error;
+          throw error;
+        }
         return;
       }
       const bytes = await collect(source(), options.signal);

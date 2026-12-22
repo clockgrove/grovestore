@@ -1006,6 +1006,11 @@ export function usePlatform(next: { adapters: () => StoreAdapter[]; files?: Loca
   platform = next;
 }
 
+/** Whether this runtime has a file system for putFile, getFile and a put of a stream; the suite skips their checks without one. */
+export function hasLocalFiles(): boolean {
+  return platform.files !== undefined;
+}
+
 function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
   if (!platform.files) {
     throw new StoreError(
