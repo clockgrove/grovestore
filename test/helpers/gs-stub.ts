@@ -100,8 +100,8 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       body.pipe(res);
     } else {
       res.writeHead(200, { "Content-Type": "application/json" });
-      const { size } = await stat(join(dir, hash));
-      res.end(JSON.stringify({ size: String(size) }));
+      const { size, mtime } = await stat(join(dir, hash));
+      res.end(JSON.stringify({ size: String(size), updated: mtime.toISOString() }));
     }
   }
   const server = createServer((req, res) => {
