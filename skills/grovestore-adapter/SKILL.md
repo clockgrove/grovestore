@@ -20,10 +20,10 @@ import type { StoreAdapter } from "@clockgrove/grovestore";
 
 const stores = new Map<string, Map<string, Uint8Array>>();
 
-const memoryAdapter: StoreAdapter = {
-  scheme: "memory",
+const mapAdapter: StoreAdapter = {
+  scheme: "map",
   open(uri) {
-    if (!uri.host) throw new StoreError("invalid_input", "Expected memory://<name>");
+    if (!uri.host) throw new StoreError("invalid_input", "Expected map://<name>");
     const blobs = stores.get(uri.host) ?? new Map<string, Uint8Array>();
     stores.set(uri.host, blobs);
     return {
@@ -31,7 +31,7 @@ const memoryAdapter: StoreAdapter = {
       async get(hash) {
         const bytes = blobs.get(hash);
         if (!bytes) throw new StoreError("not_found", "The store has no blob with that hash");
-        return bytes;
+        return bytes.slice();
       },
       has: async (hash) => blobs.has(hash),
       async put(hash, bytes) {
@@ -45,12 +45,12 @@ const memoryAdapter: StoreAdapter = {
   },
 };
 
-const store = await openBlobStore("memory://scratch", { adapters: [memoryAdapter] });
+const store = await openBlobStore("map://scratch", { adapters: [mapAdapter] });
 console.log(await store.has(await store.put(new Uint8Array([1])))); // true
 
 const report = await runStoreSuite({
-  adapter: memoryAdapter,
-  uri: "memory://suite",
+  adapter: mapAdapter,
+  uri: "map://suite",
   place: async (hash, bytes) => {
     stores.get("suite")?.set(hash, bytes);
   },
@@ -72,11 +72,11 @@ console.log(failed.length, report.passed); // 0 true
 | `stat(hash)`                                 | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
 | `listEntries(options?)`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither. `listEntries` honours `after` like `list`. |
 | `remove(hash)`                               | `true` when removed, `false` when there was none.                                                                                                                                                                                  |
-| `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.                                                                                                                                        |
+| `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life. Set `shareResponseHeaders: true` to also get `contentType` and `contentDisposition`; without it a share asking for them fails `unsupported`.                                                                                                                                        |
 
-`removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter.
+`removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter. A caller's `put` or `putStream` may pass `refresh: true` in `options`: a backend with `removeIf` should then make a held blob's write time current, or document that its puts always do.
 
-Every method also gets a trailing `options` with the caller's `signal` (`putStream` gets `{ size, signal }`, `share` gets `{ expiresInS, signal }`). Ignoring it is safe: the store rejects an aborted call with the signal's reason itself and errors the stream `source()` hands you, so a conforming backend never commits an aborted write, and adapters written for 1.1 work unchanged. Read `options.signal` to stop work early, such as passing it to a client.
+Every method also gets a trailing `options` with the caller's `signal` (`putStream` gets `{ size, signal }`, `share` gets `{ expiresInS, signal }`, plus `contentType` and `contentDisposition` with `shareResponseHeaders`). Ignoring it is safe: the store rejects an aborted call with the signal's reason itself and errors the stream `source()` hands you, so a conforming backend never commits an aborted write, and adapters written for 1.1 work unchanged. Read `options.signal` to stop work early, such as passing it to a client.
 
 The store validates hashes, computes them on `put`, verifies every read and strips credentials from URIs. Do not repeat that work.
 
@@ -147,7 +147,7 @@ If a check fails, fix the adapter:
 
 ## Register it
 
-An adapter meant for Cloudflare Workers or another runtime with no file system must not import `node:fs` or `node:fs/promises`. Open it through `@clockgrove/grovestore/core`, which registers `https` and `s3`.
+An adapter meant for Cloudflare Workers or another runtime with no file system must not import `node:fs` or `node:fs/promises`. Open it through `@clockgrove/grovestore/core`, which registers `https`, `memory` and `s3`.
 
 Pass it per store with `openBlobStore(uri, { adapters: [myAdapter] })`, or once with `new StoreRegistry().registerAdapter(myAdapter)`. An adapter with a built-in's scheme replaces it.
 

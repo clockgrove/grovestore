@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { httpsAdapter } from "./blob-store-https.ts";
+import { memoryAdapter } from "./blob-store-memory.ts";
 import { s3Adapter } from "./blob-store-s3.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 
@@ -77,9 +78,23 @@ export interface CallOptions {
 /** How long, in milliseconds, a request may send and receive no bytes before it fails when no `idleTimeoutMs` is given. */
 export const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
 
+/** Whether a browser shows the file in the page or saves it. */
+export type ShareDisposition = "inline" | "attachment";
+
 export interface ShareOptions extends CallOptions {
   /** How long the link should last, in seconds: a positive safe integer. */
   expiresInS: number;
+  /** The Content-Type the link answers with, e.g. `image/png`. */
+  contentType?: string;
+  /** The name a browser shows or saves the file under, sent in Content-Disposition. */
+  fileName?: string;
+  /** Whether the link shows the file inline or saves it as an attachment; `attachment` when only `fileName` is given. */
+  disposition?: ShareDisposition;
+}
+
+export interface BackendShareOptions extends ShareOptions {
+  /** The Content-Disposition value the store built from disposition and fileName; present only when either was given. */
+  contentDisposition?: string;
 }
 
 /** A time-limited link another party can read a blob from. */
@@ -92,7 +107,12 @@ export interface SharedLink {
   limitedBy?: "credential";
 }
 
-export interface PutStreamOptions extends CallOptions {
+export interface PutOptions extends CallOptions {
+  /** When the store already holds the blob, make its write time current so a sweep with removeIf({ notWrittenAfter }) keeps it; off by default (on a versioned bucket it adds a version). */
+  refresh?: boolean;
+}
+
+export interface PutStreamOptions extends PutOptions {
   /** The exact number of bytes the stream carries. */
   size: number;
 }
@@ -146,6 +166,11 @@ function checkedCondition(condition: RemoveCondition): RemoveCondition {
   });
 }
 
+/** Whether a put asks for a refresh: only `refresh: true` does, and any other value is ignored, as before. */
+export function wantsRefresh(options: PutOptions | undefined): boolean {
+  return options?.refresh === true;
+}
+
 export function checkRemoveCondition(
   current: WriteIdentity,
   condition: RemoveCondition,
@@ -177,7 +202,7 @@ export interface RangeRead {
 export interface BlobStore {
   readonly uri: string;
   describe(options?: CallOptions): Promise<StoreDescription>;
-  put(bytes: Uint8Array, options?: CallOptions): Promise<string>;
+  put(bytes: Uint8Array, options?: PutOptions): Promise<string>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
   has(hash: string, options?: CallOptions): Promise<boolean>;
   /** The blob's size and, where the store keeps it, its write time, read without the blob; an absent blob fails not_found. */
@@ -200,7 +225,7 @@ export interface BlobStore {
     options?: CallOptions,
   ): Promise<ReadableStream<Uint8Array>>;
   /** Reads the file, stores it and returns its hash. */
-  putFile(path: string, options?: CallOptions): Promise<string>;
+  putFile(path: string, options?: PutOptions): Promise<string>;
   /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
   getFile(hash: string, path: string, options?: CallOptions): Promise<void>;
   list?(options?: ListOptions): AsyncIterable<string>;
@@ -221,7 +246,7 @@ export interface StoreBackend {
   }>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
   has(hash: string, options?: CallOptions): Promise<boolean>;
-  put?(hash: string, bytes: Uint8Array, options?: CallOptions): Promise<void>;
+  put?(hash: string, bytes: Uint8Array, options?: PutOptions): Promise<void>;
   /** Answers from metadata, never reads the blob; throws not_found for an absent blob.
    * A backend without it gets stat from the registry, which reads the blob. */
   stat?(hash: string, options?: CallOptions): Promise<BlobStat>;
@@ -246,11 +271,13 @@ export interface StoreBackend {
   listEntries?(options?: ListOptions): AsyncIterable<StoreEntry>;
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
   remove?(hash: string, options?: CallOptions): Promise<boolean>;
-  share?(hash: string, options: ShareOptions): Promise<SharedLink>;
+  share?(hash: string, options: BackendShareOptions): Promise<SharedLink>;
   /** The longest link, in seconds, the backend can sign. */
   shareMaxExpiresInS?: number;
   /** Set when list and listEntries honour `after` and yield hashes in ascending order. */
   resumesList?: boolean;
+  /** Set when share signs contentType and contentDisposition into its links; without it the store refuses those options with unsupported. */
+  shareResponseHeaders?: boolean;
 }
 
 export interface CredentialRequest {
@@ -857,7 +884,7 @@ export interface LocalFiles {
 
 // A function, not a constant: the adapter modules import this one.
 let platform: { adapters: () => StoreAdapter[]; files?: LocalFiles } = {
-  adapters: () => [httpsAdapter, s3Adapter],
+  adapters: () => [httpsAdapter, memoryAdapter, s3Adapter],
 };
 
 /** Installs the runtime's built-in adapters and file access; called once by blob-store.ts on Node. */
@@ -883,6 +910,7 @@ type Sender = (
   open: StreamSource,
   size: number,
   signal: AbortSignal | undefined,
+  refresh?: boolean,
 ) => Promise<void>;
 
 const senders = new WeakMap<object, Sender>();
@@ -894,10 +922,11 @@ export async function sendReopenable(
   open: StreamSource,
   size: number,
   signal: AbortSignal | undefined,
+  refresh?: boolean,
 ): Promise<void> {
   const sender = senders.get(store);
   if (!sender) throw new TypeError("The store was not opened by a StoreRegistry");
-  await sender(hash, open, size, signal);
+  await sender(hash, open, size, signal, refresh);
 }
 
 export function tooLarge(hash: string, max: number): StoreError {
@@ -943,8 +972,9 @@ function wrapBackendAsStore(
     source: StreamSource,
     size: number,
     signal: AbortSignal | undefined,
+    refresh?: boolean,
   ): Promise<void> {
-    const options = { size, signal };
+    const options = { size, signal, ...(refresh ? { refresh: true } : {}) };
     await settleWrite(signal, async () => {
       if (backend.putStream) {
         const putStream = backend.putStream;
@@ -954,7 +984,12 @@ function wrapBackendAsStore(
       const put = backend.put;
       if (!put) return;
       await learn("put", () =>
-        guarded(async () => put.call(backend, hash, await collect(source()), { signal })),
+        guarded(async () =>
+          put.call(backend, hash, await collect(source()), {
+            signal,
+            ...(refresh ? { refresh: true } : {}),
+          }),
+        ),
       );
     });
   }
@@ -1050,6 +1085,7 @@ function wrapBackendAsStore(
     async put(bytes, options) {
       const signal = options?.signal;
       throwIfAborted(signal);
+      const refresh = wantsRefresh(options);
       requireWrite();
       if (!(bytes instanceof Uint8Array)) {
         throw new StoreError("invalid_input", "put takes a Uint8Array", {
@@ -1060,7 +1096,11 @@ function wrapBackendAsStore(
       if (backend.put) {
         const put = backend.put;
         await settleWrite(signal, () =>
-          learn("put", () => guarded(() => put.call(backend, hash, bytes, { signal }))),
+          learn("put", () =>
+            guarded(() =>
+              put.call(backend, hash, bytes, { signal, ...(refresh ? { refresh: true } : {}) }),
+            ),
+          ),
         );
       } else {
         await send(
@@ -1071,6 +1111,7 @@ function wrapBackendAsStore(
               : bytesStream(bytes),
           bytes.length,
           signal,
+          refresh,
         );
       }
       return hash;
@@ -1079,6 +1120,7 @@ function wrapBackendAsStore(
       const signal = options?.signal;
       throwIfAborted(signal);
       checkHash(hash);
+      const refresh = wantsRefresh(options);
       const size = options?.size;
       if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
         throw new StoreError("invalid_input", "putStream takes a size, a non-negative integer", {
@@ -1111,6 +1153,7 @@ function wrapBackendAsStore(
         },
         size,
         signal,
+        refresh,
       );
       return hash;
     },
@@ -1119,6 +1162,7 @@ function wrapBackendAsStore(
       const signal = options?.signal;
       throwIfAborted(signal);
       const files = requireFiles("putFile");
+      const refresh = wantsRefresh(options);
       requireWrite();
       let size: number;
       let hash: string;
@@ -1144,6 +1188,7 @@ function wrapBackendAsStore(
           ),
         size,
         signal,
+        refresh,
       );
       return hash;
     },
@@ -1464,6 +1509,7 @@ function wrapBackendAsStore(
           details: { operation: "share", expiresInS },
         });
       }
+      const response = checkShareResponseOptions(options, backend.shareResponseHeaders === true);
       const max = backend.shareMaxExpiresInS;
       if (max !== undefined && expiresInS > max) {
         throw new StoreError(
@@ -1474,15 +1520,93 @@ function wrapBackendAsStore(
           },
         );
       }
+      const forBackend: BackendShareOptions = { expiresInS, signal: options.signal, ...response };
       return raceAbort(options.signal, () =>
-        learn("share", () => guarded(() => share.call(backend, hash, options))),
+        learn("share", () => guarded(() => share.call(backend, hash, forBackend))),
       );
     };
   }
-  senders.set(store, (hash, open, size, signal) =>
-    send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal),
+  senders.set(store, (hash, open, size, signal, refresh) =>
+    send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal, refresh),
   );
   return store;
+}
+
+const SHARE_OPTION_KEYS = new Set([
+  "expiresInS",
+  "signal",
+  "contentType",
+  "fileName",
+  "disposition",
+]);
+const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+const QUOTED = '"(?:[\\t\\x20\\x21\\x23-\\x5B\\x5D-\\x7E]|\\\\[\\t\\x20-\\x7E])*"';
+const MEDIA_TYPE = new RegExp(
+  `^${TOKEN}/${TOKEN}(?:[ \\t]*;[ \\t]*${TOKEN}=(?:${TOKEN}|${QUOTED}))*$`,
+);
+
+/** The Content-Disposition value for a link: the type, and a file name as an ASCII fallback plus an RFC 8187 form. */
+export function contentDispositionFor(
+  disposition: ShareDisposition | undefined,
+  fileName?: string,
+): string {
+  const type = disposition ?? "attachment";
+  if (fileName === undefined) return type;
+  let fallback = "";
+  for (const char of fileName) {
+    const code = char.codePointAt(0) as number;
+    fallback +=
+      code < 0x20 || code > 0x7e || char === '"' || char === "\\" || char === "%" ? "_" : char;
+  }
+  const ext = encodeURIComponent(fileName).replace(
+    /[!'()*]/g,
+    (c) => `%${(c.codePointAt(0) as number).toString(16).toUpperCase()}`,
+  );
+  return `${type}; filename="${fallback}"; filename*=UTF-8''${ext}`;
+}
+
+function checkShareResponseOptions(
+  options: ShareOptions,
+  supported: boolean,
+): Pick<BackendShareOptions, "contentType" | "fileName" | "disposition" | "contentDisposition"> {
+  const bad = (option: string, message: string) =>
+    new StoreError("invalid_input", message, { details: { operation: "share", option } });
+  for (const key of Object.keys(options)) {
+    if (!SHARE_OPTION_KEYS.has(key)) throw bad(key, `share takes no option ${key}`);
+  }
+  const { contentType, fileName, disposition } = options;
+  if (
+    contentType !== undefined &&
+    (typeof contentType !== "string" || !MEDIA_TYPE.test(contentType))
+  ) {
+    throw bad("contentType", "share takes contentType, a media type such as image/png");
+  }
+  if (
+    fileName !== undefined &&
+    (typeof fileName !== "string" || fileName === "" || !fileName.isWellFormed())
+  ) {
+    throw bad("fileName", "share takes fileName, a non-empty well-formed string");
+  }
+  if (disposition !== undefined && disposition !== "inline" && disposition !== "attachment") {
+    throw bad("disposition", 'share takes disposition "inline" or "attachment"');
+  }
+  const given = (["contentType", "fileName", "disposition"] as const).filter(
+    (key) => options[key] !== undefined,
+  );
+  if (given.length === 0) return {};
+  if (!supported) {
+    throw new StoreError("unsupported", `this store cannot set ${given[0]} on a shared link`, {
+      details: { operation: "share", option: given[0] },
+    });
+  }
+  return {
+    ...(contentType === undefined ? {} : { contentType }),
+    ...(fileName === undefined ? {} : { fileName }),
+    ...(disposition === undefined ? {} : { disposition }),
+    ...(fileName === undefined && disposition === undefined
+      ? {}
+      : { contentDisposition: contentDispositionFor(disposition, fileName) }),
+  };
 }
 
 /** Opens stores by URI through registered adapters; credential sources are asked in registration order. */

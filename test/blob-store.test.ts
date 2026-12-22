@@ -191,16 +191,16 @@ describe("blob store", () => {
     });
   });
 
-  it("ships five adapters, and names them when refusing a scheme", async () => {
-    assert.deepEqual(new StoreRegistry().schemes(), ["az", "file", "gs", "https", "s3"]);
+  it("ships six adapters, and names them when refusing a scheme", async () => {
+    assert.deepEqual(new StoreRegistry().schemes(), ["az", "file", "gs", "https", "memory", "s3"]);
     await assert.rejects(openBlobStore("nowhere://bucket/prefix"), (e: unknown) => {
       assert.ok(e instanceof StoreError);
       assert.equal(e.kind, "unknown_scheme");
       assert.equal(
         e.message,
-        'No store adapter serves "nowhere"; available schemes: az, file, gs, https, s3',
+        'No store adapter serves "nowhere"; available schemes: az, file, gs, https, memory, s3',
       );
-      assert.deepEqual(e.details.schemes, ["az", "file", "gs", "https", "s3"]);
+      assert.deepEqual(e.details.schemes, ["az", "file", "gs", "https", "memory", "s3"]);
       return true;
     });
   });

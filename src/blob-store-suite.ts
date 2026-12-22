@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { contentDispositionFor } from "./blob-store-core.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 import {
   type BlobStore,
@@ -50,6 +51,9 @@ export function withStoreFaults(
           ? {}
           : { shareMaxExpiresInS: backend.shareMaxExpiresInS }),
         ...(backend.resumesList === undefined ? {} : { resumesList: backend.resumesList }),
+        ...(backend.shareResponseHeaders === undefined
+          ? {}
+          : { shareResponseHeaders: backend.shareResponseHeaders }),
         async describe(options) {
           check({ operation: "describe" });
           return backend.describe(options);
@@ -694,6 +698,39 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         await rejectsWith("invalid_input", "share with expiresInS 0", () =>
           share(hash, { expiresInS: 0 }),
         );
+        await rejectsWith("invalid_input", "share with an unknown option", () =>
+          share(hash, { expiresInS: 60, bogus: true } as never),
+        );
+        await rejectsWith("invalid_input", "share with disposition download", () =>
+          share(hash, { expiresInS: 60, disposition: "download" } as never),
+        );
+        const fileName = 'a "b"\nç.txt';
+        const typed = await share(hash, {
+          expiresInS: 60,
+          contentType: "text/plain; charset=utf-8",
+          fileName,
+          disposition: "attachment",
+        }).catch((error: unknown) => {
+          if (isStoreError(error) && error.kind === "unsupported") return undefined;
+          throw error;
+        });
+        if (typed) {
+          const answer = await (options.fetch ?? fetch)(typed.url);
+          assert(answer.ok, `reading the typed link gave status ${answer.status}`);
+          assert(
+            same(new Uint8Array(await answer.arrayBuffer()), bytes),
+            "the typed link served different bytes",
+          );
+          assert(
+            answer.headers.get("content-type") === "text/plain; charset=utf-8",
+            `the typed link answered content-type ${answer.headers.get("content-type")}`,
+          );
+          assert(
+            answer.headers.get("content-disposition") ===
+              contentDispositionFor("attachment", fileName),
+            `the typed link answered content-disposition ${answer.headers.get("content-disposition")}`,
+          );
+        }
         const max = (await store.describe()).operations.share.maxExpiresInS;
         if (typeof max === "number") {
           assert(

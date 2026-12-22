@@ -6,34 +6,23 @@ import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
-import {
-  AbortMultipartUploadCommand,
-  DeleteObjectCommand,
-  HeadObjectCommand,
-  ListMultipartUploadsCommand,
-  ListObjectsV2Command,
-  PutObjectCommand,
-  S3Client,
-} from "@aws-sdk/client-s3";
+import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { type CredentialSource, StoreRegistry } from "../src/blob-store.ts";
 import { s3Adapter } from "../src/blob-store-s3.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
+import { assertShareExpires, livePrefix, liveSkip, s3RemovePrefix } from "./helpers/live.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { MiB, measureRoundTrip } from "./helpers/memory.ts";
 
 // A live Cloudflare R2 bucket, named by the same R2_* variables as the README. The release suite sets
 // them; without them every test here skips. Each run writes only under its own prefix and removes it.
 const VARIABLES = ["R2_ACCOUNT_ID", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"];
-const missing = VARIABLES.filter((name) => !process.env[name]);
-const skip = missing.length > 0 ? `needs ${missing.join(", ")} for a live R2 bucket` : false;
+const skip = liveSkip(VARIABLES, "a live R2 bucket");
 
 const accountId = process.env.R2_ACCOUNT_ID ?? "";
 const bucket = process.env.R2_BUCKET ?? "";
 const endpoint = `https://${accountId}.r2.cloudflarestorage.com`;
-const run = process.env.GITHUB_RUN_ID
-  ? `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT ?? "1"}`
-  : "local";
-const prefix = `grovestore-ci/${run}-${process.platform}-${randomBytes(4).toString("hex")}`;
+const prefix = livePrefix();
 const MULTIPART_SIZE = 64 * MiB;
 
 const fromEnvironment: CredentialSource = {
@@ -71,50 +60,10 @@ before(() => {
   });
 });
 
-async function keysUnderPrefix(s3: S3Client): Promise<string[]> {
-  const keys: string[] = [];
-  let token: string | undefined;
-  do {
-    const page = await s3.send(
-      new ListObjectsV2Command({
-        Bucket: bucket,
-        Prefix: `${prefix}/`,
-        ...(token ? { ContinuationToken: token } : {}),
-      }),
-    );
-    for (const object of page.Contents ?? []) if (object.Key) keys.push(object.Key);
-    token = page.IsTruncated ? page.NextContinuationToken : undefined;
-  } while (token);
-  return keys;
-}
-
 // Runs after every test, passed or failed: deletes each object and unfinished upload under this
 // run's prefix, then fails if any object is still listed there.
 after(async () => {
-  const s3 = client;
-  if (!s3) return;
-  try {
-    const uploads = await s3.send(
-      new ListMultipartUploadsCommand({ Bucket: bucket, Prefix: `${prefix}/` }),
-    );
-    for (const upload of uploads.Uploads ?? []) {
-      if (!upload.Key || !upload.UploadId) continue;
-      await s3.send(
-        new AbortMultipartUploadCommand({
-          Bucket: bucket,
-          Key: upload.Key,
-          UploadId: upload.UploadId,
-        }),
-      );
-    }
-    for (const key of await keysUnderPrefix(s3)) {
-      await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
-    }
-    const left = await keysUnderPrefix(s3);
-    assert.deepEqual(left, [], `objects left under ${prefix}/ after cleanup`);
-  } finally {
-    s3.destroy();
-  }
+  if (client) await s3RemovePrefix(client, bucket, prefix);
 });
 
 test("the store suite passes the s3 adapter against a live R2 bucket", { skip }, async (t) => {
@@ -163,30 +112,7 @@ test("a multipart-size upload streams back and lands in a file from R2", { skip 
 test("a shared link reads the exact bytes from R2 and is refused once it expires", {
   skip,
 }, async () => {
-  const store = await openStore("share");
-  const bytes = randomBytes(4096);
-  const hash = await store.put(bytes);
-  assert.ok(store.share);
-
-  const long = await store.share(hash, { expiresInS: 300 });
-  assert.equal(long.expiresInS, 300);
-  assert.equal(long.limitedBy, undefined);
-  const read = await fetch(long.url);
-  assert.equal(read.status, 200);
-  assert.deepEqual(new Uint8Array(await read.arrayBuffer()), new Uint8Array(bytes));
-
-  const short = await store.share(hash, { expiresInS: 2 });
-  const early = await fetch(short.url);
-  assert.equal(early.status, 200);
-  assert.deepEqual(new Uint8Array(await early.arrayBuffer()), new Uint8Array(bytes));
-
-  // Wait past the expiry with a margin for clock skew between this host and R2.
-  const wait = new Date(short.expiresAt).getTime() - Date.now() + 3000;
-  await setTimeout(Math.max(wait, 0));
-  const expired = await fetch(short.url);
-  await expired.body?.cancel();
-  assert.equal(expired.ok, false);
-  assert.equal(expired.status, 403);
+  await assertShareExpires(await openStore("share"), 403);
 });
 
 test("Git LFS media pushed from one clone arrives in another through R2", { skip }, async () => {
@@ -237,4 +163,32 @@ test("Git LFS media pushed from one clone arrives in another through R2", { skip
   } finally {
     await cleanup(dir);
   }
+});
+
+test("put with refresh makes a held blob newer than a sweep cutoff and keeps its content type", {
+  skip,
+}, async () => {
+  const s3 = client as S3Client;
+  const store = await openStore("refresh");
+  assert.ok(store.listEntries && store.removeIf);
+  const bytes = randomBytes(256);
+  const hash = await store.put(bytes);
+  const key = `${prefix}/refresh/sha256/${hash}`;
+  const before = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+  let written: number | undefined;
+  for await (const entry of store.listEntries())
+    if (entry.hash === hash) written = entry.identity.modifiedAt;
+  assert.ok(written !== undefined);
+  await setTimeout(1100);
+  const cutoff = Date.now();
+  await setTimeout(1000);
+  assert.equal(await store.put(bytes, { refresh: true }), hash);
+  assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: cutoff }), {
+    status: "kept",
+    reason: "newer",
+  });
+  assert.equal(await store.has(hash), true);
+  const after = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+  assert.equal(after.ContentType, before.ContentType);
+  assert.ok((after.LastModified?.getTime() ?? 0) > written);
 });
