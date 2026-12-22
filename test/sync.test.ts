@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type BlobStore,
@@ -12,6 +13,11 @@ import {
   syncStores,
 } from "../src/core.ts";
 import { type RecordStore, recordsOf } from "../src/blob-store-core.ts";
+import { fileAdapter } from "../src/blob-store-file.ts";
+import { cleanup, tempDir } from "./helpers/fixture.ts";
+
+const dirs: string[] = [];
+after(() => cleanup(...dirs));
 
 const all = async <T>(items: AsyncIterable<T>) => {
   const out: T[] = [];
@@ -135,6 +141,24 @@ describe("syncStores copies", () => {
     assert.ok(state.log.includes(`has:${held.hash}`));
     assert.equal(state.log.filter((call) => call.startsWith("stat:")).length, 0);
     assert.equal(await readText(target, same.hash), "bbbb");
+  });
+
+  it("copies entries and files between file stores on disk and back", async () => {
+    const onDisk = async () => {
+      const dir = await tempDir("sync-file-");
+      dirs.push(dir);
+      return openBlobStore(pathToFileURL(dir).href, { adapters: [fileAdapter] });
+    };
+    const { source, named, unnamed } = await seed();
+    const middle = await onDisk();
+    const last = await onDisk();
+    await syncStores(source, middle);
+    const result = await syncStores(middle, last);
+    assert.deepEqual(result.plan.copyEntries, [named.id, unnamed.id].sort());
+    assert.deepEqual(await openFiles(last).get(named.id), named);
+    assert.equal(await readText(last, unnamed.hash), "unnamed bytes");
+    const again = await syncStores(last, await plain(), { dryRun: true });
+    assert.deepEqual(again.plan.copyFiles, [named.hash, unnamed.hash].sort());
   });
 
   it("copies blobs of a store used only by hash", async () => {
