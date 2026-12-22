@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type {
   AdapterContext,
   AuthKind,
+  BlobStat,
   BlobStore,
   CredentialAnswer,
   CredentialKind,
@@ -32,6 +33,7 @@ import type {
 export type ExportedTypes = [
   AdapterContext,
   AuthKind,
+  BlobStat,
   BlobStore,
   CredentialAnswer,
   CredentialKind,
