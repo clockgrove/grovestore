@@ -1100,3 +1100,46 @@ test("S3 renews the SDK identity during multipart put and bounds expiry retries"
   assert.match(error.message, /Restore the AWS platform identity/);
   assert.equal(stub.calls("PutObject").length, 2);
 });
+
+async function bytesOf(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+for (const profile of PROFILES) {
+  test(`${profile}: getRangeUnverified asks the server for only the named range`, async () => {
+    const { store, stub } = await open(profile);
+    assert.ok(store.getRangeUnverified);
+    const bytes = data(MIB, 3);
+    const hash = await store.put(bytes);
+    const read = (range: { offset: number; length?: number }) =>
+      store.getRangeUnverified!(hash, range).then(bytesOf);
+    assert.deepEqual(await read({ offset: 1000, length: 500 }), bytes.subarray(1000, 1500));
+    const [middle] = stub.calls("GetObject");
+    assert.equal(middle?.headers.range, "bytes=1000-1499");
+    assert.equal(middle?.status, 206);
+    assert.deepEqual(await read({ offset: MIB - 100 }), bytes.subarray(MIB - 100));
+    assert.equal(stub.calls("GetObject")[1]?.headers.range, `bytes=${MIB - 100}-`);
+    assert.deepEqual(await read({ offset: MIB - 10, length: 500 }), bytes.subarray(MIB - 10));
+    assert.deepEqual(await read({ offset: MIB }), new Uint8Array());
+    assert.deepEqual(await read({ offset: MIB + 5, length: 3 }), new Uint8Array());
+  });
+
+  test(`${profile}: getRangeUnverified reads an empty blob as empty and an absent blob as not_found`, async () => {
+    const { store } = await open(profile);
+    assert.ok(store.getRangeUnverified);
+    const hash = await store.put(new Uint8Array());
+    assert.deepEqual(
+      await bytesOf(await store.getRangeUnverified(hash, { offset: 0 })),
+      new Uint8Array(),
+    );
+    assert.deepEqual(
+      await bytesOf(await store.getRangeUnverified(hash, { offset: 4, length: 2 })),
+      new Uint8Array(),
+    );
+    const absent = sha(data(8, 9));
+    assert.equal(
+      (await failure(store.getRangeUnverified(absent, { offset: 0 }))).kind,
+      "not_found",
+    );
+  });
+}

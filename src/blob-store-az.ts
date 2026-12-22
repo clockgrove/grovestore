@@ -1,7 +1,13 @@
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
-import type { StoreAdapter, StoreErrorKind, StreamSource } from "./blob-store.ts";
+import type {
+  ByteRange,
+  RangeRead,
+  StoreAdapter,
+  StoreErrorKind,
+  StreamSource,
+} from "./blob-store.ts";
 import { collect, drain, StoreError } from "./blob-store.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
@@ -192,6 +198,26 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
             strategy: { highWaterMark: 1 },
           }) as ReadableStream<Uint8Array>;
         });
+      const getRange = async (hash: string, { offset, length }: ByteRange): Promise<RangeRead> => {
+        const read = await run("get", async () => {
+          let download: Awaited<ReturnType<ReturnType<typeof blob>["download"]>>;
+          try {
+            download = await blob(hash).download(offset, length);
+          } catch (error) {
+            if (sdk.isRestError(error) && error.statusCode === 416) return undefined;
+            throw error;
+          }
+          if (!download.readableStreamBody) throw fail("unavailable", "get");
+          const first = /^bytes (\d+)-/.exec(download.contentRange ?? "")?.[1];
+          return {
+            stream: Readable.toWeb(download.readableStreamBody as Readable, {
+              strategy: { highWaterMark: 1 },
+            }) as ReadableStream<Uint8Array>,
+            start: first === undefined ? 0 : Number(first),
+          };
+        });
+        return read ?? { stream: new Blob([]).stream(), start: offset };
+      };
       /** Whether the container holds a blob of this size; false when it cannot tell. */
       const holds = async (hash: string, size: number) => {
         try {
@@ -232,6 +258,7 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
         },
         has: (hash) => run("has", () => blob(hash).exists()),
         getStream,
+        getRange,
         async get(hash) {
           return collect(await getStream(hash));
         },

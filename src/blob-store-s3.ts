@@ -4,6 +4,8 @@ import type {
   AdapterContext,
   CredentialAnswer,
   CredentialKind,
+  ByteRange,
+  RangeRead,
   StoreAdapter,
   StoreBackend,
   StoreErrorKind,
@@ -476,6 +478,29 @@ async function openBackend(
     return out.Body.transformToWebStream() as unknown as ReadableStream<Uint8Array>;
   }
 
+  async function getRange(hash: string, { offset, length }: ByteRange): Promise<RangeRead> {
+    const last = length === undefined ? "" : offset + length - 1;
+    let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;
+    try {
+      out = await client.send(
+        new sdk.s3.GetObjectCommand({
+          Bucket: bucket,
+          Key: keyOf(hash),
+          Range: `bytes=${offset}-${last}`,
+        }),
+      );
+    } catch (error) {
+      if (statusOf(error) === 416) return { stream: new Blob([]).stream(), start: offset };
+      throw fail(error, "get");
+    }
+    if (!out.Body) throw fail(new Error("The store answered with no body"), "get");
+    const first = /^bytes (\d+)-/.exec(out.ContentRange ?? "")?.[1];
+    return {
+      stream: out.Body.transformToWebStream() as unknown as ReadableStream<Uint8Array>,
+      start: first === undefined ? 0 : Number(first),
+    };
+  }
+
   async function inspect(hash: string, operation: string) {
     try {
       return await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: keyOf(hash) }));
@@ -617,6 +642,7 @@ async function openBackend(
       return collect(await getStream(hash));
     },
     getStream,
+    getRange,
     has: (hash) => exists(hash, "has"),
     async put(hash, bytes) {
       const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();

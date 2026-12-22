@@ -5,7 +5,9 @@ import type { gaxios } from "google-auth-library";
 import {
   bytesStream,
   collect,
+  type ByteRange,
   drain,
+  type RangeRead,
   type StoreAdapter,
   type StoreErrorKind,
   StoreError,
@@ -227,31 +229,61 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           },
         );
       }
-      async function getStream(hash: string) {
-        const stream = file(hash, "get").createReadStream({ decompress: false, validation: false });
+      async function open(hash: string, options: { start?: number; end?: number }) {
+        const stream = file(hash, "get").createReadStream({
+          ...options,
+          decompress: false,
+          validation: false,
+        });
+        let status = 0;
+        stream.on("response", (response: { status?: number }) => {
+          status = response.status ?? 0;
+        });
         const iterator = stream[Symbol.asyncIterator]();
         try {
-          // Wait for the response so a missing object rejects getStream itself.
+          // Wait for the response so a missing object rejects the open itself.
           const first = await iterator.next();
-          return new ReadableStream<Uint8Array>({
-            start(controller) {
-              if (first.done) controller.close();
-              else controller.enqueue(first.value);
-            },
-            async pull(controller) {
-              try {
-                const next = await iterator.next();
-                if (next.done) controller.close();
-                else controller.enqueue(next.value);
-              } catch (error) {
-                controller.error(fail("get", error));
-              }
-            },
-            cancel() {
-              stream.destroy();
-            },
-          });
+          return {
+            status,
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                if (first.done) controller.close();
+                else controller.enqueue(first.value);
+              },
+              async pull(controller) {
+                try {
+                  const next = await iterator.next();
+                  if (next.done) controller.close();
+                  else controller.enqueue(next.value);
+                } catch (error) {
+                  controller.error(fail("get", error));
+                }
+              },
+              cancel() {
+                stream.destroy();
+              },
+            }),
+          };
         } catch (error) {
+          stream.destroy();
+          throw error;
+        }
+      }
+      async function getStream(hash: string) {
+        try {
+          return (await open(hash, {})).body;
+        } catch (error) {
+          throw fail("get", error);
+        }
+      }
+      async function getRange(hash: string, { offset, length }: ByteRange): Promise<RangeRead> {
+        try {
+          const end = length === undefined ? undefined : offset + length - 1;
+          const { status, body } = await open(hash, { start: offset, end });
+          return { stream: body, start: status === 200 ? 0 : offset };
+        } catch (error) {
+          if (gsFailure(error).status === 416)
+            return { stream: new Blob([]).stream(), start: offset };
           throw fail("get", error);
         }
       }
@@ -318,6 +350,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           return collect(await getStream(hash));
         },
         getStream,
+        getRange,
         putStream: upload,
         put: session.client ? put : undefined,
       };
