@@ -532,10 +532,11 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           return "held";
         });
       const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+      // 48 bytes, the length of the SDK's own block ids: Azure refuses a block whose id length differs from those already on the blob.
       const blockId = (id: string, number: number, sha256: string) =>
         Buffer.concat([
           Buffer.from(id, "ascii"),
-          Buffer.from(String(number).padStart(5, "0"), "ascii"),
+          Buffer.from(String(number).padStart(8, "0"), "ascii"),
           Buffer.from(sha256, "hex"),
         ]).toString("base64");
       const parts: PartUpload = {
@@ -559,10 +560,10 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             const found = [];
             for (const { name, size } of listed.uncommittedBlocks ?? []) {
               const raw = Buffer.from(name, "base64");
-              if (raw.length !== 45 || raw.toString("ascii", 0, 8) !== id) continue;
-              const number = Number(raw.toString("ascii", 8, 13));
+              if (raw.length !== 48 || raw.toString("ascii", 0, 8) !== id) continue;
+              const number = Number(raw.toString("ascii", 8, 16));
               if (!Number.isSafeInteger(number) || number < 1) continue;
-              found.push({ number, size, sha256: raw.subarray(13).toString("hex") });
+              found.push({ number, size, sha256: raw.subarray(16).toString("hex") });
             }
             return found;
           }),

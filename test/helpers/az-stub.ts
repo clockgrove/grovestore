@@ -203,7 +203,12 @@ export async function azStub(
           if (body instanceof Uint8Array) parts.push(Buffer.from(body));
           else for await (const part of body as AsyncIterable<Buffer>) parts.push(part);
           const data = Buffer.concat(parts);
-          staged.set(`${key}\0${url.searchParams.get("blockid") ?? ""}`, await save(data));
+          const blockid = url.searchParams.get("blockid") ?? "";
+          // Azure: every block id on a blob, uncommitted ones included, has the same length.
+          for (const name of staged.keys())
+            if (name.startsWith(`${key}\0`) && name.length - key.length - 1 !== blockid.length)
+              return fail(400, "InvalidBlobOrBlock");
+          staged.set(`${key}\0${blockid}`, await save(data));
           state.received += data.length;
         } else if (!url.searchParams.get("comp") && headers.get("x-ms-blob-type") === "BlockBlob") {
           const parts: Buffer[] = [];

@@ -160,5 +160,8 @@ test("az abandons an upload by leaving its blocks to expire", async (t) => {
     hooks.afterStage = undefined;
     assert.equal(await (await open()).abandonUpload?.(token), false);
     assert.equal(stub.inspect(sha(bytes)).exists, false);
+    // The abandoned blocks stay staged; a plain upload of the same blob beside them still lands.
+    assert.equal(await (await open()).putFile(path), sha(bytes));
+    assert.equal(stub.inspect(sha(bytes)).exists, true);
   });
 });
