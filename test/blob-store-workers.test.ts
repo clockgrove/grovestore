@@ -102,7 +102,19 @@ export default {
         Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join(""));
       await store.putStream(streamedHash, new Blob([streamed]).stream(), { size: streamed.byteLength });
       const absent = "0".repeat(64);
+      const textHash = await store.put("put as text");
+      const jsonHash = await store.put('{"k":[1,2]}');
+      const bodyHash = await store.put(new Blob(["from a stream"]).stream());
+      const view = store.readonly();
+      const described = await view.describe();
       const result = {
+        textRead: await store.blob(textHash).text(),
+        jsonRead: await store.blob(jsonHash).json(),
+        streamRead: await store.blob(bodyHash).text(),
+        viewRead: await view.blob(textHash).text(),
+        viewHasPut: "put" in view,
+        viewReadonly: described.readonly,
+        viewPutState: described.operations.put.state,
         hash,
         streamedHash,
         got: Array.from(await store.get(hash)),
@@ -192,6 +204,13 @@ test("the Workers entry loads without Node's file modules and serves a custom ad
       putFile: { threw: true, isStoreError: true, kind: "unsupported", operation: "putFile" },
       getFile: { threw: true, isStoreError: true, kind: "unsupported", operation: "getFile" },
       errorClass: "function",
+      textRead: "put as text",
+      jsonRead: { k: [1, 2] },
+      streamRead: "from a stream",
+      viewRead: "put as text",
+      viewHasPut: false,
+      viewReadonly: true,
+      viewPutState: "unsupported",
     });
     // s3 is built in: with no AWS SDK bundled, opening reaches the adapter, not unknown_scheme.
     const s3 = result.s3 as { threw: boolean; kind?: string };
