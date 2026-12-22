@@ -152,22 +152,28 @@ describe("a refusal without the Windows simulation", {
 });
 
 describe("a folder without permission", () => {
-  it("is still forbidden", { skip: noPermissions }, async () => {
-    const dir = await fresh();
-    const store = await open(dir);
-    const hash = await store.put(enc("locked"));
-    const folder = join(dir, "sha256");
-    await chmod(folder, 0o500);
-    try {
-      const forbidden = (e: unknown) => e instanceof StoreError && e.kind === "forbidden";
-      await assert.rejects(store.remove?.(hash) as Promise<boolean>, forbidden);
-      await assert.rejects(store.put(enc("new")), forbidden);
-      assert.equal(await state(store, "put"), "denied");
-      assert.equal(await state(store, "remove"), "denied");
-    } finally {
-      await chmod(folder, 0o700);
-    }
-  });
+  for (const windows of [false, true]) {
+    const name = windows
+      ? "is still forbidden with the platform simulated as Windows"
+      : "is still forbidden";
+    it(name, { skip: noPermissions }, async (t) => {
+      if (windows) t.mock.property(process, "platform", "win32");
+      const dir = await fresh();
+      const store = await open(dir);
+      const hash = await store.put(enc("locked"));
+      const folder = join(dir, "sha256");
+      await chmod(folder, 0o500);
+      try {
+        const forbidden = (e: unknown) => e instanceof StoreError && e.kind === "forbidden";
+        await assert.rejects(store.remove?.(hash) as Promise<boolean>, forbidden);
+        await assert.rejects(store.put(enc("new")), forbidden);
+        assert.equal(await state(store, "put"), "denied");
+        assert.equal(await state(store, "remove"), "denied");
+      } finally {
+        await chmod(folder, 0o700);
+      }
+    });
+  }
 });
 
 const holderScript =
