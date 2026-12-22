@@ -66,9 +66,13 @@ test("vercel-blob routes reads by access and keeps blobs under the prefix", asyn
   const hash = await store.put(Buffer.from("public bytes"));
   assert.deepEqual(stub.held(), [`a/b/sha256/${hash}`]);
   await store.get(hash);
-  const reads = stub.requests.filter((request) => request.url.includes("blob.vercel-storage.com"));
+  const reads = stub.requests.filter((request) =>
+    new URL(request.url).hostname.endsWith(".blob.vercel-storage.com"),
+  );
   assert.ok(reads.length > 0);
-  for (const { url } of reads) assert.ok(url.startsWith("https://abc123.public.blob."), url);
+  for (const { url } of reads) {
+    assert.equal(new URL(url).hostname, "abc123.public.blob.vercel-storage.com", url);
+  }
 });
 
 test("vercel-blob reads a range and an empty range past the end", async (t) => {
@@ -225,7 +229,48 @@ test("vercel-blob gives each failure its own kind and names the store and operat
   const wrong = `vercel_blob_rw_abc123_wrongwrongwrong`;
   const refused = await open(wrong);
   await expect(() => refused.has(hash), "unauthenticated", "has", wrong);
-  await expect(() => refused.get(hash), "forbidden", "get", wrong);
+  await expect(() => refused.get(hash), "unauthenticated", "get", wrong);
+});
+
+test("vercel-blob identity never reaches the store of an environment token for another store", async (t) => {
+  const stub = await vercelStub(t);
+  const saved = process.env.BLOB_READ_WRITE_TOKEN;
+  t.after(() => {
+    if (saved === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+    else process.env.BLOB_READ_WRITE_TOKEN = saved;
+  });
+  const other = "vercel_blob_rw_zzz999_othersecret";
+  const credentialSources = [source({ kind: "identity" })];
+
+  process.env.BLOB_READ_WRITE_TOKEN = other;
+  const atOpen = await openBlobStore(uri, { credentialSources }).then(
+    () => assert.fail("opened"),
+    (e: unknown) => e,
+  );
+  assert.ok(atOpen instanceof StoreError);
+  assert.equal(atOpen.kind, "credential_failed");
+  assert.equal((atOpen.details as { store?: string }).store, uri);
+  noSecret(atOpen, other);
+
+  delete process.env.BLOB_READ_WRITE_TOKEN;
+  const store = await openBlobStore(uri, { credentialSources });
+  process.env.BLOB_READ_WRITE_TOKEN = other;
+  const hash = sha256Hex(Buffer.from("x"));
+  for (const [operation, call] of [
+    ["has", () => store.has(hash)],
+    ["get", () => store.get(hash)],
+    ["put", () => store.put(Buffer.from("x"))],
+  ] as const) {
+    const error = await call().then(
+      () => assert.fail("expected a failure"),
+      (e: unknown) => e,
+    );
+    assert.ok(error instanceof StoreError);
+    assert.equal(error.kind, "credential_failed");
+    assert.equal((error.details as { operation?: string }).operation, operation);
+    noSecret(error, other);
+  }
+  assert.equal(stub.requests.length, 0);
 });
 
 test("vercel-blob rejects a token of another store and a missing credential", async (t) => {

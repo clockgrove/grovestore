@@ -44,6 +44,7 @@ Everything `@clockgrove/grovestore` exports. The `grovestore` command is on its 
 | `azAdapter`                | adapter  | The built-in `az` adapter                                                                                            |
 | `gsAdapter`                | adapter  | The built-in `gs` adapter                                                                                            |
 | `s3Adapter`                | adapter  | The built-in `s3` adapter                                                                                            |
+| `vercelBlobAdapter`        | adapter  | The built-in `vercel-blob` adapter                                                                                   |
 | `openFiles`                | function | Opens named files with content type, metadata and expiry over a store whose backend keeps records                    |
 | `serveStore`               | function | Turns a store or its files into a `Request` to `Response` handler that refuses every call `authorize` does not allow |
 | `createS3Adapter`          | function | Builds an `s3` adapter with a custom SDK request handler                                                             |

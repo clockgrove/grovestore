@@ -178,10 +178,10 @@ A SAS's `sp` sets `list` and `remove` in `describe()` to `allowed` or `denied`; 
 
 ### Credentials
 
-| Answer                      | What it does                                                                                                                                                                                      |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{ kind: "bearer", token }` | The store's read-write token (`BLOB_READ_WRITE_TOKEN` on Vercel). Its store id must match the URI's, or the open fails `credential_failed`.                                                       |
-| `{ kind: "identity" }`      | The SDK uses the Vercel OIDC token (`VERCEL_OIDC_TOKEN`) with the URI's store id. As the SDK does, it falls back to `BLOB_READ_WRITE_TOKEN` from the environment. It needs no additional install. |
+| Answer                      | What it does                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ kind: "bearer", token }` | The store's read-write token (`BLOB_READ_WRITE_TOKEN` on Vercel). Its store id must match the URI's, or the open fails `credential_failed`.                                                                                                                                                                                                                                  |
+| `{ kind: "identity" }`      | The SDK uses the Vercel OIDC token (`VERCEL_OIDC_TOKEN`) with the URI's store id. With no OIDC token, the SDK falls back to `BLOB_READ_WRITE_TOKEN` from the environment and uses that token's store. So a `BLOB_READ_WRITE_TOKEN` of another store fails `credential_failed`, at open and on each call, even when an OIDC token is present. It needs no additional install. |
 
 No answer fails `unauthenticated` when the store opens. `describe()` reports the answer's `identity`, else `store_<id>` for `bearer` and `vercel-oidc` for `identity`. The token never appears in an error.
 
@@ -212,13 +212,15 @@ In a public store every blob is readable by anyone with its URL, `https://<store
 
 ### Errors
 
-| Cause                                                                                       | Kind              |
-| ------------------------------------------------------------------------------------------- | ----------------- |
-| A token the service refuses, a store that does not exist, or no credential the SDK can find | `unauthenticated` |
-| A suspended store, an OIDC token from a disallowed environment, or a read refused with 403  | `forbidden`       |
-| A missing blob                                                                              | `not_found`       |
-| A network failure, a rate limit or a 5xx                                                    | `unavailable`     |
-| A blob that is too large                                                                    | `invalid_input`   |
+| Cause                                                                                                                     | Kind              |
+| ------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| A token the service refuses, a store that does not exist, or no credential the SDK can find                               | `unauthenticated` |
+| A suspended store, an OIDC token from a disallowed environment, or a read refused with 403 by a token the service accepts | `forbidden`       |
+| A missing blob                                                                                                            | `not_found`       |
+| A network failure, a rate limit or a 5xx                                                                                  | `unavailable`     |
+| A blob that is too large                                                                                                  | `invalid_input`   |
+
+The blob host answers every refused read with a bare 403. On such a read the adapter makes one `head` call to the API, which tells a refused token apart: the read then fails `unauthenticated`, else `forbidden`.
 
 Every error's `details` names `store` and `operation`.
 

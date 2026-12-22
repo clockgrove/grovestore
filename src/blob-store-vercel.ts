@@ -166,6 +166,20 @@ export const vercelBlobAdapter: StoreAdapter = {
     };
     if (expiry !== undefined && !Number.isFinite(expiry)) throw fail("credential_failed", "open");
     checkExpiry("open");
+    /**
+     * With no OIDC token, the SDK falls back to `BLOB_READ_WRITE_TOKEN` and takes the store id
+     * from it, not from `auth`. Refuse an environment token of another store, so `identity` never
+     * reaches a store other than the URI's.
+     */
+    const checkEnvironmentToken = (operation: string) => {
+      if (answer.kind !== "identity") return;
+      const env = typeof process === "undefined" ? undefined : process.env?.BLOB_READ_WRITE_TOKEN;
+      const token = typeof env === "string" ? env.trim() : "";
+      if (token !== "" && token.split("_")[3] !== storeId) {
+        throw fail("credential_failed", operation, { reason: "environment_token_store" });
+      }
+    };
+    checkEnvironmentToken("open");
 
     const pathname = (hash: string) => `${names}${hash}`;
     const failedStatus = (error: unknown) => {
@@ -174,6 +188,15 @@ export const vercelBlobAdapter: StoreAdapter = {
       )?.[1];
       return status === undefined ? undefined : Number(status);
     };
+    /**
+     * The blob host answers a refused token and a forbidden read alike with a bare 403. The API
+     * tells them apart: one `head` there fails with `BlobAccessError` only when the token is refused.
+     */
+    const tokenRefused = (signal: AbortSignal | undefined) =>
+      sdk.head(names, { ...auth, abortSignal: signal }).then(
+        () => false,
+        (error: unknown) => error instanceof sdk.BlobAccessError,
+      );
     function mapError(operation: string, signal: AbortSignal | undefined, error: unknown): never {
       if (signal?.aborted) throw signal.reason;
       if (error instanceof StoreError) throw error;
@@ -214,9 +237,13 @@ export const vercelBlobAdapter: StoreAdapter = {
     ): Promise<T> {
       signal?.throwIfAborted();
       checkExpiry(operation);
+      checkEnvironmentToken(operation);
       try {
         return await call();
       } catch (error) {
+        if (failedStatus(error) === 403 && !signal?.aborted && (await tokenRefused(signal))) {
+          throw fail("unauthenticated", operation, { status: 403 });
+        }
         return mapError(operation, signal, error);
       }
     }

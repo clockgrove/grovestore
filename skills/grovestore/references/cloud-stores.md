@@ -91,7 +91,7 @@ Return `undefined` when a variable is missing. An answer with empty strings turn
 | `gs`   | a service account key                      | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }`                              |
 | `gs`   | Application Default Credentials            | `{ kind: "identity" }`, after `npm install google-auth-library@^11.4.1`                       |
 | `vercel-blob` | a read-write token | `{ kind: "bearer", token: process.env.BLOB_READ_WRITE_TOKEN }`; its store id must match the URI, else `credential_failed` |
-| `vercel-blob` | running on Vercel (OIDC) | `{ kind: "identity" }`; the SDK uses `VERCEL_OIDC_TOKEN` with the URI's store id |
+| `vercel-blob` | running on Vercel (OIDC) | `{ kind: "identity" }`; the SDK uses `VERCEL_OIDC_TOKEN` with the URI's store id; a `BLOB_READ_WRITE_TOKEN` of another store in the environment fails `credential_failed` |
 
 For `vercel-blob`, return `undefined` when the variable is missing.
 
@@ -142,7 +142,7 @@ On `s3`, `az` and `gs` a request that sends and receives no bytes for 30 s fails
 - `list({ after })` does not resume. The `fetch` and `idleTimeoutMs` options do not apply: the SDK uses the global fetch and retries up to 10 times (`VERCEL_BLOB_RETRIES` sets the count). `put({ refresh: true })` re-uploads the bytes.
 - Limits: a blob up to 5 TB, a pathname up to 950 characters, list pages of up to 1000. Vercel's CDN may serve an overwritten or deleted blob for up to 60 seconds.
 - A public store serves `https://<store id>.public.blob.vercel-storage.com/<pathname>` to anyone, and the hash pathname is guessable from the content. Prefer a private store for anything not meant to be public; private blobs need the token.
-- Errors: a refused token, missing store or no credential is `unauthenticated`; a suspended store, a disallowed OIDC environment or a 403 read is `forbidden`; a missing blob is `not_found`; network, rate limit and 5xx are `unavailable`. `details` names `store` and `operation`, never the token.
+- Errors: a refused token, missing store or no credential is `unauthenticated`; a suspended store, a disallowed OIDC environment or a 403 read with an accepted token is `forbidden` (a 403 read costs one `head` call to tell a refused token apart); a missing blob is `not_found`; network, rate limit and 5xx are `unavailable`. `details` names `store` and `operation`, never the token.
 
 ## Reuse one setup for many stores
 
