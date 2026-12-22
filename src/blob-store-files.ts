@@ -1,0 +1,623 @@
+import {
+  type BlobStore,
+  type CallOptions,
+  parseHash,
+  type PutSource,
+  type PutSourceOptions,
+  type RecordStore,
+  recordsOf,
+  StoreError,
+  type StoreEntry,
+} from "./blob-store-core.ts";
+
+/** A stored file as its record tells it. */
+export interface FileEntry {
+  /** Names the entry: pass it to get, remove, erase and `replaces`. */
+  id: string;
+  name?: string;
+  hash: string;
+  size: number;
+  contentType?: string;
+  metadata?: Record<string, string>;
+  expiresAt?: Date;
+  storedAt: Date;
+}
+
+/** What a hash marker tells without reading the entry. */
+export interface FileRef {
+  id: string;
+  name?: string;
+  hash: string;
+  expiresAt?: Date;
+}
+
+export interface FilePutOptions extends Omit<PutSourceOptions, "refresh"> {
+  /** A name of up to 900 encoded characters, fewer where the store's keys are short (s3, az and gs with a long prefix); parts are separated by "/". Storing a name again adds an entry. */
+  name?: string;
+  contentType?: string;
+  metadata?: Record<string, string>;
+  /** After this time a sweep reports the entry expired. */
+  expiresAt?: Date;
+  /** The id of an entry to remove once the new one is stored. */
+  replaces?: string;
+}
+
+export type FileQuery = { prefix: string } | { pattern: string };
+
+export interface EraseOptions extends CallOptions {
+  /** A blob written within this many milliseconds is kept; default 86_400_000. 0 deletes it at once. */
+  keepWrittenWithinMs?: number;
+}
+
+export interface SweepOptions extends CallOptions {
+  /** Remove what is reported; default false, report only. */
+  delete?: boolean;
+  /** Hashes never reported unused. */
+  keep?: ReadonlySet<string> | ((hash: string) => boolean | Promise<boolean>);
+  /** A blob written within this many milliseconds is never reported unused; default 86_400_000. */
+  keepWrittenWithinMs?: number;
+  /** Lowest hash to visit (a hex prefix is fine). */
+  from?: string;
+  /** First hash not visited (a hex prefix is fine). */
+  before?: string;
+  /** A full hash: resume after it, normally the hash of the last finding. */
+  after?: string;
+}
+
+export type SweepFinding =
+  | { kind: "expired"; hash: string; entry: FileRef; deleted: boolean }
+  | { kind: "unused"; hash: string; size?: number; writtenAt: Date; deleted: boolean };
+
+export interface EraseResult {
+  removed: boolean;
+  fileDeleted: boolean;
+}
+
+export interface FileStore {
+  put(source: PutSource, options?: FilePutOptions): Promise<FileEntry>;
+  get(id: string, options?: CallOptions): Promise<FileEntry>;
+  latest(name: string, options?: CallOptions): Promise<FileEntry | undefined>;
+  byName(name: string, options?: CallOptions): Promise<FileEntry[]>;
+  find(query: FileQuery, options?: CallOptions): Promise<FileEntry[]>;
+  withHash(hash: string, options?: CallOptions): Promise<FileRef[]>;
+  remove(id: string, options?: CallOptions): Promise<boolean>;
+  removeName(name: string, options?: CallOptions): Promise<number>;
+  erase(id: string, options?: EraseOptions): Promise<EraseResult>;
+  sweep(options?: SweepOptions): AsyncIterable<SweepFinding>;
+}
+
+const NO_EXPIRY = "zzzzzzzzz";
+const TID = /^[0-9a-z]{9}-[0-9a-z]{16}$/;
+const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
+const HEX_BOUND = /^[0-9a-f]{0,64}$/;
+const DAY_MS = 86_400_000;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+const invalid = (message: string, reason: string, extra: Record<string, unknown> = {}) =>
+  new StoreError("invalid_input", message, { details: { reason, ...extra } });
+
+function encodePart(part: string): string {
+  let out = "";
+  for (const byte of encoder.encode(part)) {
+    const c = String.fromCharCode(byte);
+    out += /[a-z0-9._-]/.test(c) ? c : `~${byte.toString(16).padStart(2, "0")}`;
+  }
+  return out.startsWith(".") ? `~2e${out.slice(1)}` : out;
+}
+
+const encode = (name: string): string => name.split("/").map(encodePart).join("/");
+
+function decode(encoded: string): string | undefined {
+  try {
+    const parts = encoded.split("/").map((part) => {
+      const bytes: number[] = [];
+      for (let i = 0; i < part.length; i++) {
+        if (part[i] === "~") {
+          const hex = part.slice(i + 1, i + 3);
+          if (!/^[0-9a-f]{2}$/.test(hex)) throw new Error("bad escape");
+          bytes.push(Number.parseInt(hex, 16));
+          i += 2;
+        } else bytes.push(part.charCodeAt(i));
+      }
+      return decoder.decode(new Uint8Array(bytes));
+    });
+    const name = parts.join("/");
+    return encode(name) === encoded ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function checkName(name: unknown): string {
+  if (typeof name !== "string" || name === "")
+    throw invalid("A name is a non-empty string", "empty");
+  if (!name.isWellFormed() || name.includes("\0"))
+    throw invalid("A name holds a character that cannot be stored", "invalid");
+  const parts = name.split("/");
+  for (const part of parts) {
+    if (part === "") throw invalid("A name has an empty part", "empty");
+    if (part === "." || part === "..") throw invalid("A name may not climb", "climbs");
+  }
+  const encoded = parts.map(encodePart);
+  if (encoded.some((part) => part.length > 240) || encoded.join("/").length > 900)
+    throw invalid("The name is too long", "too_long");
+  return encoded.join("/");
+}
+
+interface ParsedId {
+  id: string;
+  tid: string;
+  name?: string;
+  encoded?: string;
+}
+
+function parseId(id: unknown): ParsedId {
+  const bad = () => invalid("Not an id of a stored file", "not_an_id");
+  if (typeof id !== "string") throw bad();
+  const tid = id.slice(0, 26);
+  if (!TID.test(tid)) throw bad();
+  if (id.length === 26) return { id, tid };
+  if (id[26] !== "/") throw bad();
+  const encoded = id.slice(27);
+  const name = decode(encoded);
+  if (name === undefined) throw bad();
+  try {
+    if (checkName(name) !== encoded) throw bad();
+  } catch {
+    throw bad();
+  }
+  return { id, tid, name, encoded };
+}
+
+let lastTick = 0;
+
+/** Ticks never repeat inside one process, so entries put one after another list newest first. */
+function newTid(): string {
+  lastTick = Math.max(Date.now(), lastTick + 1);
+  const random = crypto.getRandomValues(new Uint8Array(16));
+  let tail = "";
+  // 32 divides 256, so each base-32 digit is uniform; the digits still match [0-9a-z].
+  for (const byte of random) tail += (byte & 31).toString(32);
+  return `${(36 ** 9 - 1 - lastTick).toString(36).padStart(9, "0")}-${tail}`;
+}
+
+const entryKey = ({ tid, encoded }: ParsedId): string =>
+  encoded === undefined ? `unnamed/${tid}` : `names/${encoded}/@/${tid}`;
+
+const expOf = (expiresAt: Date | undefined): string =>
+  expiresAt === undefined ? NO_EXPIRY : expiresAt.getTime().toString(36).padStart(9, "0");
+
+const markerKey = (hash: string, expiresAt: Date | undefined, id: string): string =>
+  `hashes/${hash}/${expOf(expiresAt)}/${id}`;
+
+interface Marker {
+  hash: string;
+  exp: string;
+  id: string;
+  key: string;
+}
+
+function parseMarker(key: string): Marker | undefined {
+  const match = /^hashes\/([0-9a-f]{64})\/([0-9a-z]{9})\/(.+)$/.exec(key);
+  if (!match) return undefined;
+  try {
+    parseId(match[3]);
+  } catch {
+    return undefined;
+  }
+  return { hash: match[1] as string, exp: match[2] as string, id: match[3] as string, key };
+}
+
+function refOf(marker: Marker): FileRef {
+  const { name } = parseId(marker.id);
+  const ref: FileRef = { id: marker.id, hash: marker.hash };
+  if (name !== undefined) ref.name = name;
+  if (marker.exp !== NO_EXPIRY) ref.expiresAt = new Date(Number.parseInt(marker.exp, 36));
+  return ref;
+}
+
+function checkPutOptions(options: FilePutOptions): void {
+  const { contentType, metadata, expiresAt } = options;
+  if (contentType !== undefined && (typeof contentType !== "string" || contentType === ""))
+    throw invalid("contentType is a non-empty string", "invalid");
+  if (metadata !== undefined) {
+    const ok =
+      metadata !== null &&
+      typeof metadata === "object" &&
+      !Array.isArray(metadata) &&
+      Object.values(metadata).every((value) => typeof value === "string");
+    if (!ok) throw invalid("metadata maps strings to strings", "invalid");
+  }
+  if (expiresAt !== undefined) {
+    const ms = expiresAt instanceof Date ? expiresAt.getTime() : Number.NaN;
+    if (!Number.isSafeInteger(ms) || ms < 0 || ms >= 36 ** 9)
+      throw invalid("expiresAt is a valid Date", "invalid");
+  }
+}
+
+function knownSize(source: PutSource): number | undefined {
+  if (typeof source === "string") return encoder.encode(source).length;
+  if (source instanceof Uint8Array) return source.length;
+  if (source instanceof ArrayBuffer) return source.byteLength;
+  if (typeof Blob !== "undefined" && source instanceof Blob) return source.size;
+  return undefined;
+}
+
+function entryFrom(bytes: Uint8Array): FileEntry {
+  const raw = JSON.parse(decoder.decode(bytes)) as Record<string, unknown>;
+  const entry: FileEntry = {
+    id: raw.id as string,
+    hash: raw.hash as string,
+    size: raw.size as number,
+    storedAt: new Date(raw.storedAt as string),
+  };
+  if (raw.name !== undefined) entry.name = raw.name as string;
+  if (raw.contentType !== undefined) entry.contentType = raw.contentType as string;
+  if (raw.metadata !== undefined) entry.metadata = raw.metadata as Record<string, string>;
+  if (raw.expiresAt !== undefined) entry.expiresAt = new Date(raw.expiresAt as string);
+  return entry;
+}
+
+function globOf(pattern: string): { literal: string; regex: RegExp } {
+  const first = pattern.search(/[*?]/);
+  const literal = first === -1 ? pattern : pattern.slice(0, first);
+  let source = "";
+  for (const char of pattern)
+    source +=
+      char === "*"
+        ? "[\\s\\S]*"
+        : char === "?"
+          ? "[\\s\\S]"
+          : char.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+  return { literal, regex: new RegExp(`^${source}$`, "u") };
+}
+
+/** The 64-hex hash just below a bound padded with zeros: a listing after it starts at the bound; none when the bound is all zeros. */
+function justBelow(bound: string): string | undefined {
+  const low = BigInt(`0x${bound.padEnd(64, "0")}`);
+  return low === 0n ? undefined : (low - 1n).toString(16).padStart(64, "0");
+}
+
+/** Opens named files over a store whose backend keeps records. */
+export function openFiles(store: BlobStore): FileStore {
+  const records = (): RecordStore => {
+    const found = recordsOf(store);
+    if (!found)
+      throw new StoreError("unsupported", "This store keeps no records", {
+        details: { operation: "files" },
+      });
+    return found;
+  };
+
+  async function* keysUnder(
+    prefix: string,
+    options: CallOptions & { after?: string } = {},
+  ): AsyncGenerator<string> {
+    const rec = records();
+    let cursor: string | undefined;
+    let first = true;
+    do {
+      options.signal?.throwIfAborted();
+      const page = await rec.list(prefix, {
+        signal: options.signal,
+        ...(cursor !== undefined
+          ? { cursor }
+          : first && options.after
+            ? { after: options.after }
+            : {}),
+      });
+      first = false;
+      yield* page.keys;
+      cursor = page.cursor;
+    } while (cursor !== undefined);
+  }
+
+  const readEntry = async (key: string, options?: CallOptions): Promise<FileEntry | undefined> => {
+    const bytes = await records().get(key, options);
+    return bytes === undefined ? undefined : entryFrom(bytes);
+  };
+
+  async function readAll(keys: AsyncIterable<string>, options?: CallOptions): Promise<FileEntry[]> {
+    const out: FileEntry[] = [];
+    for await (const key of keys) {
+      const entry = await readEntry(key, options);
+      if (entry) out.push(entry);
+    }
+    return out;
+  }
+
+  async function removeEntry(
+    parsed: ParsedId,
+    options?: CallOptions,
+  ): Promise<FileEntry | undefined> {
+    const key = entryKey(parsed);
+    const entry = await readEntry(key, options);
+    if (!entry) return undefined;
+    await records().remove(key, options);
+    await records().remove(markerKey(entry.hash, entry.expiresAt, entry.id), options);
+    return entry;
+  }
+
+  async function* markersOf(
+    start: string | undefined,
+    before: string | undefined,
+    options: CallOptions,
+  ): AsyncGenerator<Marker> {
+    for await (const key of keysUnder("hashes/", { signal: options.signal, after: start })) {
+      const marker = parseMarker(key);
+      if (!marker) continue;
+      if (before !== undefined && marker.hash >= before) return;
+      yield marker;
+    }
+  }
+
+  async function* blobsOf(
+    after: string | undefined,
+    before: string | undefined,
+    options: CallOptions,
+  ): AsyncGenerator<StoreEntry> {
+    if (!store.listEntries)
+      throw new StoreError("unsupported", "This store cannot list blobs with their write times", {
+        details: { operation: "list" },
+      });
+    let yielded = false;
+    try {
+      for await (const entry of store.listEntries({ signal: options.signal, after })) {
+        yielded = true;
+        if (before !== undefined && entry.hash >= before) return;
+        yield entry;
+      }
+      return;
+    } catch (error) {
+      if (
+        !(
+          after !== undefined &&
+          !yielded &&
+          error instanceof StoreError &&
+          error.kind === "unsupported"
+        )
+      )
+        throw error;
+    }
+    for await (const entry of store.listEntries({ signal: options.signal })) {
+      if (after !== undefined && entry.hash <= after) continue;
+      if (before !== undefined && entry.hash >= before) return;
+      yield entry;
+    }
+  }
+
+  return {
+    async put(source, options = {}) {
+      const { name, contentType, metadata, expiresAt, replaces, signal, ...rest } = options;
+      records();
+      const encoded = name === undefined ? undefined : checkName(name);
+      checkPutOptions(options);
+      const room = records().maxKeyLength;
+      // Checked before the blob is stored: the marker is the longest key an entry writes.
+      if (
+        encoded !== undefined &&
+        room !== undefined &&
+        markerKey("0".repeat(64), expiresAt, `${"0".repeat(26)}/${encoded}`).length > room
+      )
+        throw invalid("The name is too long for this store's keys", "too_long");
+      const old = replaces === undefined ? undefined : parseId(replaces);
+      const hash = await store.put(source, { ...rest, signal, refresh: true });
+      const size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
+      const tid = newTid();
+      const id = encoded === undefined ? tid : `${tid}/${encoded}`;
+      const parsed: ParsedId = { id, tid, name, encoded };
+      const entry: FileEntry = { id, hash, size, storedAt: new Date() };
+      if (name !== undefined) entry.name = name;
+      if (contentType !== undefined) entry.contentType = contentType;
+      if (metadata !== undefined) entry.metadata = { ...metadata };
+      if (expiresAt !== undefined) entry.expiresAt = new Date(expiresAt.getTime());
+      const body = encoder.encode(
+        JSON.stringify({
+          ...entry,
+          expiresAt: entry.expiresAt?.toISOString(),
+          storedAt: entry.storedAt.toISOString(),
+        }),
+      );
+      const marker = markerKey(hash, entry.expiresAt, id);
+      signal?.throwIfAborted();
+      await records().put(marker, new Uint8Array(0), { signal });
+      try {
+        signal?.throwIfAborted();
+        await records().put(entryKey(parsed), body, { signal });
+      } catch (error) {
+        // The entry may have landed anyway; only without it is removing the marker safe.
+        const entryGone = await records()
+          .remove(entryKey(parsed))
+          .then(() => true)
+          .catch(() => false);
+        if (entryGone)
+          await records()
+            .remove(marker)
+            .catch(() => {});
+        throw error;
+      }
+      if (old) await removeEntry(old, { signal });
+      return entry;
+    },
+
+    async get(id, options) {
+      records();
+      const parsed = parseId(id);
+      const entry = await readEntry(entryKey(parsed), options);
+      if (!entry) throw new StoreError("not_found", "No file has this id", { details: { id } });
+      return entry;
+    },
+
+    async latest(name, options) {
+      const encoded = checkName(name);
+      for await (const key of keysUnder(`names/${encoded}/@/`, options)) {
+        const entry = await readEntry(key, options);
+        if (entry) return entry;
+      }
+      return undefined;
+    },
+
+    async byName(name, options) {
+      return readAll(keysUnder(`names/${checkName(name)}/@/`, options), options);
+    },
+
+    async find(query, options) {
+      let literal: string;
+      let accept: (name: string) => boolean;
+      if ("prefix" in query) {
+        const prefix = query.prefix;
+        if (typeof prefix !== "string" || !prefix.isWellFormed() || prefix.includes("\0"))
+          throw invalid("A prefix is a string", "invalid");
+        literal = prefix;
+        accept = (name) => name.startsWith(prefix);
+      } else {
+        if (
+          typeof query.pattern !== "string" ||
+          !query.pattern.isWellFormed() ||
+          query.pattern.includes("\0")
+        )
+          throw invalid("A pattern is a string", "invalid");
+        const glob = globOf(query.pattern);
+        literal = glob.literal;
+        accept = (name) => glob.regex.test(name);
+      }
+      const matches = async function* () {
+        for await (const key of keysUnder(`names/${encode(literal)}`, options)) {
+          const match = NAME_KEY.exec(key);
+          const name = match ? decode(match[1] as string) : undefined;
+          if (name !== undefined && accept(name)) yield key;
+        }
+      };
+      return readAll(matches(), options);
+    },
+
+    async withHash(hash, options) {
+      const refs: FileRef[] = [];
+      for await (const key of keysUnder(`hashes/${parseHash(hash)}/`, options)) {
+        const marker = parseMarker(key);
+        if (marker) refs.push(refOf(marker));
+      }
+      return refs;
+    },
+
+    async remove(id, options) {
+      records();
+      return (await removeEntry(parseId(id), options)) !== undefined;
+    },
+
+    async removeName(name, options) {
+      let count = 0;
+      for await (const key of keysUnder(`names/${checkName(name)}/@/`, options)) {
+        const match = NAME_KEY.exec(key);
+        if (!match) continue;
+        const entry = await removeEntry(parseId(`${match[2]}/${match[1]}`), options);
+        if (entry) count++;
+      }
+      return count;
+    },
+
+    async erase(id, options) {
+      records();
+      const parsed = parseId(id);
+      const keepMs = options?.keepWrittenWithinMs ?? DAY_MS;
+      if (!Number.isFinite(keepMs) || keepMs < 0)
+        throw invalid("keepWrittenWithinMs is a non-negative number", "invalid");
+      const cutoff = Date.now() - keepMs;
+      const entry = await removeEntry(parsed, options);
+      if (!entry) return { removed: false, fileDeleted: false };
+      for await (const _ of keysUnder(`hashes/${entry.hash}/`, options)) {
+        return { removed: true, fileDeleted: false };
+      }
+      options?.signal?.throwIfAborted();
+      if (store.removeIf) {
+        const result = await store.removeIf(entry.hash, { notWrittenAfter: cutoff }, options);
+        return { removed: true, fileDeleted: result.status === "removed" };
+      }
+      return { removed: true, fileDeleted: false };
+    },
+
+    async *sweep(options = {}) {
+      const { signal, from, before, after } = options;
+      const keepMs = options.keepWrittenWithinMs ?? DAY_MS;
+      if (!Number.isFinite(keepMs) || keepMs < 0)
+        throw invalid("keepWrittenWithinMs is a non-negative number", "invalid");
+      for (const bound of [from, before])
+        if (bound !== undefined && !HEX_BOUND.test(bound))
+          throw invalid("A bound is lowercase hex", "invalid");
+      const resumeAfter = after === undefined ? undefined : parseHash(after);
+      records();
+      if (options.delete && !store.removeIf)
+        throw new StoreError("unsupported", "This store cannot remove a blob only if it is old", {
+          details: { operation: "remove" },
+        });
+      const now = Date.now();
+      const cutoff = now - keepMs;
+      const keep = options.keep;
+      const kept = async (hash: string): Promise<boolean> =>
+        keep === undefined ? false : typeof keep === "function" ? await keep(hash) : keep.has(hash);
+
+      const start =
+        resumeAfter !== undefined ? `hashes/${resumeAfter}/~` : from ? `hashes/${from}` : undefined;
+      const blobsAfter = resumeAfter ?? (from ? justBelow(from) : undefined);
+      const blobs = blobsOf(blobsAfter, before, { signal });
+      const markers = markersOf(start, before, { signal });
+      let blob = await blobs.next();
+      let marker = await markers.next();
+      const lower = (hash: string) => from === undefined || hash >= from;
+      while (!blob.done && !lower(blob.value.hash)) blob = await blobs.next();
+
+      while (!blob.done || !marker.done) {
+        signal?.throwIfAborted();
+        const hash = (
+          !blob.done && !marker.done
+            ? blob.value.hash < marker.value.hash
+              ? blob.value.hash
+              : marker.value.hash
+            : !blob.done
+              ? blob.value.hash
+              : (marker.value as Marker).hash
+        ) as string;
+        const group: Marker[] = [];
+        while (!marker.done && marker.value.hash === hash) {
+          group.push(marker.value);
+          marker = await markers.next();
+        }
+        const held = !blob.done && blob.value.hash === hash ? blob.value : undefined;
+        if (held) blob = await blobs.next();
+
+        let live = 0;
+        for (const item of group) {
+          if (item.exp !== NO_EXPIRY && Number.parseInt(item.exp, 36) < now) {
+            if (options.delete) {
+              const parsed = parseId(item.id);
+              await records().remove(entryKey(parsed), { signal });
+              await records().remove(item.key, { signal });
+            }
+            yield {
+              kind: "expired",
+              hash,
+              entry: refOf(item),
+              deleted: options.delete === true,
+            };
+          } else live++;
+        }
+        if (held && live === 0 && held.identity.modifiedAt <= cutoff && !(await kept(hash))) {
+          let deleted = false;
+          if (options.delete && store.removeIf) {
+            const result = await store.removeIf(hash, { notWrittenAfter: cutoff }, { signal });
+            deleted = result.status === "removed";
+          }
+          const finding: SweepFinding = {
+            kind: "unused",
+            hash,
+            writtenAt: new Date(held.identity.modifiedAt),
+            deleted,
+          };
+          if (held.size !== undefined) finding.size = held.size;
+          yield finding;
+        }
+      }
+    },
+  };
+}

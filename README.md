@@ -152,6 +152,20 @@ if (store.list && store.remove) {
 }
 ```
 
+### Store files with names
+
+Give a saved file a name, content type, metadata and expiry with `openFiles`. Saving a name again adds an entry; reading by name returns every save, newest first.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+const saved = await files.put("# Summary", { name: "reports/summary.md" });
+console.log((await files.get(saved.id)).name); // reports/summary.md
+```
+
+Costs, limits and sweeping: [Files with names](docs/concepts.md#files-with-names).
+
 To move, check or remove many blobs in one call, use `putFiles`, `getFiles`, `hasMany` and `removeMany`: they run several calls at once, take any iterable or async iterable (so `hasMany` and `removeMany` take `store.list()` straight in) and keep memory flat. See [Bulk calls](docs/reference.md#bulk-calls).
 
 ### Keep Git LFS media in your own store
@@ -213,7 +227,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 - An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`. A share link is signed locally with an account key; with an identity, the store first requests a user delegation key from the account.
 - A `gs` store sends object requests to the named bucket through the Google Cloud Storage API. A share link from a `serviceAccount` credential is signed locally; one from an `identity` credential sends one extra request to `iamcredentials.googleapis.com` to sign it.
 
-In Cloudflare Workers and other runtimes with no file system, the [core entry](docs/reference.md#runtimes-without-a-file-system) loads no file modules and opens no folder.
+In Cloudflare Workers and other runtimes with no file system, the [core entry](docs/reference.md#runtimes-without-a-file-system) loads no file modules and opens no folder. An `r2` store uses the Worker's R2 binding and sends no request outside Cloudflare.
 
 For authentication, cloud SDKs may contact identity services to obtain or refresh credentials. With a [profile or platform identity](docs/concepts.md#profiles-and-platform-identities), they can also read local settings and environment variables.
 
@@ -222,7 +236,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 - Node 24 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
 - No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store. The agent tools take the SDK you use as an optional peer too: see [Agent tools](docs/reference.md#agent-tools).
 - ESM only, with its own type declarations.
-- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`, and so does a stream given to `put`, which needs a file system to wait in; pass bytes or a `Blob`, or `putStream` when the hash and size are known. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
+- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass, such as `createR2Adapter(env.BUCKET)` for an R2 binding with no S3 keys ([a Worker that stores and serves a file](docs/adapters.md#r2-an-r2-binding-in-a-worker)); `putFile` and `getFile` fail `unsupported`, and so does a stream given to `put`, which needs a file system to wait in; pass bytes or a `Blob`, or `putStream` when the hash and size are known. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
 
 Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whole test suite passes, so `engines` names `node >=24`.
 
@@ -238,14 +252,14 @@ Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whol
 
 ## Documentation
 
-| Doc                                | What it covers                                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, `describe()`, errors and credential sources            |
-| [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling |
-| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                            |
-| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                           |
-| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
-| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |
+| Doc                                | What it covers                                                                                                             |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, files with names, `describe()`, errors and credential sources |
+| [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling        |
+| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                                   |
+| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                  |
+| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                          |
+| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                                |
 
 ## Agent skills
 

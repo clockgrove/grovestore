@@ -11,6 +11,7 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 - [Serve blobs through a CDN](#serve-blobs-through-a-cdn)
 - [Show what a scoped key permits](#show-what-a-scoped-key-permits)
 - [Find what changed since the last pass](#find-what-changed-since-the-last-pass)
+- [Collect what several subagents saved under one name](#collect-what-several-subagents-saved-under-one-name)
 - [Read part of a blob](#read-part-of-a-blob)
 - [Show transfer progress](#show-transfer-progress)
 - [Put a deadline on a call](#put-a-deadline-on-a-call)
@@ -545,6 +546,37 @@ console.log(await pass(store, dir)); // added 0 removed 0 rewritten 0
 ```
 
 A new hash can sort anywhere, so `after` resumes an interrupted pass; it does not find new blobs on its own. Each pass reads the whole listing and no blob. S3 and GCS return up to 1,000 names per request and Azure up to 5,000, so a pass over 1,000,000 blobs is about 1,000 list requests on S3 or GCS and 200 on Azure. A `file` pass is one directory read plus one stat per blob for `listEntries`: 6.2 s for 200,000 blobs. On the cloud stores memory stays at one entry at a time, because the snapshot is streamed; a `file` store holds the names after `after` while it sorts them, about 230 bytes each ([measured](adapters.md#file-a-local-folder)). Check `(await store.describe()).operations.list.resumes` before relying on `after`.
+
+## Collect what several subagents saved under one name
+
+Each subagent saves its result as `reports/summary.md`. No save replaces another, so the reader lists them all with `byName` and reads each by id. It does not ask for the latest: with writers running at once, "latest" would drop all but one result. Each writer keeps the `id` that `put` returned.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const files = openFiles(store);
+
+const subagents = ["north", "south", "east"];
+await Promise.all(
+  subagents.map((area) =>
+    files.put(`summary of ${area}`, {
+      name: "reports/summary.md",
+      contentType: "text/markdown",
+      metadata: { area },
+    }),
+  ),
+);
+
+const saved = await files.byName("reports/summary.md");
+const texts: string[] = [];
+for (const { id } of saved) {
+  const entry = await files.get(id);
+  texts.push(await store.blob(entry.hash).text());
+}
+console.log(saved.length); // 3
+console.log(texts.sort().join(", ")); // summary of east, summary of north, summary of south
+```
 
 ## Read part of a blob
 

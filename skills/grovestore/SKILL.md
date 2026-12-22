@@ -165,6 +165,7 @@ When an app must work on stores without `share`, stream the blob through its own
 In Cloudflare Workers, turn on the `nodejs_compat` compatibility flag and import `@clockgrove/grovestore`; Wrangler resolves its `workerd` condition to the core. Other disk-free runtimes import `@clockgrove/grovestore/core`.
 
 - The core registers `https`, `memory` and `s3` (bundle the AWS SDK packages with the Worker for `s3`). Pass your own adapters with `adapters: [...]`. `file`, `az` and `gs` are not in it.
+- For a Worker's R2 binding (no S3 keys), pass `adapters: [createR2Adapter(env.BUCKET)]` and open `r2://files/uploads`; `createR2Adapter` and `R2BucketBinding` come from `@clockgrove/grovestore`. Blobs use the `s3` layout. A blob is at most 5 GiB, a request body 100 MB (Free, Pro) to 500 MB (Enterprise), and a Worker has 128 MB of memory: `put` holds a `Blob` in memory, so `putStream` large files and serve with `getStream`. There is no `share` or `uploadLink`; use an `s3` store with R2 keys. See [references/cloud-stores.md](references/cloud-stores.md#r2-binding-in-a-worker).
 - Use `put`, `putStream`, `blob(hash)`, `get` and `getStream`. `put` of a stream, `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
 - `withStoreFaults`, `runStoreSuite` and `SDK_PACKAGES` are not exported by the core.
 
@@ -207,6 +208,14 @@ Every method takes a trailing `{ signal }` (`putStream(hash, stream, { size, sig
 ## Check access yourself
 
 A hash is not permission. Anyone who can reach the store and knows a hash can read the blob, so look up your own record of who owns it before you read, share or answer whether it exists. When tenants must not learn about each other, open one store per tenant, each with its own prefix.
+
+## Files with names: `openFiles` or plain hashes
+
+Use plain hashes when your own records hold the hash. Use `openFiles(store)` when a file needs a name, content type, metadata or expiry kept with it: `put` returns an entry with its own `id` and `hash`, and saving a name again adds an entry, never replaces one. `get` takes an id; `byName`, `find({ prefix })`, `find({ pattern })` and `withHash` return every match.
+
+`latest(name)` is the only call that chooses. Do not use it when several writers save under one name or when you need a particular save: it goes by write time to the millisecond across machines' clocks. Keep the `id` that `put` returned, or list with `byName` and read each by id.
+
+`erase(id)` deletes the file only when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day); pass `keepWrittenWithinMs: 0` to delete a fresh file at once. An interrupted `remove` can leave a marker with no entry, which keeps the file from sweeps and `erase`. `sweep` reports by default and deletes only with `delete: true`. A file stored with plain `store.put` has no entry, so a delete sweep removes it unless its hash is in `keep`. Backends without records (`https`, third-party adapters lacking `records`) fail `unsupported`. Costs and limits: [Files with names](https://github.com/clockgrove/grovestore/blob/main/docs/concepts.md#files-with-names).
 
 ## Delete safely
 

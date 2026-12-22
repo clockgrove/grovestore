@@ -36,6 +36,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     metadata?: Record<string, string>;
   }
   const versions = new Map<string, Version>();
+  const others = new Map<string, Buffer>();
   let lastGeneration = 0;
   function touch(hash: string, planted: Partial<Version> = {}) {
     versions.set(hash, {
@@ -204,6 +205,36 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       return fail(scripted);
     }
     if (stats.status) return fail(stats.status);
+    if (
+      req.method === "POST" &&
+      pathname === "/upload/storage/v1/b/my-bucket/o" &&
+      searchParams.get("uploadType") !== "resumable"
+    ) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks);
+      let name = searchParams.get("name");
+      let bytes = body;
+      if (searchParams.get("uploadType") === "multipart") {
+        const boundary = /boundary=(?:"([^"]+)"|([^;]+))/.exec(req.headers["content-type"] ?? "");
+        const text = body.toString("latin1");
+        const parts = text.split("--" + (boundary?.[1] ?? boundary?.[2]));
+        const split = (part: string) => {
+          const at = part.indexOf("\r\n\r\n");
+          return [part.slice(0, at), part.slice(at + 4, part.length - 2)] as const;
+        };
+        const [, json] = split(parts[1] ?? "");
+        name = JSON.parse(json).name ?? name;
+        bytes = Buffer.from(split(parts[2] ?? "")[1], "latin1");
+      }
+      if (!name || name.startsWith(`${prefix}/sha256/`)) return fail(400);
+      others.set(name, bytes);
+      touch(name);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({ name, bucket: "my-bucket", ...describe(name, bytes.length) }),
+      );
+    }
     if (req.method === "POST" && pathname === "/upload/storage/v1/b/my-bucket/o") {
       const name = searchParams.get("name");
       const hash = name?.slice(-64);
@@ -262,15 +293,18 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       const after = searchParams.get("pageToken") ?? "";
       const startOffset = searchParams.get("startOffset");
       if (startOffset !== null) knobs.startOffsets.push(startOffset);
-      const names = [...objects]
-        .map((h) => `${prefix}/sha256/${h}`)
+      const names = [...objects.keys(), ...others.keys()]
+        .map((h) => (others.has(h) ? h : `${prefix}/sha256/${h}`))
         .filter(
           (name) => name.startsWith(listPrefix) && name > after && name >= (startOffset ?? ""),
         )
         .sort();
-      const page = names.slice(0, knobs.pageSize);
+      const maxResults = Number(searchParams.get("maxResults") ?? Infinity);
+      const page = names.slice(0, Math.min(knobs.pageSize, maxResults));
       const items = await Promise.all(
         page.map(async (name) => {
+          const other = others.get(name);
+          if (other) return { name, bucket: "my-bucket", ...describe(name, other.length) };
           const hash = name.slice(-64);
           const { size } = await stat(join(dir, hash));
           return { name, bucket: "my-bucket", ...describe(hash, size) };
@@ -284,6 +318,25 @@ export async function gsStub(t: TestContext, prefix = "pre") {
           ...(names.length > page.length ? { nextPageToken: page[page.length - 1] } : {}),
         }),
       );
+    }
+    const otherName = /^\/storage\/v1\/b\/my-bucket\/o\/(.+)$/.exec(
+      decodeURIComponent(pathname),
+    )?.[1];
+    if (otherName && !otherName.startsWith(`${prefix}/sha256/`)) {
+      const bytes = others.get(otherName);
+      if (!bytes) return fail(404);
+      if (req.method === "DELETE") {
+        others.delete(otherName);
+        versions.delete(otherName);
+        res.writeHead(204);
+        return res.end();
+      }
+      if (req.method === "GET" && searchParams.get("alt") === "media") {
+        res.writeHead(200);
+        return res.end(bytes);
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify(describe(otherName, bytes.length)));
     }
     const hash = decodeURIComponent(pathname).match(
       /^\/storage\/v1\/b\/my-bucket\/o\/pre\/sha256\/([a-f0-9]{64})$/,

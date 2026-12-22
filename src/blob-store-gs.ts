@@ -24,6 +24,7 @@ import {
   type StreamSource,
   type WriteIdentity,
 } from "./blob-store.ts";
+import type { RecordStore } from "./blob-store-core.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
@@ -832,7 +833,83 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         }
         return fail("share", raw);
       }
+      const recordRoot = prefix.slice(0, -"sha256/".length);
+      function recordFile(key: string, operation: StoreOperation) {
+        checkExpiry(operation);
+        return session.bucket.file(`${recordRoot}metadata/${key}`);
+      }
+      const records: RecordStore = {
+        maxKeyLength: 1024 - Buffer.byteLength(`${recordRoot}metadata/`),
+        async put(key, bytes, { signal } = {}) {
+          try {
+            await retrying(signal, () =>
+              scoped(signal, () =>
+                recordFile(key, "put").save(Buffer.from(bytes), {
+                  resumable: false,
+                  validation: false,
+                  contentType: "application/octet-stream",
+                }),
+              ),
+            );
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+        },
+        async get(key, { signal } = {}) {
+          try {
+            const [data] = await retrying(signal, () =>
+              scoped(signal, () =>
+                recordFile(key, "get").download({ decompress: false, validation: false }),
+              ),
+            );
+            return new Uint8Array(data);
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            if (gsFailure(error).status === 404) return undefined;
+            throw fail("get", error);
+          }
+        },
+        async list(listPrefix, { signal, cursor, after, limit } = {}) {
+          const base = `${recordRoot}metadata/`;
+          try {
+            checkExpiry("list");
+            const [found, next] = await retrying(signal, () =>
+              scoped(signal, () =>
+                session.bucket.getFiles({
+                  prefix: base + listPrefix,
+                  autoPaginate: false,
+                  maxResults: Math.max(1, Math.min(limit ?? 1000, 1000)),
+                  ...(cursor === undefined
+                    ? after === undefined
+                      ? {}
+                      : { startOffset: base + after }
+                    : { pageToken: cursor }),
+                }),
+              ),
+            );
+            const keys = found
+              .map((item) => item.name.slice(base.length))
+              .filter((key) => cursor !== undefined || after === undefined || key > after);
+            const token = (next as { pageToken?: string } | null | undefined)?.pageToken;
+            return token === undefined ? { keys } : { keys, cursor: token };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("list", error);
+          }
+        },
+        async remove(key, { signal } = {}) {
+          try {
+            await retrying(signal, () => scoped(signal, () => recordFile(key, "remove").delete()));
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            if (gsFailure(error).status === 404) return;
+            throw fail("remove", error);
+          }
+        },
+      };
       return {
+        records,
         resumesList: true,
         shareMaxExpiresInS: answer.kind === "serviceAccount" ? 604800 : 43200,
         shareResponseHeaders: true,
