@@ -9,6 +9,7 @@ import {
   StoreError,
   type StoreEntry,
 } from "./blob-store-core.ts";
+import { checkName, decode, globOf, invalid, listingPrefix } from "./blob-store-files-names.ts";
 
 /** A stored file as its record tells it. */
 export interface FileEntry {
@@ -93,57 +94,6 @@ const HEX_BOUND = /^[0-9a-f]{0,64}$/;
 const DAY_MS = 86_400_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
-
-const invalid = (message: string, reason: string, extra: Record<string, unknown> = {}) =>
-  new StoreError("invalid_input", message, { details: { reason, ...extra } });
-
-function encodePart(part: string): string {
-  let out = "";
-  for (const byte of encoder.encode(part)) {
-    const c = String.fromCharCode(byte);
-    out += /[a-z0-9._-]/.test(c) ? c : `~${byte.toString(16).padStart(2, "0")}`;
-  }
-  return out.startsWith(".") ? `~2e${out.slice(1)}` : out;
-}
-
-const encode = (name: string): string => name.split("/").map(encodePart).join("/");
-
-function decode(encoded: string): string | undefined {
-  try {
-    const parts = encoded.split("/").map((part) => {
-      const bytes: number[] = [];
-      for (let i = 0; i < part.length; i++) {
-        if (part[i] === "~") {
-          const hex = part.slice(i + 1, i + 3);
-          if (!/^[0-9a-f]{2}$/.test(hex)) throw new Error("bad escape");
-          bytes.push(Number.parseInt(hex, 16));
-          i += 2;
-        } else bytes.push(part.charCodeAt(i));
-      }
-      return decoder.decode(new Uint8Array(bytes));
-    });
-    const name = parts.join("/");
-    return encode(name) === encoded ? name : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function checkName(name: unknown): string {
-  if (typeof name !== "string" || name === "")
-    throw invalid("A name is a non-empty string", "empty");
-  if (!name.isWellFormed() || name.includes("\0"))
-    throw invalid("A name holds a character that cannot be stored", "invalid");
-  const parts = name.split("/");
-  for (const part of parts) {
-    if (part === "") throw invalid("A name has an empty part", "empty");
-    if (part === "." || part === "..") throw invalid("A name may not climb", "climbs");
-  }
-  const encoded = parts.map(encodePart);
-  if (encoded.some((part) => part.length > 240) || encoded.join("/").length > 900)
-    throw invalid("The name is too long", "too_long");
-  return encoded.join("/");
-}
 
 interface ParsedId {
   id: string;
@@ -257,20 +207,6 @@ function entryFrom(bytes: Uint8Array): FileEntry {
   if (raw.metadata !== undefined) entry.metadata = raw.metadata as Record<string, string>;
   if (raw.expiresAt !== undefined) entry.expiresAt = new Date(raw.expiresAt as string);
   return entry;
-}
-
-function globOf(pattern: string): { literal: string; regex: RegExp } {
-  const first = pattern.search(/[*?]/);
-  const literal = first === -1 ? pattern : pattern.slice(0, first);
-  let source = "";
-  for (const char of pattern)
-    source +=
-      char === "*"
-        ? "[\\s\\S]*"
-        : char === "?"
-          ? "[\\s\\S]"
-          : char.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-  return { literal, regex: new RegExp(`^${source}$`, "u") };
 }
 
 /** The 64-hex hash just below a bound padded with zeros: a listing after it starts at the bound; none when the bound is all zeros. */
@@ -480,10 +416,10 @@ export function openFiles(store: BlobStore): FileStore {
           throw invalid("A pattern is a string", "invalid");
         const glob = globOf(query.pattern);
         literal = glob.literal;
-        accept = (name) => glob.regex.test(name);
+        accept = glob.matches;
       }
       const matches = async function* () {
-        for await (const key of keysUnder(`names/${encode(literal)}`, options)) {
+        for await (const key of keysUnder(`names/${listingPrefix(literal)}`, options)) {
           const match = NAME_KEY.exec(key);
           const name = match ? decode(match[1] as string) : undefined;
           if (name !== undefined && accept(name)) yield key;

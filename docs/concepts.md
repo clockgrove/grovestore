@@ -114,7 +114,7 @@ console.log((await files.get(first.id)).metadata?.author); // ana
 
 - Saving a name again adds an entry; it never replaces one. Identical content is stored once, with an entry per save.
 - `get` takes an id and refuses a name. Lookups by name, prefix, pattern and hash return every match and never pick one. `byName` lists newest first.
-- A pattern is a glob: `*` matches any run of characters, including `/`, and `?` matches one character.
+- A pattern is a glob over the parts of a name: `*` matches any run of characters within one part and `?` one character within one part, neither crossing a `/`; a part that is exactly `**` matches any number of parts, including none, so `runs/**/*.md` finds `runs/a.md` and `runs/1/a.md` while `runs/*.md` does not find `runs/1/a.md`.
 - `latest(name)` is the only call that chooses.
 - `replaces` removes the old entry only once the new one is stored. A crash leaves the old entry, the new one or both, never neither.
 - `remove(id)` removes one entry and `removeName(name)` every entry of a name. Neither deletes the file. `erase(id, { keepWrittenWithinMs? })` removes the entry and deletes the file when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day, as for `sweep`), so a concurrent `put` of the same file cannot lose it; a fresh file is kept (`fileDeleted: false`). Pass `keepWrittenWithinMs: 0` to delete it at once when you know no write of the same file is in flight.
@@ -151,6 +151,8 @@ A store used only by hash is unchanged. A backend keeps records through its opti
 Names are case-sensitive on every platform. A name is refused with `invalid_input` when it is empty, has an empty part (`a//b`, a leading or trailing `/`), has a `.` or `..` part (which would climb out), or holds a NUL or an unpaired surrogate.
 
 Length is counted in the encoded form: the lowercase ASCII letters, digits, `.`, `_` and `-` count one each, and every other byte of the UTF-8 form counts three. Each part between slashes may be up to 240 and the whole name up to 900.
+
+The encoding keeps names that Windows treats as equal or reserved apart: `a` and `a.` are different names, as are `con` and `nul` and every other device name, so a store folder reads back the same on every platform.
 
 On `s3`, `az` and `gs` a key is at most 1024 bytes, and the longest key a save writes is its marker: the store's prefix, `metadata/`, then 109 characters plus the encoded name (110 or more with an expiry past the year 5188). So on those stores a name may be at most 1024 − 109 − the length of `<prefix>/metadata/` characters long: 898 on `s3://bucket/pre/fix`, while with no prefix or one of up to 5 characters the general 900 is the lower limit. `put` refuses a longer name with `invalid_input` before it stores the file. A store with a long prefix lowers the limit by as much, so keep prefixes short.
 
