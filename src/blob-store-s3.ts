@@ -462,6 +462,24 @@ async function openBackend(
     }
   }
 
+  /**
+   * The stored object's size, or undefined when the HEAD answers 404. Any other failure fails the put: without
+   * conditional writes this HEAD is the only thing that refuses an overwrite, so a HEAD that cannot tell is no
+   * licence to upload. A 403 carries details.mayBeAbsent, as a bucket that denies listing answers 403 for an absent key.
+   */
+  async function heldSize(key: string, signal?: AbortSignal): Promise<number | undefined> {
+    try {
+      return (
+        await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
+          abortSignal: signal,
+        })
+      ).ContentLength;
+    } catch (error) {
+      if (!signal?.aborted && statusOf(error) === 404) return undefined;
+      throw fail(error, "put", statusOf(error) === 403, signal);
+    }
+  }
+
   // lib-storage sends without a signal. Parts and single puts get the caller's, so an abort cuts them off;
   // CreateMultipartUpload, Complete and AbortMultipartUpload get `settle`, which ends them ABORT_SETTLE_MS after the
   // abort: the upload is not left half-known while the server answers, and a server that stopped answering cannot
@@ -527,7 +545,9 @@ async function openBackend(
     // Above one part, ask first: the 412 for a held key comes only after every part was sent.
     // Without conditional writes nothing else refuses an overwrite, so ask first at every size.
     if (size > PART_BYTES || !config.conditionalWrites) {
-      const held = await storedSize(key, signal);
+      const held = config.conditionalWrites
+        ? await storedSize(key, signal)
+        : await heldSize(key, signal);
       if (held === size) return drain(source());
       if (held !== undefined && !config.conditionalWrites) throw damaged(key, size, held);
     }

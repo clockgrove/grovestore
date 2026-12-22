@@ -129,6 +129,27 @@ for (const profile of PROFILES) {
     assert.deepEqual(after?.bytes, before.bytes);
   });
 
+  test(`${profile}: conditionalWrites=false fails the put when the HEAD of a held blob fails`, async () => {
+    for (const fault of ["503", "403"] as const) {
+      const { store, stub } = await open(profile, "false");
+      const bytes = data(700, 8);
+      const hash = await store.put(bytes);
+      const held = stub.objects.get(objectKey(hash));
+      assert.ok(held);
+      const before = { etag: held.etag, modified: held.modified.getTime() };
+      stub.requests.length = 0;
+      if (fault === "403") stub.fail("HeadObject", "AccessDenied");
+      else for (let i = 0; i < 5; i++) stub.script("HeadObject", { status: 503, code: "SlowDown" });
+      const error = await failure(store.putStream(hash, stream(bytes), { size: bytes.length }));
+      assert.equal(error.kind, fault === "403" ? "forbidden" : "unavailable", fault);
+      assert.equal(stub.calls("PutObject").length, 0, fault);
+      assert.equal(stub.calls("CreateMultipartUpload").length, 0, fault);
+      const after = stub.objects.get(objectKey(hash));
+      assert.equal(after?.etag, before.etag, fault);
+      assert.equal(after?.modified.getTime(), before.modified, fault);
+    }
+  });
+
   test(`${profile}: conditionalWrites=true still sends if-none-match`, async () => {
     const { store, stub } = await open(profile, "true", false);
     await store.put(data(100, 7));
