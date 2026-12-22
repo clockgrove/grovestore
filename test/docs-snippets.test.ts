@@ -6,7 +6,9 @@
 //   adapter over one stand-in that also serves `fetch` (for the suite's share and upload links). Each
 //   stand-in verifies SigV4 against the R2_* key pairs in the environment. A presigned URL
 //   (`X-Amz-Signature`) fetched with a PUT goes to the stand-in of the store the program opened most
-//   recently (the suite's stand-in before any is opened); any other fetch goes to the real `fetch`. Every line holding `console.log(` and ending in a `// text` comment
+//   recently (the suite's stand-in before any is opened). One fetched with a GET goes to that stand-in
+//   first, and to the suite's stand-in when the first answers 404; any other fetch goes to the real
+//   `fetch`. Every line holding `console.log(` and ending in a `// text` comment
 //   expects one stdout line matching `text`, in order; for a call over several lines the comment goes
 //   on the line that ends it. In `text`, `<...>` matches any non-empty text and the rest is literal.
 //   The program must print nothing else, and a block without such lines must print nothing.
@@ -212,11 +214,11 @@ globalThis.fetch = (input, init) => {
   const request = input instanceof Request ? input : undefined;
   const url = String(request?.url ?? input);
   const method = init?.method ?? request?.method ?? "GET";
-  return url.includes("X-Amz-Signature") && method.toUpperCase() === "PUT"
-    ? latestStub.fetch(input, init)
-    : url.includes("X-Amz-Signature")
-      ? suiteStub.fetch(input, init)
-      : realFetch(input, init);
+  if (!url.includes("X-Amz-Signature")) return realFetch(input, init);
+  if (method.toUpperCase() === "PUT") return latestStub.fetch(input, init);
+  return latestStub.fetch(input, init).then((response) =>
+    response.status === 404 && latestStub !== suiteStub ? suiteStub.fetch(input, init) : response,
+  );
 };
 export const s3Adapter = createS3Adapter({ requestHandler: suiteStub });
 export const openBlobStore: typeof open = (uri, options = {}) => {
