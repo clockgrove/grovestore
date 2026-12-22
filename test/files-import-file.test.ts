@@ -77,7 +77,9 @@ describe("file originals", () => {
 
   it("rejects an unusable prefix", async () => {
     const { originals } = await setup();
-    for (const prefix of ["/etc", "a/../b", "..", "a\\b"]) {
+    const prefixes = ["/etc", "a/../b", ".."];
+    if (process.platform === "win32") prefixes.push("a\\b", "a\\..\\b");
+    for (const prefix of prefixes) {
       await assert.rejects(originals.list(prefix), { kind: "invalid_input" });
     }
   });

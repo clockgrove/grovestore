@@ -18,7 +18,7 @@ import {
 import fsp from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -521,11 +521,13 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
   });
   const sameIdentity = (a: WriteIdentity, b: WriteIdentity) =>
     a.etag === b.etag && a.modifiedAt === b.modifiedAt;
+  /** A backslash is a path separator only where the platform's is one; elsewhere it is part of a file's name. */
+  const backslashSeparates = sep === "\\";
   /** A key's path under the root; a key that could leave the root or name the store's own areas is refused. */
   const originalPath = (key: string) => {
     const parts = key.split("/");
     if (
-      key.includes("\\") ||
+      (backslashSeparates && key.includes("\\")) ||
       parts.some((part) => part === "" || part === "." || part === "..") ||
       OWN_AREAS.has(parts[0] as string)
     )
@@ -581,8 +583,8 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
       const signal = options?.signal;
       if (
         prefix.startsWith("/") ||
-        prefix.split(/[/\\]/).some((part) => part === "..") ||
-        prefix.includes("\\")
+        prefix.split(backslashSeparates ? /[/\\]/ : "/").some((part) => part === "..") ||
+        (backslashSeparates && prefix.includes("\\"))
       ) {
         throw new StoreError(
           "invalid_input",

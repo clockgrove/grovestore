@@ -183,6 +183,25 @@ describe("file store over a real folder", () => {
       Object.keys(bodies).sort(),
     );
   });
+
+  it("brings in a file whose name holds a backslash beside the others", {
+    skip: process.platform === "win32",
+  }, async () => {
+    const { dir, files } = await setup();
+    await mkdir(join(dir, "p"), { recursive: true });
+    await writeFile(join(dir, "p", "a.txt"), "a");
+    await writeFile(join(dir, "p", "b\\c.txt"), "b");
+    await writeFile(join(dir, "p", "z.txt"), "z");
+    const findings = await collect(files.importOriginals({ prefix: "p/" }));
+    assert.deepEqual(findings.map((f) => [f.key, f.kind]).sort(), [
+      ["p/a.txt", "imported"],
+      ["p/b\\c.txt", "imported"],
+      ["p/z.txt", "imported"],
+    ]);
+    const entry = imported(findings).find((e) => e.name === "p/b\\c.txt");
+    assert.ok(entry);
+    assert.equal(await readFile(join(dir, "p", "b\\c.txt"), "utf8"), "b");
+  });
 });
 
 describe("s3 against the stub", () => {
@@ -230,6 +249,41 @@ describe("s3 against the stub", () => {
     assert.deepEqual(new TextDecoder().decode(await store.get(sha("bee"))), "bee");
     assert.equal((await files.latest("in/a.png"))?.id, entries[0]?.id);
     assert.equal(await files.latest("out/c.txt"), undefined);
+  });
+
+  it("brings in an object over CopyObject's limit by a multipart copy, uploading nothing", async () => {
+    const stub = createS3Stub("aws");
+    const registry = new StoreRegistry({ builtIns: false }).registerAdapter(
+      createS3Adapter({ requestHandler: stub, copyMaxBytes: 4, copyPartBytes: 4 }),
+    );
+    registry.registerCredentialSource({
+      name: "keys",
+      resolve: async () => ({ kind: "key", id: "AKIASTUBKEYID0123456", secret: "stub-secret" }),
+    });
+    const store = await registry.open("s3://bucket/grove");
+    const files = openFiles(store);
+    stub.plant("in/big.bin", text("larger than four"), { contentType: "video/mp4" });
+    stub.plant("in/small", text("tiny"));
+    const entries = imported(await collect(files.importOriginals({ prefix: "in/" })));
+    assert.deepEqual(
+      entries.map((e) => [e.name, e.hash, e.size, e.contentType]),
+      [
+        ["in/big.bin", sha("larger than four"), 16, "video/mp4"],
+        ["in/small", sha("tiny"), 4, "application/octet-stream"],
+      ],
+    );
+    assert.equal(stub.calls("UploadPartCopy").length, 4);
+    assert.equal(stub.calls("CopyObject").length, 1);
+    const written = [...stub.calls("PutObject"), ...stub.calls("UploadPart")];
+    assert.deepEqual(
+      written.filter((r) => r.key.startsWith("grove/sha256/")),
+      [],
+    );
+    assert.equal(
+      new TextDecoder().decode(await store.get(sha("larger than four"))),
+      "larger than four",
+    );
+    assert.ok(stub.objects.has("in/big.bin"));
   });
 });
 
