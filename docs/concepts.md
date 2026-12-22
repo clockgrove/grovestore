@@ -46,8 +46,8 @@ try {
 
 Every store has the same methods. Which of them work depends on the store.
 
-- **Always present:** `describe`, `put`, `get`, `has`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
-- **Present only when the adapter offers them:** `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. The `s3` adapter offers `share`; `file` and `https` do not.
+- **Always present:** `describe`, `put`, `get`, `has`, `stat`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
+- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3` adapter offers `share`; `file` and `https` do not.
 
 ## Integrity
 
@@ -55,6 +55,8 @@ GroveStore hashes every read and compares the result with the hash you asked for
 
 - `get` and `getFile` fail and return nothing. `getFile` writes to a temporary file beside the target and moves it into place only after the hash checks out, so the target path is untouched on failure.
 - `getStream` hands out every chunk but the last, then errors `hash_mismatch` instead of ending. Treat a stream's bytes as good only once it ends cleanly.
+- `getRangeUnverified` is the one read that is not checked: a part of a blob cannot be compared with the hash of the whole. Its bytes are as good as the store that sent them. To be sure of them, read the whole blob with `get`, `getStream` or `getFile`.
+- When a `getFile` body breaks part-way and the store offers range reads, `getFile` asks for the rest from the byte it has and keeps writing the same temporary file. It still hashes every byte, so the file appears only when the whole blob matches.
 - Writes are checked too. `putStream` takes the hash and size up front and fails `hash_mismatch` if the bytes differ, leaving nothing under the key.
 
 ## A hash is not permission
@@ -65,14 +67,15 @@ When tenants must not learn about each other, give each one a prefix: `s3://my-b
 
 ## Streaming and memory
 
-| Method      | Takes or gives                              | Memory                     |
-| ----------- | ------------------------------------------- | -------------------------- |
-| `put`       | a `Uint8Array`, returns its hash            | the whole blob             |
-| `get`       | a hash, returns a `Uint8Array`              | the whole blob             |
-| `putFile`   | a file path, returns its hash               | flat on writable built-ins |
-| `getFile`   | a hash and a target path                    | flat on all built-ins      |
-| `putStream` | a hash, a web `ReadableStream` and its size | flat on writable built-ins |
-| `getStream` | a hash, returns a web `ReadableStream`      | flat on all built-ins      |
+| Method               | Takes or gives                                          | Memory                     |
+| -------------------- | ------------------------------------------------------- | -------------------------- |
+| `put`                | a `Uint8Array`, returns its hash                        | the whole blob             |
+| `get`                | a hash, returns a `Uint8Array`                          | the whole blob             |
+| `putFile`            | a file path, returns its hash                           | flat on writable built-ins |
+| `getFile`            | a hash and a target path                                | flat on all built-ins      |
+| `putStream`          | a hash, a web `ReadableStream` and its size             | flat on writable built-ins |
+| `getStream`          | a hash, returns a web `ReadableStream`                  | flat on all built-ins      |
+| `getRangeUnverified` | a hash and a byte range, returns a web `ReadableStream` | flat on all built-ins      |
 
 `file`, `az`, `gs` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
 
@@ -118,7 +121,7 @@ and a `learnedBy` that says how the state is known:
 | `probe`      | the adapter checked (a folder's permissions), or a call showed it (success or `forbidden`) |
 | `credential` | the credential answer listed which operations it permits                                   |
 
-The store keeps what it learns. A call that succeeds marks its operation `allowed`; one that fails `forbidden` marks it `denied`. The latest thing learned wins over the adapter's own report. `put`, `putStream` and `putFile` count as `put`; `get`, `getStream` and `getFile` count as `get`.
+The store keeps what it learns. A call that succeeds marks its operation `allowed`; one that fails `forbidden` marks it `denied`. The latest thing learned wins over the adapter's own report. `put`, `putStream` and `putFile` count as `put`; `get`, `getStream`, `getFile` and `getRangeUnverified` count as `get`; `stat` counts as `has`.
 
 The description also carries `uri`, `scheme`, `identity`, `auth` (`none`, `local`, `bearer`, `basic`, `key`, `accountKey`, `serviceAccount`, `sas`, `profile` or `identity`) and, when the adapter knows, `versioning` (`on`, `off` or `unknown`: whether the store keeps old versions of an object).
 

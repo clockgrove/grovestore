@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { sha256Hex as sha256 } from "./sha256.ts";
 import {
   type BlobStore,
+  type ByteRange,
   type CredentialSource,
   isStoreError,
   STORE_ERROR_KINDS,
@@ -63,7 +64,24 @@ export function withStoreFaults(
           return backend.has(hash, options);
         },
       };
-      const { put, putStream, getStream, list, listEntries, remove, removeIf, share } = backend;
+      const {
+        put,
+        putStream,
+        getStream,
+        getRange,
+        stat,
+        list,
+        listEntries,
+        remove,
+        removeIf,
+        share,
+      } = backend;
+      if (stat) {
+        wrapped.stat = async (hash) => {
+          check({ operation: "has", hash });
+          return stat.call(backend, hash);
+        };
+      }
       if (putStream) {
         wrapped.putStream = async (hash, source, options) => {
           check({ operation: "put", hash });
@@ -84,6 +102,12 @@ export function withStoreFaults(
           }
           if (error) throw error;
           return getStream.call(backend, hash, options);
+        };
+      }
+      if (getRange) {
+        wrapped.getRange = async (hash, range) => {
+          check({ operation: "get", hash });
+          return getRange.call(backend, hash, range);
         };
       }
       if (put) {
@@ -412,6 +436,40 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       },
     ],
     [
+      "stat",
+      async () => {
+        const store = await open();
+        const lengths = [0, 1, 20];
+        const sizes = new Map<string, number>();
+        for (const length of lengths) {
+          sizes.set(await seed(store, dataFor(`round trip ${length}`, length)), length);
+        }
+        for (const [hash, length] of sizes) {
+          const found = await store.stat(hash);
+          assert(found.size === length, `stat reported ${found.size} bytes, expected ${length}`);
+          assert(
+            found.modifiedAt === undefined || Number.isFinite(found.modifiedAt),
+            "stat modifiedAt is not a finite number",
+          );
+        }
+        const absent = sha256(dataFor("absent", 32));
+        await rejectsWith("not_found", "stat of an absent hash", () => store.stat(absent));
+        if (store.listEntries) {
+          const seen = new Set<string>();
+          for await (const entry of store.listEntries()) {
+            const length = sizes.get(entry.hash);
+            if (length === undefined) continue;
+            seen.add(entry.hash);
+            assert(
+              entry.size === undefined || entry.size === length,
+              `listEntries reported ${entry.size} bytes, expected ${length}`,
+            );
+          }
+          assert(seen.size === sizes.size, "listEntries misses a blob the stat check stored");
+        }
+      },
+    ],
+    [
       "invalid hash",
       async () => {
         const store = await open();
@@ -703,6 +761,58 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           await place(hash, dataFor("get stream B", 32));
           await rejectsWith("hash_mismatch", "reading planted wrong bytes to the end", async () =>
             readAll(await store.getStream(hash)),
+          );
+        }
+      },
+    ],
+    [
+      "range",
+      async () => {
+        const store = await open();
+        const read = store.getRangeUnverified?.bind(store);
+        if (!read) throw new Skip("the store offers no range read");
+        const bytes = dataFor("range", 3000);
+        const hash = await seed(store, bytes);
+        const cases: [ByteRange, Uint8Array][] = [
+          [{ offset: 100, length: 50 }, bytes.subarray(100, 150)],
+          [{ offset: 2990 }, bytes.subarray(2990)],
+          [{ offset: 2990, length: 100 }, bytes.subarray(2990)],
+          [{ offset: 3000 }, new Uint8Array(0)],
+          [{ offset: 10000 }, new Uint8Array(0)],
+          [{ offset: 0 }, bytes],
+        ];
+        for (const [range, wanted] of cases) {
+          assert(
+            same(await readAll(await read(hash, range)), wanted),
+            `getRangeUnverified returned the wrong bytes for ${JSON.stringify(range)}`,
+          );
+        }
+        const empty = await seed(store, new Uint8Array(0));
+        for (const range of [{ offset: 0 }, { offset: 0, length: 10 }]) {
+          assert(
+            (await readAll(await read(empty, range))).length === 0,
+            `getRangeUnverified of an empty blob returned bytes for ${JSON.stringify(range)}`,
+          );
+        }
+        await rejectsWith("not_found", "range of an absent hash", async () =>
+          readAll(await read(sha256(dataFor("range absent", 8)), { offset: 0 })),
+        );
+        for (const range of [{ offset: -1 }, { offset: 1.5 }, { offset: 0, length: 0 }]) {
+          await rejectsWith("invalid_input", `range ${JSON.stringify(range)}`, async () =>
+            readAll(await read(hash, range)),
+          );
+        }
+        if (place) {
+          const planted = dataFor("range planted B", 64);
+          const wrongHash = sha256(dataFor("range planted A", 64));
+          written.add(wrongHash);
+          await place(wrongHash, planted);
+          assert(
+            same(
+              await readAll(await read(wrongHash, { offset: 8, length: 16 })),
+              planted.subarray(8, 24),
+            ),
+            "a range of planted wrong bytes was not returned as placed",
           );
         }
       },

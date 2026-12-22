@@ -9,8 +9,10 @@ import {
   type CallOptions,
   bytesStream,
   collect,
+  type ByteRange,
   DEFAULT_IDLE_TIMEOUT_MS,
   drain,
+  type RangeRead,
   type StoreAdapter,
   type StoreErrorKind,
   StoreError,
@@ -415,38 +417,76 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           },
         );
       }
-      async function getStream(hash: string, { signal }: CallOptions = {}) {
-        const stream = file(hash, "get").createReadStream({ decompress: false, validation: false });
+      async function open(
+        hash: string,
+        options: { start?: number; end?: number },
+        signal: AbortSignal | undefined,
+      ) {
+        const stream = file(hash, "get").createReadStream({
+          ...options,
+          decompress: false,
+          validation: false,
+        });
+        let status = 0;
+        stream.on("response", (response: { status?: number }) => {
+          status = response.status ?? 0;
+        });
         const iterator = stream[Symbol.asyncIterator]();
         const stop = () => stream.destroy(signal?.reason);
         signal?.addEventListener("abort", stop, { once: true });
         try {
-          // Wait for the response so a missing object rejects getStream itself.
+          // Wait for the response so a missing object rejects the open itself.
           const first = await scoped(signal, () => iterator.next());
-          return new ReadableStream<Uint8Array>({
-            start(controller) {
-              if (first.done) controller.close();
-              else controller.enqueue(first.value);
-            },
-            async pull(controller) {
-              try {
-                const next = await iterator.next();
-                if (next.done) controller.close();
-                else controller.enqueue(next.value);
-              } catch (error) {
-                controller.error(signal?.aborted ? signal.reason : fail("get", error));
-              }
-              if (stream.destroyed) signal?.removeEventListener("abort", stop);
-            },
-            cancel() {
-              signal?.removeEventListener("abort", stop);
-              stream.destroy();
-            },
-          });
+          return {
+            status,
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                if (first.done) controller.close();
+                else controller.enqueue(first.value);
+              },
+              async pull(controller) {
+                try {
+                  const next = await iterator.next();
+                  if (next.done) controller.close();
+                  else controller.enqueue(next.value);
+                } catch (error) {
+                  controller.error(signal?.aborted ? signal.reason : fail("get", error));
+                }
+                if (stream.destroyed) signal?.removeEventListener("abort", stop);
+              },
+              cancel() {
+                signal?.removeEventListener("abort", stop);
+                stream.destroy();
+              },
+            }),
+          };
         } catch (error) {
           signal?.removeEventListener("abort", stop);
           stream.destroy();
+          throw error;
+        }
+      }
+      async function getStream(hash: string, { signal }: CallOptions = {}) {
+        try {
+          return (await open(hash, {}, signal)).body;
+        } catch (error) {
           if (signal?.aborted) throw signal.reason;
+          throw fail("get", error);
+        }
+      }
+      async function getRange(
+        hash: string,
+        { offset, length }: ByteRange,
+        { signal }: CallOptions = {},
+      ): Promise<RangeRead> {
+        try {
+          const end = length === undefined ? undefined : offset + length - 1;
+          const { status, body } = await open(hash, { start: offset, end }, signal);
+          return { stream: body, start: status === 200 ? 0 : offset };
+        } catch (error) {
+          if (signal?.aborted) throw signal.reason;
+          if (gsFailure(error).status === 416)
+            return { stream: new Blob([]).stream(), start: offset };
           throw fail("get", error);
         }
       }
@@ -545,10 +585,24 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
             throw fail("has", error);
           }
         },
+        async stat(hash, { signal } = {}) {
+          try {
+            const [metadata] = await scoped(signal, () => file(hash, "has").getMetadata());
+            const modifiedAt = Date.parse(String(metadata.updated));
+            return {
+              size: Number(metadata.size),
+              modifiedAt: Number.isNaN(modifiedAt) ? undefined : modifiedAt,
+            };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("has", error);
+          }
+        },
         async get(hash, { signal } = {}) {
           return collect(await getStream(hash, { signal }));
         },
         getStream,
+        getRange,
         putStream: upload,
         put: session.client ? put : undefined,
       };

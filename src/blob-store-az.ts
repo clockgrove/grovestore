@@ -4,7 +4,14 @@ import type { Socket } from "node:net";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
-import type { CallOptions, StoreAdapter, StoreErrorKind, StreamSource } from "./blob-store.ts";
+import type {
+  ByteRange,
+  CallOptions,
+  RangeRead,
+  StoreAdapter,
+  StoreErrorKind,
+  StreamSource,
+} from "./blob-store.ts";
 import { collect, DEFAULT_IDLE_TIMEOUT_MS, drain, StoreError } from "./blob-store.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
@@ -259,44 +266,69 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           throw fail("unavailable", operation, status, code);
         }
       }
+      /** Hands a download's body on as a web stream that fails with the abort's reason or an idle-timeout error. */
+      const webBody = (readableStreamBody: unknown, signal: AbortSignal | undefined) => {
+        const body = readableStreamBody as Readable;
+        // The SDK's retriable wrapper reports a destroyed socket as a bare AbortError, so ask the socket.
+        const socket = (body as unknown as { source?: { socket?: Socket | null } }).source?.socket;
+        const abort = () => body.destroy(signal?.reason);
+        if (signal?.aborted) abort();
+        else signal?.addEventListener("abort", abort, { once: true });
+        body.once("close", () => signal?.removeEventListener("abort", abort));
+        const mapped = new Readable({
+          read: () => body.resume(),
+          destroy: (error, done) => {
+            body.destroy();
+            done(error);
+          },
+        });
+        body.on("data", (chunk) => {
+          if (!mapped.push(chunk)) body.pause();
+        });
+        body.once("end", () => mapped.push(null));
+        body.once("error", (error) => {
+          mapped.destroy(
+            signal?.aborted
+              ? signal.reason
+              : idleCause(error) || (socket && idled.has(socket))
+                ? fail("unavailable", "get", undefined, undefined, idleTimeoutMs)
+                : error,
+          );
+        });
+        return Readable.toWeb(mapped, {
+          strategy: { highWaterMark: 1 },
+        }) as ReadableStream<Uint8Array>;
+      };
       const getStream = (hash: string, { signal }: CallOptions = {}) =>
         run("get", signal, async () => {
           const { readableStreamBody } = await blob(hash).download(0, undefined, {
             abortSignal: signal,
           });
           if (!readableStreamBody) throw fail("unavailable", "get");
-          const body = readableStreamBody as Readable;
-          // The SDK's retriable wrapper reports a destroyed socket as a bare AbortError, so ask the socket.
-          const socket = (body as unknown as { source?: { socket?: Socket | null } }).source
-            ?.socket;
-          const abort = () => body.destroy(signal?.reason);
-          if (signal?.aborted) abort();
-          else signal?.addEventListener("abort", abort, { once: true });
-          body.once("close", () => signal?.removeEventListener("abort", abort));
-          const mapped = new Readable({
-            read: () => body.resume(),
-            destroy: (error, done) => {
-              body.destroy();
-              done(error);
-            },
-          });
-          body.on("data", (chunk) => {
-            if (!mapped.push(chunk)) body.pause();
-          });
-          body.once("end", () => mapped.push(null));
-          body.once("error", (error) => {
-            mapped.destroy(
-              signal?.aborted
-                ? signal.reason
-                : idleCause(error) || (socket && idled.has(socket))
-                  ? fail("unavailable", "get", undefined, undefined, idleTimeoutMs)
-                  : error,
-            );
-          });
-          return Readable.toWeb(mapped, {
-            strategy: { highWaterMark: 1 },
-          }) as ReadableStream<Uint8Array>;
+          return webBody(readableStreamBody, signal);
         });
+      const getRange = async (
+        hash: string,
+        { offset, length }: ByteRange,
+        { signal }: CallOptions = {},
+      ): Promise<RangeRead> => {
+        const read = await run("get", signal, async () => {
+          let download: Awaited<ReturnType<ReturnType<typeof blob>["download"]>>;
+          try {
+            download = await blob(hash).download(offset, length, { abortSignal: signal });
+          } catch (error) {
+            if (sdk.isRestError(error) && error.statusCode === 416) return undefined;
+            throw error;
+          }
+          if (!download.readableStreamBody) throw fail("unavailable", "get");
+          const first = /^bytes (\d+)-/.exec(download.contentRange ?? "")?.[1];
+          return {
+            stream: webBody(download.readableStreamBody, signal),
+            start: first === undefined ? 0 : Number(first),
+          };
+        });
+        return read ?? { stream: new Blob([]).stream(), start: offset };
+      };
       /** Whether the container holds a blob of this size; false when it cannot tell. */
       const holds = async (hash: string, size: number, abortSignal?: AbortSignal) => {
         try {
@@ -344,7 +376,16 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         },
         has: (hash, { signal } = {}) =>
           run("has", signal, () => blob(hash).exists({ abortSignal: signal })),
+        stat: (hash, { signal } = {}) =>
+          run("stat", signal, async () => {
+            const { contentLength, lastModified } = await blob(hash).getProperties({
+              abortSignal: signal,
+            });
+            if (contentLength === undefined) throw new Error("The store reported no size");
+            return { size: contentLength, modifiedAt: lastModified?.getTime() };
+          }),
         getStream,
+        getRange,
         async get(hash, options) {
           return collect(await getStream(hash, options));
         },

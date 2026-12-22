@@ -113,7 +113,21 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     )?.[1];
     if (!hash || !objects.has(hash)) return fail(404);
     if (searchParams.get("alt") === "media") {
-      const body = createReadStream(join(dir, hash));
+      const { size } = await stat(join(dir, hash));
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
+      let first = 0;
+      let last = size - 1;
+      if (range) {
+        first = Number(range[1]);
+        if (first >= size) return fail(416, "invalid");
+        last = Math.min(range[2] === "" ? last : Number(range[2]), last);
+        res.writeHead(206, { "Content-Range": `bytes ${first}-${last}/${size}` });
+      }
+      if (size === 0) {
+        res.end();
+        return;
+      }
+      const body = createReadStream(join(dir, hash), { start: first, end: last });
       body.on("data", (chunk) => {
         stats.sent += chunk.length;
       });
@@ -135,8 +149,8 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       body.pipe(res);
     } else {
       res.writeHead(200, { "Content-Type": "application/json" });
-      const { size } = await stat(join(dir, hash));
-      res.end(JSON.stringify({ size: String(size) }));
+      const { size, mtime } = await stat(join(dir, hash));
+      res.end(JSON.stringify({ size: String(size), updated: mtime.toISOString() }));
     }
   }
   const server = createServer((req, res) => {

@@ -30,6 +30,28 @@ async function fresh(): Promise<string> {
 const kindOf = (kind: string) => (e: unknown) => e instanceof StoreError && e.kind === kind;
 
 describe("file blob store", () => {
+  it("reads a byte range", async () => {
+    const store = await open(await fresh());
+    const bytes = enc("0123456789");
+    const hash = await store.put(bytes);
+    const read = async (range: { offset: number; length?: number }) =>
+      new Response(await store.getRangeUnverified?.(hash, range)).text();
+    assert.equal(await read({ offset: 2, length: 3 }), "234");
+    assert.equal(await read({ offset: 7 }), "789");
+    assert.equal(await read({ offset: 8, length: 50 }), "89");
+    assert.equal(await read({ offset: 10, length: 2 }), "");
+    assert.equal(await read({ offset: 99 }), "");
+    const empty = await store.put(new Uint8Array(0));
+    assert.equal(
+      await new Response(await store.getRangeUnverified?.(empty, { offset: 0, length: 4 })).text(),
+      "",
+    );
+    await assert.rejects(
+      store.getRangeUnverified?.(sha(enc("absent")), { offset: 0, length: 1 }) as Promise<unknown>,
+      kindOf("not_found"),
+    );
+  });
+
   it("round-trips put, get, has, list and remove", async () => {
     const store = await open(await fresh());
     const a = enc("alpha");
@@ -91,6 +113,28 @@ describe("file blob store", () => {
       });
     }
     assert.deepEqual(await store.get(hash), bytes);
+  });
+
+  it("file stat gives size and write time", async () => {
+    const store = await open(await fresh());
+    assert.ok(store.listEntries);
+    const bytes = enc("sized blob");
+    const hash = await store.put(bytes);
+    const found = await store.stat(hash);
+    const { value: entry } = await store.listEntries()[Symbol.asyncIterator]().next();
+    assert.equal(found.size, bytes.length);
+    assert.equal(found.modifiedAt, entry?.identity.modifiedAt);
+    await assert.rejects(store.stat(sha(enc("absent"))), kindOf("not_found"));
+  });
+
+  it("file listEntries carries the size", async () => {
+    const store = await open(await fresh());
+    assert.ok(store.listEntries);
+    const bytes = enc("twelve bytes");
+    const hash = await store.put(bytes);
+    const { value: entry } = await store.listEntries()[Symbol.asyncIterator]().next();
+    assert.equal(entry?.hash, hash);
+    assert.equal(entry?.size, bytes.length);
   });
 
   it("lists file write identities and removes through an inclusive cutoff", async () => {

@@ -15,7 +15,9 @@ export {
 export type {
   AdapterContext,
   AuthKind,
+  BlobStat,
   BlobStore,
+  ByteRange,
   CallOptions,
   CredentialAnswer,
   CredentialKind,
@@ -26,6 +28,7 @@ export type {
   OperationReport,
   OperationState,
   PutStreamOptions,
+  RangeRead,
   RemoveCondition,
   RemoveResult,
   SharedLink,

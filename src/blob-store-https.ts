@@ -1,4 +1,10 @@
-import type { AdapterContext, CallOptions, StoreAdapter, StoreBackend } from "./blob-store.ts";
+import type {
+  AdapterContext,
+  ByteRange,
+  CallOptions,
+  StoreAdapter,
+  StoreBackend,
+} from "./blob-store.ts";
 import { StoreError } from "./blob-store.ts";
 
 const READ_ONLY = { state: "allowed", learnedBy: "adapter" } as const;
@@ -47,6 +53,7 @@ export const httpsAdapter: StoreAdapter = {
       method: "GET" | "HEAD",
       hash: string,
       options?: CallOptions,
+      headers: Record<string, string> = {},
     ): Promise<Response> {
       const url = `${base}/sha256/${hash}`;
       let res: Response;
@@ -54,7 +61,7 @@ export const httpsAdapter: StoreAdapter = {
         res = await context.fetch(url, {
           method,
           redirect: "follow",
-          headers: {},
+          headers,
           ...(options?.signal ? { signal: options.signal } : {}),
         });
       } catch (cause) {
@@ -93,11 +100,46 @@ export const httpsAdapter: StoreAdapter = {
         const res = await open(hash, options);
         return res.body ?? new Blob([]).stream();
       },
+      async getRange(hash, range: ByteRange, options) {
+        const last = range.length === undefined ? "" : range.offset + range.length - 1;
+        const res = await request("GET", hash, options, {
+          Range: `bytes=${range.offset}-${last}`,
+        });
+        if (res.status === 416) {
+          await res.body?.cancel();
+          return { stream: new Blob([]).stream(), start: range.offset };
+        }
+        if (res.status === 200) return { stream: res.body ?? new Blob([]).stream(), start: 0 };
+        if (res.status !== 206) {
+          await res.body?.cancel();
+          throw failure(res.status, `${base}/sha256/${hash}`);
+        }
+        const first = /^bytes (\d+)-/.exec(res.headers.get("content-range") ?? "")?.[1];
+        return {
+          stream: res.body ?? new Blob([]).stream(),
+          start: first === undefined ? range.offset : Number(first),
+        };
+      },
       async has(hash, options) {
         const res = await request("HEAD", hash, options);
         if (res.status === 200) return true;
         if (res.status === 404 || res.status === 410) return false;
         throw failure(res.status, `${base}/sha256/${hash}`);
+      },
+      async stat(hash, options) {
+        const url = `${base}/sha256/${hash}`;
+        const res = await request("HEAD", hash, options);
+        if (res.status !== 200) throw failure(res.status, url);
+        const length = res.headers.get("content-length");
+        if (length === null || !/^\d+$/.test(length) || !Number.isSafeInteger(Number(length))) {
+          throw new StoreError("unsupported", "The host does not report the blob's size", {
+            details: { operation: "stat", url },
+          });
+        }
+        const modified = Date.parse(res.headers.get("last-modified") ?? "");
+        return Number.isNaN(modified)
+          ? { size: Number(length) }
+          : { size: Number(length), modifiedAt: modified };
       },
     };
   },

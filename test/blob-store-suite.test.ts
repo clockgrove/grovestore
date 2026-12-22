@@ -52,7 +52,13 @@ test("the store suite passes the https adapter against a stubbed server", async 
     const bytes = blobs.get(hash);
     if (!bytes) return new Response("missing", { status: 404 });
     const method = init?.method ?? "GET";
-    return new Response(method === "HEAD" ? null : bytes, { status: 200 });
+    if (method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: { "content-length": String(bytes.length) },
+      });
+    }
+    return new Response(bytes, { status: 200 });
   };
   const report = await runStoreSuite({
     adapter: httpsAdapter,
@@ -93,6 +99,7 @@ test("the https suite skips the checks that need seeding when nothing can place 
   assert.equal(statusOf(report, "absent"), "passed");
   assert.deepEqual(report.skipped, [
     "round trip",
+    "stat",
     "wrong bytes",
     "list",
     "long list",
@@ -103,6 +110,7 @@ test("the https suite skips the checks that need seeding when nothing can place 
     "upload in progress",
     "broken upload",
     "get stream",
+    "range",
     "files",
     "abort put stream",
     "abort get stream",
@@ -243,6 +251,62 @@ test("a store that returns other bytes on get fails the round trip", async () =>
   const report = await suiteOn(broken((b) => ({ ...b, get: async () => new Uint8Array([1]) })));
   assert.equal(report.passed, false);
   assert.equal(statusOf(report, "round trip"), "failed");
+});
+
+test("the suite passes an adapter without stat and checks its counted sizes", async () => {
+  const { adapter, serve } = memoryShareAdapter(false);
+  const report = await runStoreSuite({ adapter, uri: "mem://x", fetch: serve });
+  assert.equal(statusOf(report, "stat"), "passed", describeReport(report));
+});
+
+test("a store whose stat reports a wrong size fails the stat check", async () => {
+  const report = await suiteOn(broken((b) => ({ ...b, stat: async () => ({ size: 999 }) })));
+  assert.equal(report.passed, false);
+  assert.equal(statusOf(report, "stat"), "failed");
+});
+
+test("a store whose stat of an absent blob does not fail not_found fails the stat check", async () => {
+  const report = await suiteOn(
+    broken((b) => ({
+      ...b,
+      stat: async (hash) => {
+        try {
+          return { size: (await b.get(hash)).length };
+        } catch {
+          throw new StoreError("unavailable", "boom");
+        }
+      },
+    })),
+  );
+  assert.equal(statusOf(report, "stat"), "failed", describeReport(report));
+});
+
+test("a store whose listEntries reports a wrong size fails the stat check", async () => {
+  const report = await suiteOn(
+    broken((b) => ({
+      ...b,
+      async *listEntries() {
+        for await (const entry of b.listEntries?.() ?? []) yield { ...entry, size: 12345 };
+      },
+    })),
+  );
+  assert.equal(statusOf(report, "stat"), "failed", describeReport(report));
+});
+
+test("withStoreFaults faults stat under has and passes it through", async () => {
+  const wrapped = withStoreFaults(
+    broken((b) => ({ ...b, stat: async () => ({ size: 1 }) })),
+    (call) => (call.operation === "has" ? "unavailable" : undefined),
+  );
+  const dir = await tempDir("suite-stat-fault");
+  try {
+    const registry = new StoreRegistry({ builtIns: false });
+    registry.registerAdapter(wrapped);
+    const store = await registry.open(pathToFileURL(dir).href);
+    await assert.rejects(store.stat("0".repeat(64)), { kind: "unavailable" });
+  } finally {
+    await cleanup(dir);
+  }
 });
 
 test("withStoreFaults forwards write identities and dispatches list and remove faults", async () => {

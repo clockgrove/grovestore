@@ -43,21 +43,23 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 
 ## Pick a method
 
-| You have                               | Use                                 | Memory         |
-| -------------------------------------- | ----------------------------------- | -------------- |
-| a file on disk                         | `putFile(path)`                     | flat           |
-| small bytes in memory                  | `put(bytes)`                        | the whole blob |
-| a stream, with its hash and size known | `putStream(hash, stream, { size })` | flat           |
-| a stream whose hash you do not know    | write a temporary file, `putFile`   | flat           |
-| a hash, and want a file                | `getFile(hash, path)`               | flat           |
-| a hash, and want to pipe it            | `getStream(hash)`                   | flat           |
-| a hash, and want small bytes           | `get(hash)`                         | the whole blob |
+| You have                               | Use                                              | Memory         |
+| -------------------------------------- | ------------------------------------------------ | -------------- |
+| a file on disk                         | `putFile(path)`                                  | flat           |
+| small bytes in memory                  | `put(bytes)`                                     | the whole blob |
+| a stream, with its hash and size known | `putStream(hash, stream, { size })`              | flat           |
+| a stream whose hash you do not know    | write a temporary file, `putFile`                | flat           |
+| a hash, and want a file                | `getFile(hash, path)`                            | flat           |
+| a hash, and want to pipe it            | `getStream(hash)`                                | flat           |
+| a hash, and want only part of it       | `getRangeUnverified?(hash, { offset, length? })` | flat           |
+| a hash, and want small bytes           | `get(hash)`                                      | the whole blob |
+| a hash, and want its size              | `stat(hash)`: `{ size, modifiedAt? }`            | none           |
 
 `az`, `gs`, `s3` and `file` stores take writes. An `https` store is read only.
 
 Streams are web `ReadableStream`s. `pipeline` from `node:stream/promises` takes one directly as a source. For a Node stream going into `putStream`, use `Readable.toWeb` from `node:stream`. `Readable.fromWeb` may need a cast to the `ReadableStream` type of `node:stream/web` when the DOM types are loaded.
 
-`getStream` can only tell that bytes are wrong at the end, so it errors there instead of closing. Anything written from it is good only after a clean end. Move bytes with `pipeline` from `node:stream/promises`, which passes the error on and destroys the destination, rather than reading chunks and ignoring the failure.
+`getRangeUnverified` is not checked against the hash (the name says so); only a whole read is verified. Check that the method exists before calling it. `getStream` can only tell that bytes are wrong at the end, so it errors there instead of closing. Anything written from it is good only after a clean end. Move bytes with `pipeline` from `node:stream/promises`, which passes the error on and destroys the destination, rather than reading chunks and ignoring the failure.
 
 ## Accept uploads and serve them over HTTP
 
@@ -122,6 +124,8 @@ server.close();
 - Serve files from untrusted users as attachments, as here, so that an HTML or SVG file does not run on your site.
 
 ## Check for optional methods
+
+`stat` answers from metadata on the built-in stores, without reading the blob (an `https` host that sends no `Content-Length` fails `unsupported`; a custom adapter without `stat` costs a full read). To copy store to store, `stat` the source for the size and pipe `putStream(hash, await source.getStream(hash), { size })`.
 
 `list`, `listEntries`, `remove`, `removeIf` and `share` exist only on stores that offer them, so TypeScript marks them optional. Do not assert them with `!`; a different URI would then crash.
 

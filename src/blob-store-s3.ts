@@ -4,6 +4,8 @@ import type {
   AdapterContext,
   CredentialAnswer,
   CredentialKind,
+  ByteRange,
+  RangeRead,
   StoreAdapter,
   StoreBackend,
   StoreErrorKind,
@@ -547,11 +549,20 @@ async function openBackend(
       throw fail(error, "get", false, signal);
     }
     if (!out.Body) throw fail(new Error("The store answered with no body"), "get");
-    const body = out.Body as unknown as { destroy?: (reason?: unknown) => void };
-    const reader =
-      out.Body.transformToWebStream().getReader() as ReadableStreamDefaultReader<Uint8Array>;
+    return timedBody(out.Body, signal);
+  }
+
+  /** The body as a web stream that fails an idle pending read and ends with the abort's reason. */
+  function timedBody(
+    outBody: NonNullable<import("@aws-sdk/client-s3").GetObjectCommandOutput["Body"]>,
+    signal: AbortSignal | undefined,
+  ): ReadableStream<Uint8Array> {
+    const body = outBody as unknown as { destroy?: (reason?: unknown) => void };
+    const reader = outBody
+      .transformToWebStream()
+      .getReader() as ReadableStreamDefaultReader<Uint8Array>;
     // Only a pending read can go idle: the socket timeout is off while the consumer is not reading.
-    const socket = (out.Body as unknown as { socket?: { setTimeout(ms: number): unknown } | null })
+    const socket = (outBody as unknown as { socket?: { setTimeout(ms: number): unknown } | null })
       .socket;
     socket?.setTimeout(0);
     const onAbort = () => body.destroy?.(signal?.reason);
@@ -579,6 +590,35 @@ async function openBackend(
     });
   }
 
+  async function getRange(
+    hash: string,
+    { offset, length }: ByteRange,
+    signal?: AbortSignal,
+  ): Promise<RangeRead> {
+    const last = length === undefined ? "" : offset + length - 1;
+    let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;
+    try {
+      out = await client.send(
+        new sdk.s3.GetObjectCommand({
+          Bucket: bucket,
+          Key: keyOf(hash),
+          Range: `bytes=${offset}-${last}`,
+        }),
+        { abortSignal: signal },
+      );
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      if (statusOf(error) === 416) return { stream: new Blob([]).stream(), start: offset };
+      throw fail(error, "get", false, signal);
+    }
+    if (!out.Body) throw fail(new Error("The store answered with no body"), "get");
+    const first = /^bytes (\d+)-/.exec(out.ContentRange ?? "")?.[1];
+    return {
+      stream: timedBody(out.Body, signal),
+      start: first === undefined ? 0 : Number(first),
+    };
+  }
+
   async function inspect(hash: string, operation: string, signal?: AbortSignal) {
     try {
       return await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: keyOf(hash) }), {
@@ -601,7 +641,8 @@ async function openBackend(
     } catch (error) {
       const status = statusOf(error);
       if (signal?.aborted) throw signal.reason;
-      if (status === 416) return {};
+      // 416 to `bytes=0-0` is the one reply that says the blob is empty.
+      if (status === 416) return { ContentLength: 0 };
       if (status === 404) return undefined;
       throw fail(error, operation, true);
     }
@@ -739,7 +780,27 @@ async function openBackend(
       }
     },
     getStream: (hash, { signal } = {}) => getStream(hash, signal),
+    getRange: (hash, range, { signal } = {}) => getRange(hash, range, signal),
     has: (hash, { signal } = {}) => exists(hash, "has", signal),
+    async stat(hash, { signal } = {}) {
+      const found:
+        | { ContentLength?: number; ContentRange?: string; LastModified?: Date }
+        | undefined = await inspect(hash, "stat", signal);
+      if (!found) {
+        throw new StoreError("not_found", `The blob ${hash} is not in ${shown}`, {
+          details: { store: shown, operation: "stat", identity: current.id, hash },
+        });
+      }
+      const total = found.ContentRange ? /\/(\d+)$/.exec(found.ContentRange)?.[1] : undefined;
+      const size = total !== undefined ? Number(total) : (found.ContentLength ?? Number.NaN);
+      if (!Number.isSafeInteger(size)) {
+        throw fail(new Error("The store returned no usable blob size"), "stat");
+      }
+      const modifiedAt = found.LastModified?.getTime();
+      return modifiedAt === undefined || !Number.isFinite(modifiedAt)
+        ? { size }
+        : { size, modifiedAt };
+    },
     async put(hash, bytes, { signal } = {}) {
       const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
       try {
@@ -768,7 +829,7 @@ async function openBackend(
     },
     async *listEntries({ signal } = {}) {
       for await (const { hash, item } of objects(listPrefix, signal))
-        yield { hash, identity: writeIdentity(item, "list") };
+        yield { hash, identity: writeIdentity(item, "list"), size: item.Size };
     },
     async removeIf(hash, condition, { signal } = {}) {
       const identity = await currentIdentity(hash, signal);

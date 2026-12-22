@@ -673,6 +673,26 @@ for (const profile of PROFILES) {
   });
 }
 
+test("stat reports a stored blob's size and write time from HeadObject without a GetObject, and entries carry the size", async () => {
+  const { stub, store } = await open("aws");
+  const bytes = data(37, 41);
+  const hash = await store.put(bytes);
+  const object = stub.objects.get(objectKey(hash));
+  assert.ok(object);
+  object.modified = new Date("2026-01-01T00:00:00.000Z");
+  const before = stub.calls("GetObject").length;
+  assert.deepEqual(await store.stat(hash), { size: 37, modifiedAt: object.modified.getTime() });
+  assert.equal(stub.calls("HeadObject").length > 0, true);
+  assert.equal(stub.calls("GetObject").length, before);
+  const absent = await failure(store.stat(sha(data(5, 42))));
+  assert.equal(absent.kind, "not_found");
+  assert.equal(absent.details.operation, "stat");
+  assert.ok(store.listEntries);
+  const entries = [];
+  for await (const entry of store.listEntries()) entries.push(entry);
+  assert.equal(entries[0]?.size, 37);
+});
+
 test("describe reports the caller's ARN on AWS and the key id otherwise", async () => {
   const aws = await open("aws");
   const described = await aws.store.describe();
@@ -758,6 +778,29 @@ for (const profile of PROFILES) {
       assert.equal(stub.calls("GetObject").length, 2);
     });
   }
+
+  test(`${profile}: stat falls back to a ranged GET after a HEAD 403 and reads the size from the content range`, async () => {
+    const { stub, store } = await open(profile);
+    const hash = await store.put(data(10, 43));
+    const empty = await store.put(new Uint8Array(0));
+    stub.fail("HeadObject", "AccessDenied");
+    const stat = await store.stat(hash);
+    assert.equal(stat.size, 10);
+    assert.equal(typeof stat.modifiedAt, "number");
+    assert.equal(stub.calls("GetObject").at(-1)?.headers.range, "bytes=0-0");
+    assert.equal((await store.stat(empty)).size, 0);
+    assert.equal((await failure(store.stat(sha(data(10, 44))))).kind, "not_found");
+  });
+
+  test(`${profile}: stat fails rather than reporting size 0 when a reply carries no size`, async () => {
+    const { stub, store } = await open(profile);
+    const hash = await store.put(data(10, 45));
+    stub.script("HeadObject", { status: 200 });
+    const error = await failure(store.stat(hash));
+    assert.notEqual(error.kind, "not_found");
+    assert.equal(error.details.operation, "stat");
+    assert.equal((await store.stat(hash)).size, 10);
+  });
 
   test(`${profile}: a HEAD 403 whose ranged GET succeeds, is empty or finds nothing answers has`, async () => {
     const { stub, store } = await open(profile);
@@ -1294,3 +1337,46 @@ test("an abort that lands after the server committed the object resolves with th
   });
   assert.equal(await store.put(bytes, { signal: controller.signal }), sha(bytes));
 });
+
+async function bytesOf(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+for (const profile of PROFILES) {
+  test(`${profile}: getRangeUnverified asks the server for only the named range`, async () => {
+    const { store, stub } = await open(profile);
+    assert.ok(store.getRangeUnverified);
+    const bytes = data(MIB, 3);
+    const hash = await store.put(bytes);
+    const read = (range: { offset: number; length?: number }) =>
+      store.getRangeUnverified!(hash, range).then(bytesOf);
+    assert.deepEqual(await read({ offset: 1000, length: 500 }), bytes.subarray(1000, 1500));
+    const [middle] = stub.calls("GetObject");
+    assert.equal(middle?.headers.range, "bytes=1000-1499");
+    assert.equal(middle?.status, 206);
+    assert.deepEqual(await read({ offset: MIB - 100 }), bytes.subarray(MIB - 100));
+    assert.equal(stub.calls("GetObject")[1]?.headers.range, `bytes=${MIB - 100}-`);
+    assert.deepEqual(await read({ offset: MIB - 10, length: 500 }), bytes.subarray(MIB - 10));
+    assert.deepEqual(await read({ offset: MIB }), new Uint8Array());
+    assert.deepEqual(await read({ offset: MIB + 5, length: 3 }), new Uint8Array());
+  });
+
+  test(`${profile}: getRangeUnverified reads an empty blob as empty and an absent blob as not_found`, async () => {
+    const { store } = await open(profile);
+    assert.ok(store.getRangeUnverified);
+    const hash = await store.put(new Uint8Array());
+    assert.deepEqual(
+      await bytesOf(await store.getRangeUnverified(hash, { offset: 0 })),
+      new Uint8Array(),
+    );
+    assert.deepEqual(
+      await bytesOf(await store.getRangeUnverified(hash, { offset: 4, length: 2 })),
+      new Uint8Array(),
+    );
+    const absent = sha(data(8, 9));
+    assert.equal(
+      (await failure(store.getRangeUnverified(absent, { offset: 0 }))).kind,
+      "not_found",
+    );
+  });
+}

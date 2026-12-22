@@ -218,19 +218,29 @@ function openRoot(root: string): StoreBackend {
     }
   }
 
-  async function observe(hash: string, signal?: AbortSignal): Promise<WriteIdentity | undefined> {
+  async function observeSized(
+    hash: string,
+    signal?: AbortSignal,
+  ): Promise<{ identity: WriteIdentity; size: number } | undefined> {
     signal?.throwIfAborted();
     try {
       const info = await stat(join(dir, hash), { bigint: true });
       if (!info.isFile()) return;
       return {
-        modifiedAt: Number(info.mtimeMs),
-        generation: `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}`,
+        identity: {
+          modifiedAt: Number(info.mtimeMs),
+          generation: `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}`,
+        },
+        size: Number(info.size),
       };
     } catch (error) {
       if (codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR") return;
       throw mapError(error, { hash });
     }
+  }
+
+  async function observe(hash: string, signal?: AbortSignal): Promise<WriteIdentity | undefined> {
+    return (await observeSized(hash, signal))?.identity;
   }
 
   return {
@@ -267,6 +277,17 @@ function openRoot(root: string): StoreBackend {
       } catch (error) {
         const code = codeOf(error);
         if (code === "ENOENT" || code === "ENOTDIR") return false;
+        throw mapError(error, { hash });
+      }
+    },
+    async stat(hash, options) {
+      options?.signal?.throwIfAborted();
+      try {
+        // bigint, as in observe, so the write time matches listEntries'.
+        const info = await stat(join(dir, hash), { bigint: true });
+        if (!info.isFile()) throw Object.assign(new Error("not a file"), { code: "ENOENT" });
+        return { size: Number(info.size), modifiedAt: Number(info.mtimeMs) };
+      } catch (error) {
         throw mapError(error, { hash });
       }
     },
@@ -322,12 +343,34 @@ function openRoot(root: string): StoreBackend {
       }
       return Readable.toWeb(stream) as ReadableStream<Uint8Array>;
     },
+    async getRange(hash, { offset, length }, options) {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      let handle: FileHandle;
+      try {
+        handle = await open(join(dir, hash), "r");
+      } catch (error) {
+        throw mapError(error, { hash });
+      }
+      if (signal?.aborted) {
+        await handle.close();
+        throw signal.reason;
+      }
+      const end = length === undefined ? undefined : offset + length - 1;
+      const stream = handle.createReadStream({ start: offset, end });
+      if (signal) {
+        const onAbort = () => stream.destroy(signal.reason as Error);
+        signal.addEventListener("abort", onAbort, { once: true });
+        stream.once("close", () => signal.removeEventListener("abort", onAbort));
+      }
+      return { stream: Readable.toWeb(stream) as ReadableStream<Uint8Array>, start: offset };
+    },
     list,
     remove,
     async *listEntries(options) {
       for await (const hash of list(options)) {
-        const identity = await observe(hash, options?.signal);
-        if (identity) yield { hash, identity };
+        const seen = await observeSized(hash, options?.signal);
+        if (seen) yield { hash, identity: seen.identity, size: seen.size };
       }
     },
     async removeIf(hash, condition, options) {

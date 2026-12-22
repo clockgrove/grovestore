@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { rename, rm, stat } from "node:fs/promises";
+import { open, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -109,9 +109,18 @@ export interface WriteIdentity {
   generation?: string;
 }
 
+export interface BlobStat {
+  /** The blob's length in bytes. */
+  size: number;
+  /** Unix milliseconds of the last write, at the precision the store reports; absent when the store does not say. */
+  modifiedAt?: number;
+}
+
 export interface StoreEntry {
   hash: string;
   identity: WriteIdentity;
+  /** The blob's length in bytes, where the store lists it. */
+  size?: number;
 }
 
 export type RemoveCondition = { notWrittenAfter: number } | { unchangedSince: WriteIdentity };
@@ -154,6 +163,18 @@ export function checkRemoveCondition(
     return "changed";
 }
 
+/** A byte range of a blob: `offset` from its start, at most `length` bytes; no `length` reads to the end. */
+export interface ByteRange {
+  offset: number;
+  length?: number;
+}
+
+/** What a backend's getRange resolves: the stream and the offset it actually begins at (0 when the server ignored the range). */
+export interface RangeRead {
+  stream: ReadableStream<Uint8Array>;
+  start: number;
+}
+
 /** What callers use. */
 export interface BlobStore {
   readonly uri: string;
@@ -161,6 +182,8 @@ export interface BlobStore {
   put(bytes: Uint8Array, options?: CallOptions): Promise<string>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
   has(hash: string, options?: CallOptions): Promise<boolean>;
+  /** The blob's size and, where the store keeps it, its write time, read without the blob; an absent blob fails not_found. */
+  stat(hash: string, options?: CallOptions): Promise<BlobStat>;
   /** Hashes while it sends; a stream that differs from `hash` or `size` fails hash_mismatch and leaves nothing under the key. */
   putStream(
     hash: string,
@@ -169,6 +192,15 @@ export interface BlobStore {
   ): Promise<string>;
   /** The stream errors hash_mismatch at its end when the bytes differ from `hash`. */
   getStream(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  /** Reads only the bytes of the range; they are NOT checked against the hash (only a whole read can be).
+   * A range running past the end yields the bytes up to the end; an offset at or past the end (any range of an
+   * empty blob) yields an empty stream; an absent blob fails not_found before a stream is returned; a server
+   * that ignores ranges yields the same bytes, only more cross the network. Present only when the backend has getRange. */
+  getRangeUnverified?(
+    hash: string,
+    range: ByteRange,
+    options?: CallOptions,
+  ): Promise<ReadableStream<Uint8Array>>;
   /** Reads the file, stores it and returns its hash. */
   putFile(path: string, options?: CallOptions): Promise<string>;
   /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
@@ -192,12 +224,20 @@ export interface StoreBackend {
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
   has(hash: string, options?: CallOptions): Promise<boolean>;
   put?(hash: string, bytes: Uint8Array, options?: CallOptions): Promise<void>;
+  /** Answers from metadata, never reads the blob; throws not_found for an absent blob.
+   * A backend without it gets stat from the registry, which reads the blob. */
+  stat?(hash: string, options?: CallOptions): Promise<BlobStat>;
   /** The streams `source` returns are already verified by the registry: they error (hash_mismatch) at their end,
    * holding back their last chunk until the hash and size check out, so a write that ends cleanly is the right bytes.
    * The backend must make nothing visible under the key unless the stream ended cleanly. */
   putStream?(hash: string, source: StreamSource, options: PutStreamOptions): Promise<void>;
   /** The registry verifies the hash at the end of the stream. */
   getStream?(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  /** Opens the blob from `range.offset` (at most `range.length` bytes when given) as the server allows.
+   * Resolves `start`, where the stream actually begins (<= offset; 0 when the server sent the whole blob).
+   * An offset at or past the end resolves an empty stream with start = offset; an absent blob throws not_found.
+   * The registry skips and trims, and does not verify. */
+  getRange?(hash: string, range: ByteRange, options?: CallOptions): Promise<RangeRead>;
   list?(options?: CallOptions): AsyncIterable<string>;
   listEntries?(options?: CallOptions): AsyncIterable<StoreEntry>;
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
@@ -594,6 +634,71 @@ function targetFailure(error: unknown, hash: string, path: string): StoreError {
   );
 }
 
+/** Drops the first `skip` bytes, stops after `length` more (then cancels the source), and wraps read errors. */
+function sliceStream(
+  source: ReadableStream<Uint8Array>,
+  skip: number,
+  length?: number,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let toSkip = skip;
+  let left = length;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      for (;;) {
+        if (left === 0) {
+          await reader.cancel().catch(() => {});
+          controller.close();
+          return;
+        }
+        let result: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          result = await reader.read();
+        } catch (error) {
+          controller.error(wrapBackend(error));
+          return;
+        }
+        if (result.done) {
+          controller.close();
+          return;
+        }
+        let chunk = result.value;
+        if (toSkip > 0) {
+          if (chunk.length <= toSkip) {
+            toSkip -= chunk.length;
+            continue;
+          }
+          chunk = chunk.subarray(toSkip);
+          toSkip = 0;
+        }
+        if (left !== undefined) {
+          if (chunk.length > left) chunk = chunk.subarray(0, left);
+          left -= chunk.length;
+        }
+        controller.enqueue(chunk);
+        return;
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+}
+
+function checkedStart(start: unknown, offset: number): number {
+  if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 0 || start > offset) {
+    throw new StoreError(
+      "unavailable",
+      "The store began a range read at an offset it was not asked for",
+      {
+        details: { operation: "getRange", start, offset },
+      },
+    );
+  }
+  return start;
+}
+
+/** How many resumes in a row may bring no new byte before getFile gives up; a resume that adds bytes resets the count. */
+const RESUMES = 3;
+
 /** Passes the chunks through while hashing, holding back the last one until the end checks out. */
 function verified(
   source: ReadableStream<Uint8Array>,
@@ -669,9 +774,6 @@ async function hashFile(path: string, signal?: AbortSignal): Promise<string> {
   for await (const chunk of createReadStream(path, { signal })) digest.update(chunk as Uint8Array);
   return digest.digest("hex");
 }
-
-const toNode = (stream: ReadableStream<Uint8Array>): Readable =>
-  Readable.fromWeb(stream as NodeReadableStream<Uint8Array>);
 
 // A function, not a constant: the adapter modules import this one.
 const builtInAdapters = (): StoreAdapter[] => [
@@ -891,15 +993,85 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
           details: { operation: "getFile", path },
         });
       }
-      const stream = await store.getStream(hash, { signal });
+      const raw = await raceAbort(
+        signal,
+        () =>
+          learn("get", () =>
+            guarded(async () =>
+              backend.getStream
+                ? backend.getStream(hash, { signal })
+                : bytesStream(await backend.get(hash, { signal })),
+            ),
+          ),
+        (late) => late.cancel().catch(noop),
+      );
+      const resume = backend.getRange;
+      let reader = raw.getReader();
       const temp = join(dirname(path), `.${randomUUID()}.tmp`);
-      const out = createWriteStream(temp, { flags: "wx" });
+      let handle: Awaited<ReturnType<typeof open>> | undefined;
       try {
-        await pipeline(toNode(stream), out, { signal });
+        handle = await open(temp, "wx");
+        const digest = createHash("sha256");
+        let count = 0;
+        let idle = 0;
+        let resumed = false;
+        let before = 0;
+        for (;;) {
+          let result: Awaited<ReturnType<typeof reader.read>>;
+          try {
+            const current = reader;
+            result = await raceAbort(signal, () => current.read());
+          } catch (error) {
+            throwIfAborted(signal);
+            const failure = wrapBackend(error);
+            if (resumed && count === before) idle++;
+            else idle = 0;
+            if (!resume || failure.kind !== "unavailable" || idle >= RESUMES) {
+              throw failure;
+            }
+            resumed = true;
+            before = count;
+            try {
+              const read = await raceAbort(
+                signal,
+                () =>
+                  learn("get", () =>
+                    guarded(() => resume.call(backend, hash, { offset: count }, { signal })),
+                  ),
+                (late) => late.stream.cancel().catch(noop),
+              );
+              reader = sliceStream(
+                read.stream,
+                count - checkedStart(read.start, count),
+              ).getReader();
+            } catch (openError) {
+              reader = new ReadableStream<Uint8Array>({
+                pull: (controller) => controller.error(openError),
+              }).getReader();
+            }
+            continue;
+          }
+          if (result.done) break;
+          digest.update(result.value);
+          count += result.value.length;
+          let written = 0;
+          while (written < result.value.length) {
+            written += (await handle.write(result.value, written)).bytesWritten;
+          }
+        }
+        const actual = digest.digest("hex");
+        if (actual !== hash) {
+          throw new StoreError("hash_mismatch", "The bytes do not match the hash or size", {
+            details: { hash, actual, actualSize: count },
+          });
+        }
+        await handle.close();
+        handle = undefined;
         throwIfAborted(signal);
         await rename(temp, path);
       } catch (error) {
-        if (!out.closed) await new Promise<void>((done) => out.once("close", () => done()));
+        await reader.cancel(signal?.aborted ? signal.reason : undefined).catch(noop);
+        await handle?.close().catch(noop);
         await rm(temp, { force: true }).catch(noop);
         throwIfAborted(signal);
         throw targetFailure(error, hash, path);
@@ -928,7 +1100,70 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         learn("has", () => guarded(() => backend.has(hash, { signal }))),
       );
     },
+    async stat(hash, options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
+      checkHash(hash);
+      if (!backend.stat) {
+        const reader = (await store.getStream(hash, { signal })).getReader();
+        let size = 0;
+        for (let next = await reader.read(); !next.done; next = await reader.read())
+          size += next.value.byteLength;
+        return { size };
+      }
+      const backendStat = backend.stat;
+      const reported = await raceAbort(signal, () =>
+        learn("has", () => guarded(() => backendStat.call(backend, hash, { signal }))),
+      );
+      const { size, modifiedAt } = reported ?? ({} as Partial<BlobStat>);
+      if (
+        !Number.isSafeInteger(size) ||
+        (size as number) < 0 ||
+        (modifiedAt !== undefined && !Number.isFinite(modifiedAt))
+      ) {
+        throw new StoreError("unavailable", "The store reported an invalid size or write time", {
+          details: { operation: "stat", hash, size, modifiedAt },
+        });
+      }
+      return modifiedAt === undefined
+        ? { size: size as number }
+        : { size: size as number, modifiedAt };
+    },
   };
+
+  const { getRange } = backend;
+  if (getRange) {
+    store.getRangeUnverified = async (hash, range, options) => {
+      const signal = options?.signal;
+      throwIfAborted(signal);
+      checkHash(hash);
+      const offset = (range as ByteRange | undefined)?.offset;
+      const length = (range as ByteRange | undefined)?.length;
+      if (
+        typeof range !== "object" ||
+        range === null ||
+        typeof offset !== "number" ||
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        (length !== undefined && (!Number.isSafeInteger(length) || (length as number) < 1))
+      ) {
+        throw new StoreError(
+          "invalid_input",
+          "getRangeUnverified takes a range with a non-negative integer offset and, optionally, a positive integer length",
+          { details: { operation: "getRange", range } },
+        );
+      }
+      const read = await raceAbort(
+        signal,
+        () =>
+          learn("get", () =>
+            guarded(() => getRange.call(backend, hash, { offset, length }, { signal })),
+          ),
+        (late) => late.stream.cancel().catch(noop),
+      );
+      return sliceStream(read.stream, offset - checkedStart(read.start, offset), length);
+    };
+  }
 
   const { list, listEntries, remove, removeIf, share } = backend;
   function wrapList<T>(iterate: (options?: CallOptions) => AsyncIterable<T>) {
