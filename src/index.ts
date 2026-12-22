@@ -18,6 +18,8 @@ export type {
   EraseResult,
   FileEntry,
   FilePutOptions,
+  ImportFinding,
+  ImportOptions,
   FileQuery,
   FileRef,
   FileStore,

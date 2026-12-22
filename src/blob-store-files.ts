@@ -1,6 +1,10 @@
+import { createHash } from "node:crypto";
+import { type BulkWorkOptions, runMany } from "./blob-store-bulk.ts";
 import {
   type BlobStore,
   type CallOptions,
+  type Original,
+  originalsOf,
   parseHash,
   type PutSource,
   type PutSourceOptions,
@@ -8,6 +12,7 @@ import {
   recordsOf,
   StoreError,
   type StoreEntry,
+  type WriteIdentity,
 } from "./blob-store-core.ts";
 import { checkName, decode, globOf, invalid, listingPrefixes } from "./blob-store-files-names.ts";
 
@@ -72,6 +77,22 @@ export type SweepFinding =
   | { kind: "orphan"; hash: string; entry: FileRef; deleted: boolean }
   | { kind: "unused"; hash: string; size?: number; writtenAt: Date; deleted: boolean };
 
+export interface ImportOptions extends CallOptions {
+  /** Brings in the originals whose key starts with this, from the root of the store's bucket, container or folder; "" takes them all. */
+  prefix: string;
+  /** Report what would be done and write nothing; default false. */
+  dryRun?: boolean;
+  /** How many originals are worked on at once; default DEFAULT_BULK_CONCURRENCY (8). */
+  concurrency?: number;
+}
+
+export type ImportFinding =
+  | { kind: "planned"; key: string; size: number }
+  | { kind: "imported"; key: string; entry: FileEntry }
+  | { kind: "skipped"; key: string; id: string }
+  | { kind: "changed"; key: string }
+  | { kind: "failed"; key: string; error: StoreError };
+
 export interface EraseResult {
   removed: boolean;
   fileDeleted: boolean;
@@ -88,6 +109,8 @@ export interface FileStore {
   removeName(name: string, options?: CallOptions): Promise<number>;
   erase(id: string, options?: EraseOptions): Promise<EraseResult>;
   sweep(options?: SweepOptions): AsyncIterable<SweepFinding>;
+  /** Brings in the objects beside the store's own as entries named after their keys, copying inside the store where it can; the originals are never changed. */
+  importOriginals(options: ImportOptions): AsyncIterable<ImportFinding>;
 }
 
 const NO_EXPIRY = "zzzzzzzzz";
@@ -377,6 +400,141 @@ export function openFiles(store: BlobStore): FileStore {
     }
   }
 
+  /** Writes the marker, then whatever `between` writes, then the entry; a crash between them never leaves an entry without its marker. */
+  async function writeEntry(
+    hash: string,
+    size: number,
+    encoded: string | undefined,
+    fields: { contentType?: string; metadata?: Record<string, string>; expiresAt?: Date },
+    signal: AbortSignal | undefined,
+    between?: (id: string) => Promise<void>,
+  ): Promise<{ entry: FileEntry }> {
+    const name = encoded === undefined ? undefined : decode(encoded);
+    const { contentType, metadata, expiresAt } = fields;
+    const tid = newTid();
+    const id = encoded === undefined ? tid : `${tid}/${encoded}`;
+    const parsed: ParsedId = { id, tid, name, encoded };
+    const entry: FileEntry = { id, hash, size, storedAt: new Date() };
+    if (name !== undefined) entry.name = name;
+    if (contentType !== undefined) entry.contentType = contentType;
+    if (metadata !== undefined) entry.metadata = { ...metadata };
+    if (expiresAt !== undefined) entry.expiresAt = new Date(expiresAt.getTime());
+    const body = encoder.encode(
+      JSON.stringify({
+        ...entry,
+        expiresAt: entry.expiresAt?.toISOString(),
+        storedAt: entry.storedAt.toISOString(),
+      }),
+    );
+    const marker = markerKey(hash, entry.expiresAt, id);
+    signal?.throwIfAborted();
+    await records().put(marker, new Uint8Array(0), { signal });
+    // A failed or aborted write may still land, so the marker stays and a checkMarkers sweep removes it.
+    signal?.throwIfAborted();
+    await between?.(id);
+    await records().put(entryKey(parsed), body, { signal });
+    return { entry };
+  }
+
+  const sameOriginal = (a: WriteIdentity, b: WriteIdentity): boolean =>
+    a.generation !== undefined && b.generation !== undefined
+      ? a.generation === b.generation
+      : a.etag !== undefined && b.etag !== undefined
+        ? a.etag === b.etag
+        : a.modifiedAt === b.modifiedAt;
+
+  async function* importFindings(options: ImportOptions): AsyncGenerator<ImportFinding> {
+    const rec = records();
+    const found = originalsOf(store);
+    if (!found)
+      throw new StoreError("unsupported", "This store cannot bring in objects beside its own", {
+        details: { operation: "files" },
+      });
+    const originals = found;
+    const { prefix, dryRun = false, signal } = options;
+    if (typeof prefix !== "string" || !prefix.isWellFormed() || prefix.includes("\0"))
+      throw invalid("A prefix is a string", "invalid");
+    if (typeof dryRun !== "boolean") throw invalid("dryRun is a boolean", "invalid");
+    const room = rec.maxKeyLength;
+
+    async function* listed(): AsyncGenerator<Original> {
+      let cursor: string | undefined;
+      do {
+        signal?.throwIfAborted();
+        const page = await originals.list(prefix, { cursor, signal });
+        yield* page.items;
+        cursor = page.cursor;
+      } while (cursor !== undefined);
+    }
+
+    const work = async (
+      original: Original,
+      { signal: callSignal }: BulkWorkOptions,
+    ): Promise<ImportFinding> => {
+      const { key } = original;
+      const encoded = checkName(key);
+      if (
+        room !== undefined &&
+        markerKey("0".repeat(64), undefined, `${"0".repeat(26)}/${encoded}`).length > room
+      )
+        throw invalid("The name is too long for this store's keys", "too_long");
+      const recordKey = `imports/${encoded}`;
+      const done = await rec.get(recordKey, { signal: callSignal });
+      if (done) {
+        const seen = JSON.parse(decoder.decode(done)) as { identity: WriteIdentity; id: string };
+        if (sameOriginal(seen.identity, original.identity)) {
+          const parsed = parseId(seen.id);
+          if (await rec.get(entryKey(parsed), { signal: callSignal }))
+            return { kind: "skipped", key, id: seen.id };
+        }
+      }
+      if (dryRun) return { kind: "planned", key, size: original.size };
+      const read = await originals.read(key, { signal: callSignal });
+      const sha = createHash("sha256");
+      let size = 0;
+      const reader = read.stream.getReader();
+      try {
+        for (;;) {
+          const { done: finished, value } = await reader.read();
+          if (finished) break;
+          sha.update(value);
+          size += value.length;
+        }
+      } catch (error) {
+        if (callSignal.aborted || error instanceof StoreError) throw error;
+        throw new StoreError("unavailable", "The original could not be read", {
+          details: { key },
+          cause: error,
+        });
+      } finally {
+        reader.releaseLock();
+      }
+      const hash = sha.digest("hex");
+      if ((await originals.copy(key, read.identity, hash, { signal: callSignal })) === "changed")
+        return { kind: "changed", key };
+      const { entry } = await writeEntry(
+        hash,
+        size,
+        encoded,
+        { contentType: read.contentType, metadata: read.metadata },
+        callSignal,
+        async (id) => {
+          const record = encoder.encode(JSON.stringify({ identity: read.identity, hash, id }));
+          await rec.put(recordKey, record, { signal: callSignal });
+        },
+      );
+      return { kind: "imported", key, entry };
+    };
+
+    for await (const result of runMany(listed(), work, {
+      concurrency: options.concurrency,
+      signal,
+    })) {
+      if (result.ok) yield result.value;
+      else yield { kind: "failed", key: result.input.key, error: result.error };
+    }
+  }
+
   return {
     async put(source, options = {}) {
       const { name, contentType, metadata, expiresAt, replaces, signal, ...rest } = options;
@@ -394,33 +552,21 @@ export function openFiles(store: BlobStore): FileStore {
       const old = replaces === undefined ? undefined : parseId(replaces);
       const hash = await store.put(source, { ...rest, signal, refresh: true });
       const size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
-      const tid = newTid();
-      const id = encoded === undefined ? tid : `${tid}/${encoded}`;
-      const parsed: ParsedId = { id, tid, name, encoded };
-      const entry: FileEntry = { id, hash, size, storedAt: new Date() };
-      if (name !== undefined) entry.name = name;
-      if (contentType !== undefined) entry.contentType = contentType;
-      if (metadata !== undefined) entry.metadata = { ...metadata };
-      if (expiresAt !== undefined) entry.expiresAt = new Date(expiresAt.getTime());
-      const body = encoder.encode(
-        JSON.stringify({
-          ...entry,
-          expiresAt: entry.expiresAt?.toISOString(),
-          storedAt: entry.storedAt.toISOString(),
-        }),
+      const { entry } = await writeEntry(
+        hash,
+        size,
+        encoded,
+        { contentType, metadata, expiresAt },
+        signal,
       );
-      const marker = markerKey(hash, entry.expiresAt, id);
-      signal?.throwIfAborted();
-      await records().put(marker, new Uint8Array(0), { signal });
-      // A failed or aborted write may still land, so the marker stays and a checkMarkers sweep removes it.
-      signal?.throwIfAborted();
-      await records().put(entryKey(parsed), body, { signal });
       if (old) {
         const removal = await removeEntry(old, { signal });
         if (removal) await records().remove(removal.journal, { signal });
       }
       return entry;
     },
+
+    importOriginals: (options) => importFindings(options),
 
     async get(id, options) {
       records();
