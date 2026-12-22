@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createWriteStream } from "node:fs";
+import { constants, createWriteStream, realpathSync } from "node:fs";
 import {
   access,
   lstat,
@@ -17,7 +17,7 @@ import {
 import fsp from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -150,6 +150,23 @@ function pathLimit(): number {
   if (process.platform === "darwin") return 1023;
   if (process.platform === "win32") return 32758;
   return 4095;
+}
+
+/** Bytes of `path` that count toward pathLimit(). macOS also holds a rename to the path with its
+ * links followed (/var is /private/var), so there the longer of the two counts. */
+function countedLength(path: string): number {
+  const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+  const written = resolve(path);
+  if (process.platform !== "darwin") return bytes(written);
+  // The folder may not exist yet: follow the links of its nearest parent that does.
+  for (let parent = written; ; parent = dirname(parent)) {
+    try {
+      const real = join(realpathSync(parent), relative(parent, written));
+      return Math.max(bytes(written), bytes(real));
+    } catch {
+      if (parent === dirname(parent)) return bytes(written);
+    }
+  }
 }
 
 function openRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
@@ -372,10 +389,7 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
   // is first written as `.<uuid>.tmp` (TEMP_PART_LENGTH) beside its target, which openFiles counts
   // through tempPartLength when the key's last part is shorter. Encoded parts are capped at 240, so
   // NAME_MAX 255 holds.
-  const maxKeyLength = Math.max(
-    0,
-    pathLimit() - new TextEncoder().encode(resolve(metaDir)).byteLength - 1 - 6,
-  );
+  const maxKeyLength = Math.max(0, pathLimit() - countedLength(metaDir) - 1 - 6);
   /** Keys under hashes/ start with a 64-hex hash; on disk they fan out by its first four digits
    * (hashes/ab/cd/abcd…/), so no folder a listing reads grows with the number of hashes. */
   const pathOf = (key: string) => {
