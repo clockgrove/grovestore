@@ -55,7 +55,7 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | a hash, and want small bytes           | `get(hash)`                                      | the whole blob |
 | a hash, and want its size              | `stat(hash)`: `{ size, modifiedAt? }`            | none           |
 
-`az`, `gs`, `s3` and `file` stores take writes. An `https` store is read only.
+`az`, `gs`, `s3`, `file` and `memory` stores take writes. An `https` store is read only.
 
 A `file` store removes temporary files (`.<hash>.<uuid>.tmp` in `sha256`) more than 1 hour old on a write, which clears a killed writer's leftovers; a running write keeps its file fresh.
 
@@ -137,6 +137,7 @@ server.close();
 | `s3` (S3, R2)       | yes                                      | yes     |
 | `az`                | yes                                      | yes     |
 | `gs`                | yes                                      | yes     |
+| `memory`            | yes                                      | no      |
 | `https`             | no                                       | no      |
 
 When an app must work on stores without `share`, stream the blob through its own route instead.
@@ -147,7 +148,7 @@ When an app must work on stores without `share`, stream the blob through its own
 
 In Cloudflare Workers, turn on the `nodejs_compat` compatibility flag and import `@clockgrove/grovestore`; Wrangler resolves its `workerd` condition to the core. Other disk-free runtimes import `@clockgrove/grovestore/core`.
 
-- The core registers `https` and `s3` (bundle the AWS SDK packages with the Worker for `s3`). Pass your own adapters with `adapters: [...]`. `file`, `az` and `gs` are not in it.
+- The core registers `https`, `memory` and `s3` (bundle the AWS SDK packages with the Worker for `s3`). Pass your own adapters with `adapters: [...]`. `file`, `az` and `gs` are not in it.
 - Use `put`, `putStream`, `get` and `getStream`. `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
 - `putStreamUnhashed` is not on a core store at all (it needs a disk for its temporary file), and the core exports no `PutUnhashedOptions` or `StoredBlob`. Hash the bytes yourself and use `putStream` or `put`.
 - `withStoreFaults`, `runStoreSuite` and `SDK_PACKAGES` are not exported by the core.
@@ -220,7 +221,7 @@ On a `file` store, storing bytes it already holds makes their write time current
 
 ## Test code that uses a store
 
-Use a real `file` store in a temporary folder; it needs no mock and behaves like the others. To test failure paths, wrap the adapter with `withStoreFaults`, which makes chosen calls fail with a chosen kind:
+Use a real `file` store in a temporary folder, or a `memory:` store when the test needs no folder; neither needs a mock and both behave like the others. To test failure paths, wrap the adapter with `withStoreFaults`, which makes chosen calls fail with a chosen kind:
 
 ```ts
 import { pathToFileURL } from "node:url";

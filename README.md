@@ -40,6 +40,7 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 | URI                               | Backend                  | Operations                                | Auth                            |
 | --------------------------------- | ------------------------ | ----------------------------------------- | ------------------------------- |
 | `file:///srv/media`               | a local folder           | `put` `get` `has` `list` `remove`         | `local` (the OS user)           |
+| `memory:`                         | the process's memory     | `put` `get` `has` `list` `remove`         | `local` (the process)           |
 | `https://cdn.example.com/media`   | any web host (read only) | `get` `has`                               | `none`, never sends one         |
 | `s3://my-bucket/media?region=…`   | AWS S3                   | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
 | `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` | `key`, `profile`, `identity`    |
@@ -123,7 +124,7 @@ GroveStore asks your credential sources in order. The bucket example above suppl
 
 ### List and remove
 
-`list` and `remove` exist on stores that offer them (`file`, `s3`, `az` and `gs`). Check for the method before you call it:
+`list` and `remove` exist on stores that offer them (`file`, `memory`, `s3`, `az` and `gs`). Check for the method before you call it:
 
 ```ts
 import { pathToFileURL } from "node:url";
@@ -187,7 +188,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 - Node 26 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
 - No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store.
 - ESM only, with its own type declarations.
-- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
+- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
 
 Of the maintained Node lines (22, 24 and 26), 26 is the oldest on which the whole test suite passes, so `engines` names `node >=26`.
 
@@ -207,7 +208,7 @@ Of the maintained Node lines (22, 24 and 26), 26 is the oldest on which the whol
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, `describe()`, errors and credential sources            |
 | [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling |
-| [Adapters](docs/adapters.md)       | all five built-in adapters in detail; write your own adapter and prove it                                           |
+| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                            |
 | [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                           |
 | [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
 | [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |
