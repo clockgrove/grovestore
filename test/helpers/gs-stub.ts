@@ -361,9 +361,6 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       const { updated, ...rest } = planted;
       touch(hash, { ...rest, ...(updated ? { updated: updated.toISOString() } : {}) });
     },
-    generationOf(hash: string) {
-      return versions.get(hash)?.generation;
-    },
     metadataOf(hash: string) {
       return versions.get(hash);
     },

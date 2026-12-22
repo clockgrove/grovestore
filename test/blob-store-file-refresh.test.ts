@@ -18,7 +18,6 @@ const dirs: string[] = [];
 after(() => cleanup(...dirs));
 
 const enc = (text: string) => new TextEncoder().encode(text);
-const invalid = (e: unknown) => e instanceof StoreError && e.kind === "invalid_input";
 const stream = bytesStream;
 
 describe("put refresh", () => {
@@ -42,23 +41,39 @@ describe("put refresh", () => {
     assert.equal(await store.has(hash), true);
   });
 
-  it("rejects a refresh that is not a boolean", async () => {
+  it("ignores a refresh that is not true, as before refresh existed", async () => {
     const dir = await tempDir("blob-refresh-");
     dirs.push(dir);
+    const seen: (PutOptions | PutStreamOptions)[] = [];
     const store = await new StoreRegistry({ builtIns: false })
-      .registerAdapter(fileAdapter)
-      .open(pathToFileURL(dir).href);
-    const bytes = enc("invalid");
+      .registerAdapter({
+        scheme: "seen",
+        open: () => ({
+          describe: async () => ({ identity: "seen", auth: "none" }),
+          get: async () => {
+            throw new StoreError("not_found", "absent");
+          },
+          has: async () => false,
+          put: async (_hash, _bytes, options) => {
+            seen.push(options ?? {});
+          },
+          putStream: async (_hash, source, options) => {
+            for await (const _ of source());
+            seen.push(options);
+          },
+        }),
+      })
+      .open("seen://x");
+    const bytes = enc("ignored");
     const refresh = "yes" as never;
     const file = join(dir, "source");
     await writeFile(file, bytes);
-    await assert.rejects(store.put(bytes, { refresh }), invalid);
-    await assert.rejects(
-      store.putStream(sha(bytes), stream(bytes), { size: bytes.length, refresh }),
-      invalid,
-    );
-    await assert.rejects(store.putFile(file, { refresh }), invalid);
-    assert.equal(await store.has(sha(bytes)), false);
+    assert.equal(await store.put(bytes, { refresh }), sha(bytes));
+    await store.putStream(sha(bytes), stream(bytes), { size: bytes.length, refresh });
+    await store.putFile(file, { refresh });
+    await store.putStreamUnhashed(stream(bytes), { refresh, tempDir: dir });
+    assert.ok(seen.length >= 4);
+    for (const options of seen) assert.equal("refresh" in options, false);
   });
 
   it("passes refresh to the backend only when it is true", async () => {

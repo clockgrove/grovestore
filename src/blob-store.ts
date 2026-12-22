@@ -16,6 +16,7 @@ import {
   type StoreBackend,
   StoreError,
   usePlatform,
+  wantsRefresh,
 } from "./blob-store-core.ts";
 import { fileAdapter } from "./blob-store-file.ts";
 import { gsAdapter } from "./blob-store-gs.ts";
@@ -157,12 +158,7 @@ function extendStore(base: core.BlobStore, backend: StoreBackend | undefined): B
         details: { operation, tempDir },
       });
     }
-    const refresh = options?.refresh;
-    if (refresh !== undefined && typeof refresh !== "boolean") {
-      throw new StoreError("invalid_input", "putStreamUnhashed takes refresh, true or false", {
-        details: { operation },
-      });
-    }
+    const refresh = wantsRefresh(options);
     requireWrite();
     const dir = tempDir ?? tmpdir();
     const temp = join(dir, `.${randomUUID()}.tmp`);

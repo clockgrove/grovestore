@@ -144,6 +144,11 @@ function checkedCondition(condition: RemoveCondition): RemoveCondition {
   });
 }
 
+/** Whether a put asks for a refresh: only `refresh: true` does, and any other value is ignored, as before. */
+export function wantsRefresh(options: PutOptions | undefined): boolean {
+  return options?.refresh === true;
+}
+
 export function checkRemoveCondition(
   current: WriteIdentity,
   condition: RemoveCondition,
@@ -900,16 +905,6 @@ function wrapBackendAsStore(
     }
   }
 
-  function checkRefresh(operation: string, options: PutOptions | undefined): boolean {
-    const refresh = options?.refresh;
-    if (refresh !== undefined && typeof refresh !== "boolean") {
-      throw new StoreError("invalid_input", `${operation} takes refresh, true or false`, {
-        details: { operation },
-      });
-    }
-    return refresh === true;
-  }
-
   function requireWrite(): void {
     if (backend.put === undefined && backend.putStream === undefined) {
       throw new StoreError("unsupported", `The ${scheme} store does not accept writes`, {
@@ -1033,7 +1028,7 @@ function wrapBackendAsStore(
     async put(bytes, options) {
       const signal = options?.signal;
       throwIfAborted(signal);
-      const refresh = checkRefresh("put", options);
+      const refresh = wantsRefresh(options);
       requireWrite();
       if (!(bytes instanceof Uint8Array)) {
         throw new StoreError("invalid_input", "put takes a Uint8Array", {
@@ -1068,7 +1063,7 @@ function wrapBackendAsStore(
       const signal = options?.signal;
       throwIfAborted(signal);
       checkHash(hash);
-      const refresh = checkRefresh("putStream", options);
+      const refresh = wantsRefresh(options);
       const size = options?.size;
       if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
         throw new StoreError("invalid_input", "putStream takes a size, a non-negative integer", {
@@ -1110,7 +1105,7 @@ function wrapBackendAsStore(
       const signal = options?.signal;
       throwIfAborted(signal);
       const files = requireFiles("putFile");
-      const refresh = checkRefresh("putFile", options);
+      const refresh = wantsRefresh(options);
       requireWrite();
       let size: number;
       let hash: string;
