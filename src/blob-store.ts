@@ -932,54 +932,70 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
 
   const { list, listEntries, remove, removeIf, share } = backend;
   function wrapList<T>(iterate: (options?: CallOptions) => AsyncIterable<T>) {
-    return (options?: CallOptions): AsyncIterable<T> => ({
-      [Symbol.asyncIterator](): AsyncIterator<T> {
-        const signal = options?.signal;
-        let inner: AsyncIterator<T> | undefined;
-        let first = true;
-        let finished = false;
-        const closeInner = () => {
-          const open = inner;
-          inner = undefined;
-          return open?.return?.();
-        };
-        signal?.addEventListener("abort", () => void closeInner()?.catch(noop), { once: true });
-        return {
-          async next() {
-            if (finished) return { done: true, value: undefined };
-            try {
-              throwIfAborted(signal);
-              const current = (inner ??= iterate.call(backend, { signal })[Symbol.asyncIterator]());
-              const result = await raceAbort(signal, () => current.next());
-              if (result.done) {
-                finished = true;
-                learned.list = { state: "allowed", learnedBy: "probe" };
-                return { done: true, value: undefined };
-              }
-              if (first) learned.list = { state: "allowed", learnedBy: "probe" };
-              first = false;
-              return result;
-            } catch (error) {
-              finished = true;
-              if (signal?.aborted) {
-                void closeInner()?.catch(noop);
-                throw signal.reason;
-              }
-              const wrapped = wrapBackend(error);
-              if (wrapped.kind === "forbidden") {
-                learned.list = { state: "denied", learnedBy: "probe" };
-              }
-              throw wrapped;
+    return (options?: CallOptions): AsyncIterableIterator<T> => {
+      const signal = options?.signal;
+      let inner: AsyncIterator<T> | undefined;
+      let first = true;
+      let finished = false;
+      let onAbort: (() => void) | undefined;
+      const closeInner = () => {
+        const open = inner;
+        inner = undefined;
+        return open?.return?.();
+      };
+      const finish = () => {
+        finished = true;
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+        onAbort = undefined;
+      };
+      const iterator: AsyncIterableIterator<T> = {
+        async next() {
+          if (finished) return { done: true, value: undefined };
+          try {
+            throwIfAborted(signal);
+            if (signal && !onAbort) {
+              onAbort = () => void closeInner()?.catch(noop);
+              signal.addEventListener("abort", onAbort, { once: true });
             }
-          },
-          async return() {
-            finished = true;
-            await closeInner();
-            return { done: true, value: undefined };
-          },
-        };
-      },
-    });
+            const current = (inner ??= iterate.call(backend, { signal })[Symbol.asyncIterator]());
+            const result = await raceAbort(signal, () => current.next());
+            if (result.done) {
+              finish();
+              learned.list = { state: "allowed", learnedBy: "probe" };
+              return { done: true, value: undefined };
+            }
+            if (first) learned.list = { state: "allowed", learnedBy: "probe" };
+            first = false;
+            return result;
+          } catch (error) {
+            finish();
+            if (signal?.aborted) {
+              void closeInner()?.catch(noop);
+              throw signal.reason;
+            }
+            const wrapped = wrapBackend(error);
+            if (wrapped.kind === "forbidden") {
+              learned.list = { state: "denied", learnedBy: "probe" };
+            }
+            throw wrapped;
+          }
+        },
+        async return() {
+          finish();
+          await closeInner();
+          return { done: true, value: undefined };
+        },
+        async throw(error?: unknown) {
+          finish();
+          await closeInner()?.catch(noop);
+          throw error;
+        },
+        [Symbol.asyncIterator]() {
+          return iterator;
+        },
+      };
+      return iterator;
+    };
   }
   if (list) store.list = wrapList(list);
   if (listEntries) store.listEntries = wrapList(listEntries);

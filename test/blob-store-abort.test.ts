@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -381,5 +382,39 @@ describe("the idle timeout", () => {
     const pending = reasonOf(context.fetch("https://h/", { signal: controller.signal }));
     controller.abort(reason);
     assert.equal(await pending, reason);
+  });
+});
+
+describe("list iterators", () => {
+  it("stay iterators for 1.x callers", async () => {
+    const store = await openFile(await fresh());
+    await store.put(enc("a"));
+    const iterator = store.list?.() as AsyncIterableIterator<string>;
+    assert.equal(typeof iterator.next, "function");
+    assert.equal(typeof iterator.return, "function");
+    assert.equal(iterator[Symbol.asyncIterator](), iterator);
+    const first = await iterator.next();
+    assert.equal(first.done, false);
+    assert.equal((await iterator.next()).done, true);
+    const entries = store.listEntries?.() as AsyncIterableIterator<unknown>;
+    assert.equal((await entries.next()).done, false);
+  });
+
+  it("do not leave abort listeners behind", async () => {
+    const store = await openFile(await fresh());
+    await store.put(enc("a"));
+    await store.put(enc("b"));
+    const controller = new AbortController();
+    const { signal } = controller;
+    for (let i = 0; i < 3; i++) {
+      for await (const _ of store.list?.({ signal }) ?? []) void _;
+    }
+    const early = store.list?.({ signal }) as AsyncIterableIterator<string>;
+    await early.next();
+    await early.return?.();
+    const failing = store.list?.({ signal }) as AsyncIterableIterator<string>;
+    await failing.next();
+    await failing.throw?.(new Error("stop")).catch(() => {});
+    assert.equal(getEventListeners(signal, "abort").length, 0);
   });
 });
