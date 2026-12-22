@@ -11,7 +11,9 @@ const SIG_LOCATOR64 = 0x07064b50;
 const SIG_DESCRIPTOR = 0x08074b50;
 const MAX32 = 0xffffffff;
 const MAX16 = 0xffff;
-const ZIP64_SIZE = 0xffff0000;
+// zlib's deflateBound: the most deflate can grow `size` bytes (stored blocks and headers).
+const deflateBound = (size: number): number =>
+  size + Math.ceil(size / 4096) + Math.ceil(size / 16384) + Math.ceil(size / 33554432) + 13;
 const FLAG_DESCRIPTOR = 0x0008;
 const FLAG_UTF8 = 0x0800;
 
@@ -236,7 +238,7 @@ export function writeZip(
         const stamp = dosStamp(entry.modifiedAt ?? new Date());
         const empty = entry.size === 0;
         const method = empty ? 0 : 8;
-        const zip64 = entry.size >= ZIP64_SIZE || (!empty && offset >= MAX32);
+        const zip64 = deflateBound(entry.size) >= MAX32 || (!empty && offset >= MAX32);
         const header = localHeader(name, stamp, method, zip64, empty);
         const start = offset;
         offset += header.length;

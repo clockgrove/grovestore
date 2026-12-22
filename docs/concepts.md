@@ -294,7 +294,7 @@ What a compressed file means elsewhere:
 | `details.reason`   | When                                                                                         |
 | ------------------ | -------------------------------------------------------------------------------------------- |
 | `climbs`           | a path that is absolute, has a drive letter, a backslash, NUL, or an empty, `.` or `..` part |
-| `too_many_entries` | more files than `maxEntries` (default 10000)                                                 |
+| `too_many_entries` | more entries than `maxEntries` (default 10000), folder entries included                      |
 | `too_large`        | declared or unpacked bytes past `maxBytes` (default 1 GiB, 1073741824)                       |
 | `corrupt`          | a damaged archive, or a file that unpacks to more than its declared size                     |
 | `crc`              | a file whose checksum does not match                                                         |

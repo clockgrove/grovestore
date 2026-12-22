@@ -100,7 +100,7 @@ export interface ZipOptions extends CallOptions {}
 export interface UnzipOptions extends CallOptions {
   /** Put before each name in the archive. */
   prefix?: string;
-  /** At most this many files; default 10000. */
+  /** At most this many entries in the ZIP's directory, folder entries included; default 10000. */
   maxEntries?: number;
   /** At most this many unpacked bytes in all; default 1 GiB. */
   maxBytes?: number;

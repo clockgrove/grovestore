@@ -608,7 +608,7 @@ A name with no entry errors the stream with `not_found` after the headers are se
 
 ## Read an uploaded ZIP in as files
 
-`files.unzip` stores each file of a ZIP under its path, after checking the whole directory. Pass a `Blob`: on Node, `openAsBlob(path)` from `node:fs` reads from disk as needed, so memory stays flat for a large upload. `maxEntries` (default 10000) and `maxBytes` (default 1 GiB of unpacked bytes) bound what an archive may hold, and a path that climbs refuses the whole archive. Files stored before a failure found while unpacking stay, so give each upload its own `prefix`.
+`files.unzip` stores each file of a ZIP under its path, after checking the whole directory. Pass a `Blob`: on Node, `openAsBlob(path)` from `node:fs` reads from disk as needed, so memory stays flat for a large upload. `maxEntries` (default 10000, counting folder entries as well as files) and `maxBytes` (default 1 GiB of unpacked bytes) bound what an archive may hold, and a path that climbs refuses the whole archive. Files stored before a failure found while unpacking stay, so give each upload its own `prefix`.
 
 ```ts
 import { openBlobStore, openFiles } from "@clockgrove/grovestore";

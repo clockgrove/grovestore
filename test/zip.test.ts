@@ -295,3 +295,26 @@ test("zip: memory does not grow with the content", async () => {
   assert.ok(written > 0);
   assert.ok(peak < 96 * 1024 * 1024, `grew by ${peak}`);
 });
+
+test("zip: an entry whose deflate could pass 4 GiB is written as ZIP64", async () => {
+  // Just under the old 0xffff0000 cut: random bytes this long deflate past 0xffffffff.
+  const size = 0xffff0000 - 1;
+  let opened = false;
+  const entry: ZipSourceEntry = {
+    path: "big.bin",
+    size,
+    open: async () => {
+      opened = true;
+      return new Blob([]).stream();
+    },
+  };
+  const reader = writeZip([entry]).getReader();
+  const first = await reader.read();
+  await reader.cancel();
+  assert.ok(first.value);
+  const v = new DataView(first.value.buffer, first.value.byteOffset, first.value.byteLength);
+  assert.equal(v.getUint32(0, true), 0x04034b50);
+  assert.equal(v.getUint16(4, true), 45);
+  assert.equal(v.getUint16(28, true), 20);
+  assert.equal(opened, false);
+});
