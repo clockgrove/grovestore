@@ -33,6 +33,10 @@ export const AGENT_SDK_PACKAGES = {
     { name: "@anthropic-ai/claude-agent-sdk", version: "^0.3.353" },
     { name: "zod", version: "^4.6.7" },
   ],
+  mcp: [
+    { name: "@modelcontextprotocol/sdk", version: "^1.32.3" },
+    { name: "zod", version: "^4.6.7" },
+  ],
 } as const;
 
 export interface SdkPackage {
