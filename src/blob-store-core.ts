@@ -335,7 +335,7 @@ export interface PartUpload {
   removesParts: boolean;
   /** Begins an upload of `size` bytes for `hash`; resolves its id, which must carry no credential. */
   begin(hash: string, size: number, options?: CallOptions): Promise<string>;
-  /** The parts held for the upload, in any order; throws not_found when the store no longer has the upload. */
+  /** The parts held for the upload, in any order; throws not_found when the store knows the upload is gone. A store that cannot tell returns none, and every part is sent again. */
   listParts(hash: string, id: string, options?: CallOptions): Promise<StoredPart[]>;
   /** Stores one part, replacing any part of that number. */
   sendPart(hash: string, id: string, part: OutgoingPart, options?: CallOptions): Promise<void>;
@@ -1472,9 +1472,9 @@ function wrapBackendAsStore(
     return out;
   }
 
-  function tokenError(message: string, reason: string = "token"): StoreError {
+  function tokenError(message: string): StoreError {
     return new StoreError("invalid_input", message, {
-      details: { operation: "putFile", reason },
+      details: { operation: "putFile", reason: "token" },
     });
   }
 
