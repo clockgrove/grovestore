@@ -698,15 +698,16 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         hash: string,
         source: StreamSource,
         options: { size: number; signal?: AbortSignal; refresh?: boolean },
-      ) {
-        if ((await transfer(hash, source, options)) === "gone")
-          await transfer(hash, source, { ...options, refresh: false });
+      ): Promise<"held" | undefined> {
+        const first = await transfer(hash, source, options);
+        if (first !== "gone") return first;
+        await transfer(hash, source, { ...options, refresh: false });
       }
       async function transfer(
         hash: string,
         source: StreamSource,
         { size, signal, refresh }: { size: number; signal?: AbortSignal; refresh?: boolean },
-      ): Promise<"gone" | undefined> {
+      ): Promise<"gone" | "held" | undefined> {
         let sessionUri: string | undefined;
         let cancelled = false;
         let writer: ReturnType<ReturnType<typeof file>["createWriteStream"]> | undefined;
@@ -716,7 +717,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           if (size > ASK_FIRST_BYTES && (await holds(hash, size, signal))) {
             if (refresh && !(await refreshHeld(hash, signal))) return "gone";
             await drain(source());
-            return;
+            return "held";
           }
           let sent = 0;
           let crc: string | undefined;
@@ -765,7 +766,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           if (signal?.aborted) throw signal.reason;
           if (conflict) {
             if (refresh && !(await refreshHeld(hash, signal))) return "gone";
-            return;
+            return "held";
           }
           throw fail("put", error);
         }
@@ -818,7 +819,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             throw error;
         }
         session = await resolveIdentity("put");
-        await upload(hash, source, size);
+        return upload(hash, source, size);
       }
       function shareFailure(error: unknown, signError: unknown) {
         const raw = signError ?? error;

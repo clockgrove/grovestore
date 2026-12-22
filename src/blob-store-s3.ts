@@ -686,11 +686,12 @@ async function openBackend(
     size: number,
     signal?: AbortSignal,
     refresh?: boolean,
-  ): Promise<void> {
+  ): Promise<"held" | undefined> {
     // A sweep can delete the object between the finding and the copy: write it again, once.
     for (let round = 0; ; round++) {
       const held = await place(hash, source, size, signal);
-      if (!refresh || !held || (await touch(hash, size, signal))) return;
+      if (!held) return;
+      if (!refresh || (await touch(hash, size, signal))) return "held";
       if (round === 1) {
         throw new StoreError(
           "unavailable",
@@ -1062,7 +1063,7 @@ async function openBackend(
     async put(hash, bytes, { signal, refresh } = {}) {
       const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
       try {
-        await upload(hash, source, bytes.byteLength, signal, refresh);
+        return await upload(hash, source, bytes.byteLength, signal, refresh);
       } catch (error) {
         if (
           !provider ||
@@ -1078,7 +1079,7 @@ async function openBackend(
         } catch (cause) {
           throw fail(cause, "put", false, signal);
         }
-        await upload(hash, source, bytes.byteLength, signal, refresh);
+        return await upload(hash, source, bytes.byteLength, signal, refresh);
       }
     },
     putStream: (hash, source, { size, signal, refresh }) =>

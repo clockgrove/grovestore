@@ -518,9 +518,14 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
               body.destroy();
             }
           };
-          if (!(await upload(true)) || !refresh) return;
+          if (!(await upload(true))) return;
+          if (!refresh) return "held";
           // A sweep may delete the blob between the check and the refresh: write it once more.
-          if (!(await touch(hash, signal))) await upload(false);
+          if (!(await touch(hash, signal))) {
+            await upload(false);
+            return;
+          }
+          return "held";
         });
       const sasPermissions = answer.kind === "sas" ? sasToken(answer.token) : undefined;
       const credentialSaid = (allowed: boolean) => ({
@@ -692,12 +697,12 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
                 refresh: options?.refresh,
               };
               try {
-                await putStream(hash, source, size);
+                return await putStream(hash, source, size);
               } catch (error) {
                 if (!(error instanceof StoreError) || error.kind !== "expired") throw error;
                 // Replace the pipeline too: its cached bearer token was rejected before local expiry.
                 client = await identityClient("put");
-                await putStream(hash, source, size);
+                return await putStream(hash, source, size);
               }
             }
           : undefined,
