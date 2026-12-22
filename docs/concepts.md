@@ -81,6 +81,29 @@ When tenants must not learn about each other, give each one a prefix: `s3://my-b
 
 `putStream` needs the hash before the bytes arrive. Use it when the hash is already known, such as a client that sends it with an upload. When it is not, use `putFile` (it hashes the file first) or `put`. A stream you pass to `putStream` is read once.
 
+### Limiting get size
+
+`get` holds the whole blob in memory. Set `maxGetBytes` on `openBlobStore(uri, { maxGetBytes })` or `new StoreRegistry({ maxGetBytes })` to refuse a larger blob: `get` fails `unsupported` with `details.operation`, `details.hash` and `details.maxGetBytes`, and stops reading once more than that many bytes have arrived. `getStream`, `getFile` and `getRangeUnverified` are not limited. For a host you do not fully trust, see [Reading from a host you do not fully trust](adapters.md#reading-from-a-host-you-do-not-fully-trust).
+
+```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const dir = await mkdtemp(join(tmpdir(), "grovestore-limit-"));
+const store = await openBlobStore(pathToFileURL(dir).href, { maxGetBytes: 4 });
+const hash = await store.put(new Uint8Array(10));
+try {
+  await store.get(hash);
+} catch (error) {
+  if (isStoreError(error)) {
+    console.log(error.kind); // unsupported
+  }
+}
+```
+
 ## Share a blob
 
 `share(hash, { expiresInS })` gives another party a link to read one blob until it expires. `expiresInS` is a positive integer, and the result is a `SharedLink`: `url`, `expiresAt`, `expiresInS` and, when the link is shorter than asked, `limitedBy`. The store refuses an `expiresInS` that is not a positive integer, or that exceeds the adapter's longest link (`maxExpiresInS` in `describe().operations.share`), with `invalid_input`.

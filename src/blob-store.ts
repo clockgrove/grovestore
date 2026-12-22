@@ -252,7 +252,13 @@ export interface StoreBackend {
    * The backend must make nothing visible under the key unless the stream ended cleanly. */
   putStream?(hash: string, source: StreamSource, options: PutStreamOptions): Promise<void>;
   /** The registry verifies the hash at the end of the stream. */
-  getStream?(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  getStream?(
+    hash: string,
+    options?: CallOptions & {
+      /** Set by a limited `get`: a backend that learns the size up front may fail `unsupported` instead of streaming. */
+      maxBytes?: number;
+    },
+  ): Promise<ReadableStream<Uint8Array>>;
   /** Opens the blob from `range.offset` (at most `range.length` bytes when given) as the server allows.
    * Resolves `start`, where the stream actually begins (<= offset; 0 when the server sent the whole blob).
    * An offset at or past the end resolves an empty stream with start = offset; an absent blob throws not_found.
@@ -346,6 +352,8 @@ export interface AdapterContext {
   /** The configured fetch fails a request that sends and receives no bytes for `idleTimeoutMs`. */
   fetch: typeof fetch;
   idleTimeoutMs?: number;
+  /** The largest blob `get` reads into memory; unset means no limit. */
+  maxGetBytes?: number;
 }
 
 export interface StoreAdapter {
@@ -358,6 +366,8 @@ export interface StoreRegistryOptions {
   fetch?: typeof fetch;
   /** Milliseconds a request may send and receive no bytes; a positive finite number, default DEFAULT_IDLE_TIMEOUT_MS. */
   idleTimeoutMs?: number;
+  /** The largest blob `get` reads into memory, a positive safe integer; default no limit. */
+  maxGetBytes?: number;
 }
 
 export interface OpenBlobStoreOptions {
@@ -365,6 +375,7 @@ export interface OpenBlobStoreOptions {
   credentialSources?: CredentialSource[];
   fetch?: typeof fetch;
   idleTimeoutMs?: number;
+  maxGetBytes?: number;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -475,6 +486,16 @@ function checkIdleTimeout(ms: unknown): number {
     });
   }
   return ms;
+}
+
+function checkMaxGetBytes(n: unknown): number | undefined {
+  if (n === undefined) return undefined;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0) {
+    throw new StoreError("invalid_input", "maxGetBytes is a positive safe integer", {
+      details: { maxGetBytes: n },
+    });
+  }
+  return n;
 }
 
 /** Fails a request that sends and receives no bytes for `ms`; time the consumer spends not reading never counts. */
@@ -837,7 +858,20 @@ const builtInAdapters = (): StoreAdapter[] => [
 
 type Learned = Partial<Record<StoreOperation, OperationReport>>;
 
-function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = {}): BlobStore {
+export function tooLarge(hash: string, max: number): StoreError {
+  return new StoreError(
+    "unsupported",
+    `The blob is larger than maxGetBytes (${max}); read it with getStream or getFile`,
+    { details: { operation: "get", hash, maxGetBytes: max } },
+  );
+}
+
+function wrapBackendAsStore(
+  uri: URL,
+  backend: StoreBackend,
+  learned: Learned = {},
+  maxGetBytes?: number,
+): BlobStore {
   const scheme = uri.protocol.slice(0, -1);
   const shown = publicUri(uri);
 
@@ -881,6 +915,55 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         guarded(async () => put.call(backend, hash, await collect(source()), { signal })),
       );
     });
+  }
+
+  async function openVerified(
+    hash: string,
+    signal: AbortSignal | undefined,
+    maxBytes?: number,
+  ): Promise<ReadableStream<Uint8Array>> {
+    throwIfAborted(signal);
+    checkHash(hash);
+    const raw = await raceAbort(
+      signal,
+      () =>
+        learn("get", () =>
+          guarded(async () =>
+            backend.getStream
+              ? backend.getStream(hash, maxBytes === undefined ? { signal } : { signal, maxBytes })
+              : bytesStream(await backend.get(hash, { signal })),
+          ),
+        ),
+      (late) => late.cancel().catch(noop),
+    );
+    return verified(raw, hash, undefined, wrapBackend, signal);
+  }
+
+  async function readCapped(
+    hash: string,
+    signal: AbortSignal | undefined,
+    max: number,
+  ): Promise<Uint8Array> {
+    const reader = (await openVerified(hash, signal, max)).getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > max) {
+        reader.cancel().catch(noop);
+        throw tooLarge(hash, max);
+      }
+      chunks.push(next.value);
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, at);
+      at += chunk.byteLength;
+    }
+    return out;
   }
 
   const store: BlobStore = {
@@ -986,24 +1069,7 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
       );
       return hash;
     },
-    async getStream(hash, options) {
-      const signal = options?.signal;
-      throwIfAborted(signal);
-      checkHash(hash);
-      const raw = await raceAbort(
-        signal,
-        () =>
-          learn("get", () =>
-            guarded(async () =>
-              backend.getStream
-                ? backend.getStream(hash, { signal })
-                : bytesStream(await backend.get(hash, { signal })),
-            ),
-          ),
-        (late) => late.cancel().catch(noop),
-      );
-      return verified(raw, hash, undefined, wrapBackend, signal);
-    },
+    getStream: (hash, options) => openVerified(hash, options?.signal),
     async putFile(path, options) {
       const signal = options?.signal;
       throwIfAborted(signal);
@@ -1235,6 +1301,7 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
       const signal = options?.signal;
       throwIfAborted(signal);
       checkHash(hash);
+      if (maxGetBytes !== undefined) return readCapped(hash, signal, maxGetBytes);
       const bytes = await raceAbort(signal, () =>
         learn("get", () => guarded(() => backend.get(hash, { signal }))),
       );
@@ -1454,8 +1521,10 @@ export class StoreRegistry {
   readonly #sources: CredentialSource[] = [];
   readonly #fetch: typeof fetch;
   readonly #idleTimeoutMs: number;
+  readonly #maxGetBytes: number | undefined;
 
   constructor(options: StoreRegistryOptions = {}) {
+    this.#maxGetBytes = checkMaxGetBytes(options.maxGetBytes);
     this.#idleTimeoutMs = checkIdleTimeout(options.idleTimeoutMs);
     this.#fetch = withIdleTimeout(
       options.fetch ?? ((input, init) => fetch(input, init)),
@@ -1515,6 +1584,7 @@ export class StoreRegistry {
       },
       fetch: this.#fetch,
       idleTimeoutMs: this.#idleTimeoutMs,
+      ...(this.#maxGetBytes === undefined ? {} : { maxGetBytes: this.#maxGetBytes }),
     };
     let backend: StoreBackend;
     try {
@@ -1522,7 +1592,7 @@ export class StoreRegistry {
     } catch (error) {
       throw wrapBackend(error);
     }
-    return wrapBackendAsStore(url, backend, learned);
+    return wrapBackendAsStore(url, backend, learned, this.#maxGetBytes);
   }
 
   async #credential(request: CredentialRequest): Promise<CredentialAnswer | undefined> {
@@ -1565,6 +1635,7 @@ export async function openBlobStore(
   const registry = new StoreRegistry({
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+    ...(options.maxGetBytes === undefined ? {} : { maxGetBytes: options.maxGetBytes }),
   });
   for (const adapter of options.adapters ?? []) registry.registerAdapter(adapter);
   for (const source of options.credentialSources ?? []) registry.registerCredentialSource(source);

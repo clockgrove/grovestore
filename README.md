@@ -173,7 +173,7 @@ An adapter is a scheme and an `open` function that returns a few methods. The st
 GroveStore is a library in your process. It has no server and sends no telemetry.
 
 - A `file` store touches only its folder.
-- An `https` store sends requests to the URI's host and follows its redirects (to a CDN, say).
+- An `https` store sends requests to the URI's host and follows its `https` redirects (to a CDN, say) and refuses any other scheme. Blocking internal addresses stays your job ([details](docs/adapters.md#reading-from-a-host-you-do-not-fully-trust)).
 - An `s3` store sends object requests to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller. A share link is signed locally.
 - An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`. A share link is signed locally with an account key; with an identity, the store first requests a user delegation key from the account.
 - A `gs` store sends object requests to the named bucket through the Google Cloud Storage API.

@@ -61,7 +61,7 @@ describe("https blob store adapter", () => {
     assert.deepEqual(await store.get(hash), bytes);
     assert.equal(seen[0]?.method, "GET");
     assert.equal(seen[0]?.url, `https://media.example.test/base/sha256/${hash}`);
-    assert.equal(seen[0]?.redirect, "follow");
+    assert.equal(seen[0]?.redirect, "manual");
     assert.equal(seen[0]?.headers.has("authorization"), false);
     assert.equal(seen[0]?.headers.has("cookie"), false);
   });
