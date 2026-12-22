@@ -11,6 +11,7 @@ import {
   type StoreAdapter,
   type StoreBackend,
   StoreError,
+  withRules,
 } from "../src/core.ts";
 
 interface Original {
@@ -281,6 +282,21 @@ describe("files importOriginals", () => {
     await assert.rejects(
       all(files.importOriginals({ prefix: "" })),
       (e: { kind?: string }) => e.kind === "unsupported",
+    );
+  });
+
+  it("fails unsupported over a rules store, and imports on the store inside", async () => {
+    const fake = new Fake();
+    fake.add("a.txt", "alpha");
+    const { store } = await open(fake);
+    await assert.rejects(
+      all(openFiles(withRules(store, { maxSize: 1024 })).importOriginals({ prefix: "" })),
+      (e: { kind?: string }) => e.kind === "unsupported",
+    );
+    const found = await all(openFiles(store).importOriginals({ prefix: "" }));
+    assert.deepEqual(
+      found.map((f) => f.kind),
+      ["imported"],
     );
   });
 });
