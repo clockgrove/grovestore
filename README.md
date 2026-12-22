@@ -221,6 +221,10 @@ try {
 }
 ```
 
+### React when files change
+
+`readStoreEvents` turns an S3, R2, Google Cloud or Azure bucket notification into one event shape: a blob or a named file was stored or removed. `receiveStoreEvents` does the same for a webhook after checking its signature. See [React when files change](docs/recipes.md#react-when-files-change).
+
 ### Add your own backend and prove it
 
 An adapter is a scheme and an `open` function that returns a few methods. The store adds hash checks, streaming, typed errors and `describe()` around it, so every adapter behaves the same. `runStoreSuite` runs the conformance checks against any adapter without a test framework, and `withStoreFaults` makes chosen calls fail so you can test your error handling. See [Write your own adapter](docs/adapters.md#write-your-own-adapter), [Prove an adapter](docs/adapters.md#prove-an-adapter) and [Test your error handling](docs/recipes.md#test-your-error-handling).
@@ -260,14 +264,14 @@ Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whol
 
 ## Documentation
 
-| Doc                                | What it covers                                                                                                             |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, files with names, `describe()`, errors and credential sources |
-| [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling        |
-| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                                   |
-| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                  |
-| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                          |
-| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                                |
+| Doc                                | What it covers                                                                                                                                                              |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, combining stores (fallback, cache, tiered), streaming, sharing, files with names, `describe()`, errors and credential sources      |
+| [Recipes](docs/recipes.md)         | copy between stores, fall back to a copy, read through a cache, keep large blobs in another store, accept hashed uploads, read from a CDN, scoped keys, test error handling |
+| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                                                                                    |
+| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                                                                   |
+| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                                                                           |
+| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                                                                                 |
 
 ## Agent skills
 

@@ -4,11 +4,21 @@ import {
   parseHash,
   type PutSource,
   type PutSourceOptions,
+  type ReadOptions,
   type RecordStore,
   recordsOf,
   StoreError,
   type StoreEntry,
 } from "./blob-store-core.ts";
+import { putGzip, readGzip } from "./blob-store-gzip.ts";
+import {
+  DEFAULT_ZIP_LIMITS,
+  openZipEntry,
+  readZipDirectory,
+  type ZipSourceEntry,
+  writeZip,
+} from "./blob-store-zip.ts";
+import type { BulkInputs } from "./blob-store-bulk.ts";
 import { checkName, decode, globOf, invalid, listingPrefixes } from "./blob-store-files-names.ts";
 
 /** A stored file as its record tells it. */
@@ -22,6 +32,10 @@ export interface FileEntry {
   metadata?: Record<string, string>;
   expiresAt?: Date;
   storedAt: Date;
+  /** Set when the stored blob is gzip: `hash` and `size` are those of the gzip, the original's are below. */
+  encoding?: "gzip";
+  originalHash?: string;
+  originalSize?: number;
 }
 
 /** What a hash marker tells without reading the entry. */
@@ -41,6 +55,8 @@ export interface FilePutOptions extends Omit<PutSourceOptions, "refresh"> {
   expiresAt?: Date;
   /** The id of an entry to remove once the new one is stored. */
   replaces?: string;
+  /** Gzip the content and keep the gzip only when it is smaller than the content. */
+  compress?: boolean;
 }
 
 export type FileQuery = { prefix: string } | { pattern: string };
@@ -77,9 +93,28 @@ export interface EraseResult {
   fileDeleted: boolean;
 }
 
+export type ZipItem = string | { name: string; path?: string } | { hash: string; path?: string };
+
+export interface ZipOptions extends CallOptions {}
+
+export interface UnzipOptions extends CallOptions {
+  /** Put before each name in the archive. */
+  prefix?: string;
+  /** At most this many entries in the ZIP's directory, folder entries included; default 10000. */
+  maxEntries?: number;
+  /** At most this many unpacked bytes in all; default 1 GiB. */
+  maxBytes?: number;
+  /** Gzip each file as `put` does with `compress`. */
+  compress?: boolean;
+  /** Where a file is spooled while it is stored. */
+  tempDir?: string;
+}
+
 export interface FileStore {
   put(source: PutSource, options?: FilePutOptions): Promise<FileEntry>;
   get(id: string, options?: CallOptions): Promise<FileEntry>;
+  /** The original bytes of a file, decompressed and checked against the hash of the original. */
+  read(id: string | FileEntry, options?: ReadOptions): Promise<ReadableStream<Uint8Array>>;
   latest(name: string, options?: CallOptions): Promise<FileEntry | undefined>;
   byName(name: string, options?: CallOptions): AsyncIterable<FileEntry>;
   find(query: FileQuery, options?: CallOptions): AsyncIterable<FileEntry>;
@@ -88,6 +123,28 @@ export interface FileStore {
   removeName(name: string, options?: CallOptions): Promise<number>;
   erase(id: string, options?: EraseOptions): Promise<EraseResult>;
   sweep(options?: SweepOptions): AsyncIterable<SweepFinding>;
+  /** Streams the named files (latest entry each, unpacked) and blobs by hash as one ZIP; items are opened one at a time. */
+  zip(items: BulkInputs<ZipItem>, options?: ZipOptions): ReadableStream<Uint8Array>;
+  /** Stores each file of a ZIP under its path. The whole directory is checked first; files stored before a later failure stay. */
+  unzip(source: Blob | Uint8Array | ArrayBuffer, options?: UnzipOptions): Promise<FileEntry[]>;
+}
+
+function checkZipPath(path: unknown): string {
+  if (typeof path !== "string" || path === "")
+    throw invalid("A ZIP path is a non-empty string", "invalid");
+  if (!path.isWellFormed() || path.includes("\0") || path.includes("\\"))
+    throw invalid("A ZIP path holds a character that cannot be used", "invalid");
+  if (path.startsWith("/")) throw invalid("A ZIP path may not climb", "climbs");
+  for (const part of path.split("/")) {
+    if (part === "") throw invalid("A ZIP path has an empty part", "invalid");
+    if (part === "." || part === "..") throw invalid("A ZIP path may not climb", "climbs");
+  }
+  return path;
+}
+
+function positive(value: unknown, what: string): void {
+  if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 1))
+    throw invalid(`${what} is a positive integer`, "invalid");
 }
 
 const NO_EXPIRY = "zzzzzzzzz";
@@ -173,7 +230,9 @@ function refOf(marker: Marker): FileRef {
 }
 
 function checkPutOptions(options: FilePutOptions): void {
-  const { contentType, metadata, expiresAt } = options;
+  const { contentType, metadata, expiresAt, compress } = options;
+  if (compress !== undefined && typeof compress !== "boolean")
+    throw invalid("compress is a boolean", "invalid");
   if (contentType !== undefined && (typeof contentType !== "string" || contentType === ""))
     throw invalid("contentType is a non-empty string", "invalid");
   if (metadata !== undefined) {
@@ -211,6 +270,11 @@ export function entryFrom(bytes: Uint8Array): FileEntry {
   if (raw.contentType !== undefined) entry.contentType = raw.contentType as string;
   if (raw.metadata !== undefined) entry.metadata = raw.metadata as Record<string, string>;
   if (raw.expiresAt !== undefined) entry.expiresAt = new Date(raw.expiresAt as string);
+  if (raw.encoding === "gzip") {
+    entry.encoding = "gzip";
+    entry.originalHash = raw.originalHash as string;
+    entry.originalSize = raw.originalSize as number;
+  }
   return entry;
 }
 
@@ -405,15 +469,24 @@ export function openFiles(store: BlobStore): FileStore {
       contentType?: string;
       metadata?: Record<string, string>;
       expiresAt?: Date;
+      encoding?: "gzip";
+      originalHash?: string;
+      originalSize?: number;
       signal?: AbortSignal;
     },
     old?: ParsedId,
   ): Promise<FileEntry> {
     const { name, encoded, contentType, metadata, expiresAt, signal } = fields;
+    const { encoding, originalHash, originalSize } = fields;
     const tid = newTid();
     const id = encoded === undefined ? tid : `${tid}/${encoded}`;
     const parsed: ParsedId = { id, tid, name, encoded };
     const entry: FileEntry = { id, hash, size, storedAt: new Date() };
+    if (encoding) {
+      entry.encoding = encoding;
+      entry.originalHash = originalHash;
+      entry.originalSize = originalSize;
+    }
     if (name !== undefined) entry.name = name;
     if (contentType !== undefined) entry.contentType = contentType;
     if (metadata !== undefined) entry.metadata = { ...metadata };
@@ -440,19 +513,43 @@ export function openFiles(store: BlobStore): FileStore {
 
   const files: FileStore = {
     async put(source, options = {}) {
-      const { name, contentType, metadata, expiresAt, replaces, signal, ...rest } = options;
+      const { name, contentType, metadata, expiresAt, replaces, compress, signal, ...rest } =
+        options;
       records();
       // A malformed name fails before the options; its length is checked below against this store's limit.
       const checked = name === undefined ? undefined : checkName(name, null);
       checkPutOptions(options);
       const encoded = checkRoom(name, checked, expiresAt);
       const old = replaces === undefined ? undefined : parseId(replaces);
-      const hash = await store.put(source, { ...rest, signal, refresh: true });
-      const size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
+      let hash: string;
+      let size: number;
+      let packed: Awaited<ReturnType<typeof putGzip>> | undefined;
+      if (compress) {
+        packed = await putGzip(store, source, { ...rest, signal });
+        hash = packed.hash;
+        size = packed.size;
+      } else {
+        hash = await store.put(source, { ...rest, signal, refresh: true });
+        size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
+      }
       return writeEntry(
         hash,
         size,
-        { name, encoded, contentType, metadata, expiresAt, signal },
+        {
+          name,
+          encoded,
+          contentType,
+          metadata,
+          expiresAt,
+          ...(packed?.encoding
+            ? {
+                encoding: packed.encoding,
+                originalHash: packed.originalHash,
+                originalSize: packed.originalSize,
+              }
+            : {}),
+          signal,
+        },
         old,
       );
     },
@@ -463,6 +560,28 @@ export function openFiles(store: BlobStore): FileStore {
       const entry = await readEntry(entryKey(parsed), options);
       if (!entry) throw new StoreError("not_found", "No file has this id", { details: { id } });
       return entry;
+    },
+
+    async read(id, options) {
+      let entry: FileEntry;
+      if (typeof id === "string") {
+        records();
+        const found = await readEntry(entryKey(parseId(id)), options);
+        if (!found) throw new StoreError("not_found", "No file has this id", { details: { id } });
+        entry = found;
+      } else entry = id;
+      if (entry.encoding === undefined) return store.getStream(entry.hash, options);
+      if (
+        entry.encoding !== "gzip" ||
+        typeof entry.originalHash !== "string" ||
+        typeof entry.originalSize !== "number"
+      )
+        throw invalid("The entry names an encoding it cannot read", "invalid");
+      return readGzip(
+        store,
+        { hash: entry.hash, originalHash: entry.originalHash, originalSize: entry.originalSize },
+        options,
+      );
     },
 
     async latest(name, options) {
@@ -672,6 +791,73 @@ export function openFiles(store: BlobStore): FileStore {
           yield finding;
         }
       }
+    },
+
+    zip(items, options = {}) {
+      const { signal } = options;
+      async function* entries(): AsyncGenerator<ZipSourceEntry> {
+        for await (const item of items) {
+          signal?.throwIfAborted();
+          const spec = typeof item === "string" ? { name: item } : item;
+          if (typeof spec !== "object" || spec === null)
+            throw invalid("A ZIP item is a name or an object", "invalid");
+          if ("hash" in spec && typeof spec.hash === "string") {
+            const hash = parseHash(spec.hash);
+            const path = checkZipPath(spec.path ?? hash);
+            const stat = await store.stat(hash, { signal });
+            yield {
+              path,
+              size: stat.size,
+              ...(stat.modifiedAt !== undefined ? { modifiedAt: new Date(stat.modifiedAt) } : {}),
+              open: (callSignal) => store.getStream(hash, { signal: callSignal ?? signal }),
+            };
+            continue;
+          }
+          const name = (spec as { name: string }).name;
+          checkName(name);
+          const path = checkZipPath((spec as { path?: string }).path ?? name);
+          const entry = await files.latest(name, { signal });
+          if (!entry)
+            throw new StoreError("not_found", "No file has this name", { details: { name } });
+          yield {
+            path,
+            size: entry.originalSize ?? entry.size,
+            modifiedAt: entry.storedAt,
+            open: (callSignal) => files.read(entry, { signal: callSignal ?? signal }),
+          };
+        }
+      }
+      return writeZip(entries(), { signal });
+    },
+
+    async unzip(source, options = {}) {
+      const { prefix, maxEntries, maxBytes, compress, tempDir, signal } = options;
+      positive(maxEntries, "maxEntries");
+      positive(maxBytes, "maxBytes");
+      if (prefix !== undefined && typeof prefix !== "string")
+        throw invalid("prefix is a string", "invalid");
+      const blob = source instanceof Blob ? source : new Blob([source as Uint8Array<ArrayBuffer>]);
+      const limits = {
+        maxEntries: maxEntries ?? DEFAULT_ZIP_LIMITS.maxEntries,
+        maxBytes: maxBytes ?? DEFAULT_ZIP_LIMITS.maxBytes,
+      };
+      const directory = await readZipDirectory(blob, limits, signal);
+      // Every name is checked before the first file is stored.
+      for (const entry of directory) checkName((prefix ?? "") + entry.path);
+      const budget = { remaining: limits.maxBytes };
+      const stored: FileEntry[] = [];
+      for (const entry of directory) {
+        signal?.throwIfAborted();
+        stored.push(
+          await files.put(openZipEntry(blob, entry, budget, signal), {
+            name: (prefix ?? "") + entry.path,
+            compress,
+            tempDir,
+            signal,
+          }),
+        );
+      }
+      return stored;
     },
   };
   internals.set(files, {
