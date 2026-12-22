@@ -286,6 +286,20 @@ function answerError(status: number, text: string): StoreError {
   );
 }
 
+/** Settles with `work`, or rejects with the signal's reason as soon as it aborts. */
+function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) {
+    work.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 const encodeName = (name: string) => name.split("/").map(encodeURIComponent).join("/");
 
 /** A client for the routes `serveStore` answers, with progress, hash checks and typed errors. */
@@ -318,9 +332,21 @@ export function createFileClient(options: FileClientOptions): FileClient {
     throw answerError(response.status, await response.text().catch(() => ""));
   }
 
-  async function json<T>(response: Response): Promise<T> {
+  /** Reads an answer's body: a cancelled read rejects with the signal's reason, a broken one with `unavailable`. */
+  async function readBody<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     try {
-      return (await response.json()) as T;
+      return await untilAborted(read(), signal);
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      if (error instanceof StoreError) throw error;
+      throw new StoreError("unavailable", "The answer could not be read", { cause: error });
+    }
+  }
+
+  async function json<T>(response: Response, signal?: AbortSignal): Promise<T> {
+    const text = await readBody(() => response.text(), signal);
+    try {
+      return JSON.parse(text) as T;
     } catch (error) {
       throw new StoreError("unavailable", "The server answered with unreadable JSON", {
         cause: error,
@@ -400,7 +426,7 @@ export function createFileClient(options: FileClientOptions): FileClient {
         signal,
       );
       if (response.status === 201) {
-        const entry = await json<RemoteFileEntry>(response);
+        const entry = await json<RemoteFileEntry>(response, signal);
         onProgress?.({ phase: "upload", loaded: size, total: size });
         return finish(entry, true);
       }
@@ -423,7 +449,7 @@ export function createFileClient(options: FileClientOptions): FileClient {
     } else {
       const response = await send(url, { method: "PUT", headers, body: file }, signal);
       status = response.status;
-      text = await response.text();
+      text = await readBody(() => response.text(), signal);
       if (status >= 200 && status < 300)
         onProgress?.({ phase: "upload", loaded: size, total: size });
     }
@@ -481,10 +507,12 @@ export function createFileClient(options: FileClientOptions): FileClient {
           throw new StoreError("unavailable", "The download was interrupted", { cause: error });
         }
       } else {
-        take(new Uint8Array(await response.arrayBuffer()));
+        take(new Uint8Array(await readBody(() => response.arrayBuffer(), signal)));
       }
       signal?.throwIfAborted();
-      const actual = await hasher.finish();
+      // The worker can lag behind the network: a cancel while it catches up still rejects, and
+      // `finally` terminates it.
+      const actual = await untilAborted(hasher.finish(), signal);
       if (actual !== expected)
         throw new StoreError("hash_mismatch", "The downloaded bytes do not match their hash", {
           details: { expected, actual },
@@ -515,7 +543,7 @@ export function createFileClient(options: FileClientOptions): FileClient {
           opts.signal,
         ),
       );
-      return json<{ entries: RemoteFileEntry[]; truncated: boolean }>(response);
+      return json<{ entries: RemoteFileEntry[]; truncated: boolean }>(response, opts.signal);
     },
     async remove(name, opts = {}) {
       const response = await ok(
@@ -525,7 +553,7 @@ export function createFileClient(options: FileClientOptions): FileClient {
           opts.signal,
         ),
       );
-      return (await json<{ removed: number }>(response)).removed;
+      return (await json<{ removed: number }>(response, opts.signal)).removed;
     },
   };
 }

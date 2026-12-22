@@ -156,6 +156,77 @@ describe("file client", () => {
     });
     await assert.rejects(pending, (e) => e === reason);
   });
+
+  it("normalizes a broken or cancelled upload answer body", async () => {
+    const answer = (body: ReadableStream<Uint8Array>) =>
+      new Response(body, { status: 201, headers: { "content-type": "application/json" } });
+    const broken = createFileClient({
+      baseUrl: "http://localhost/files",
+      fetch: async () =>
+        answer(
+          new ReadableStream({
+            start: (c) => c.error(new TypeError("connection reset")),
+          }),
+        ),
+    });
+    const error = await failure(broken.upload(file(), { reuse: false }));
+    assert.equal(error.kind, "unavailable");
+
+    const reason = new Error("stop");
+    const controller = new AbortController();
+    const stalled = createFileClient({
+      baseUrl: "http://localhost/files",
+      fetch: async () => {
+        setTimeout(() => controller.abort(reason), 10);
+        return answer(new ReadableStream({ start() {} }));
+      },
+    });
+    await assert.rejects(
+      stalled.upload(file(), { reuse: false, signal: controller.signal }),
+      (e) => e === reason,
+    );
+  });
+
+  it("cancels a download while its worker is still hashing", async () => {
+    const { client } = await setup();
+    await client.upload(file(), { reuse: false });
+    const terminated: boolean[] = [];
+    class LaggingWorker {
+      onmessage: ((event: { data: Record<string, unknown> }) => void) | null = null;
+      onerror: ((event: { message?: string }) => void) | null = null;
+      readonly #hash = createHash("sha256");
+      constructor() {
+        queueMicrotask(() => this.onmessage?.({ data: { type: "ready" } }));
+      }
+      postMessage(msg: { type: string; bytes?: Uint8Array }) {
+        if (msg.type === "chunk" && msg.bytes) this.#hash.update(msg.bytes);
+        if (msg.type === "end") {
+          const hash = this.#hash.digest("hex");
+          setTimeout(() => this.onmessage?.({ data: { type: "done", hash } }), 100);
+        }
+      }
+      terminate() {
+        terminated.push(true);
+      }
+    }
+    const g = globalThis as { Worker?: unknown };
+    const saved = g.Worker;
+    g.Worker = LaggingWorker;
+    try {
+      const reason = new Error("stop");
+      const controller = new AbortController();
+      const pending = client.download("a.txt", {
+        signal: controller.signal,
+        onProgress: (p) => {
+          if (p.loaded === p.total) setTimeout(() => controller.abort(reason), 10);
+        },
+      });
+      await assert.rejects(pending, (e) => e === reason);
+      assert.ok(terminated.length > 0, "the hashing worker is terminated");
+    } finally {
+      g.Worker = saved;
+    }
+  });
 });
 
 describe("observable state", () => {

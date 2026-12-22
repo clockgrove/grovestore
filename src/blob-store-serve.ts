@@ -597,11 +597,22 @@ export function serveStore(
     if (!(await viaStore(() => store.has(hash, { signal })))) throw new Failure(404, "not_found");
     const stat = await viaStore(() => store.stat(hash, { signal }));
     if (stat.size !== size) throw new Failure(404, "not_found");
+    // Stored bytes meet this claim's rules (withRules) before a name points at them, as an upload's do.
+    const settled = await checkRules(
+      hash,
+      size,
+      {
+        ...(contentType === undefined ? {} : { contentType }),
+        ...(files ? { name } : {}),
+      },
+      signal,
+    );
     if (!files) return json(200, { hash, size });
+    const recordedType = contentType ?? settled;
     const entry = await viaStore(() =>
       files.record(hash, size, {
         name,
-        ...(contentType === undefined ? {} : { contentType }),
+        ...(recordedType === undefined ? {} : { contentType: recordedType }),
         signal,
       }),
     );

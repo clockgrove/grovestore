@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { createSha256, hashBlob, HASH_WORKER_SOURCE } from "../src/browser-sha256.ts";
+import { seededBytes } from "./helpers/seeded-bytes.ts";
 
 const ref = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 test("matches node:crypto for many lengths", () => {
   for (const n of [0, 1, 55, 56, 63, 64, 65, 119, 120, 1000, 1_000_003]) {
-    const bytes = randomBytes(n);
+    const bytes = seededBytes(n, n + 1);
     const h = createSha256();
     h.update(bytes);
     assert.equal(h.digest(), ref(bytes), `length ${n}`);
@@ -15,7 +16,7 @@ test("matches node:crypto for many lengths", () => {
 });
 
 test("matches with uneven pieces", () => {
-  const bytes = randomBytes(5000);
+  const bytes = seededBytes(5000, 2);
   for (const step of [1, 7, 64, 100]) {
     const h = createSha256();
     for (let i = 0; i < bytes.length; i += step) h.update(bytes.subarray(i, i + step));
@@ -24,7 +25,7 @@ test("matches with uneven pieces", () => {
 });
 
 test("hashBlob hashes and reports progress", async () => {
-  const bytes = randomBytes(10_500);
+  const bytes = seededBytes(10_500, 3);
   const seen: number[] = [];
   const hash = await hashBlob(new Blob([bytes]), {
     chunkSize: 1000,
@@ -40,7 +41,7 @@ test("hashBlob rejects with the abort reason", async () => {
   const controller = new AbortController();
   controller.abort(reason);
   await assert.rejects(
-    hashBlob(new Blob([randomBytes(10)]), { signal: controller.signal }),
+    hashBlob(new Blob([seededBytes(10, 4)]), { signal: controller.signal }),
     reason,
   );
 });
@@ -57,7 +58,7 @@ function fakeWorker() {
 }
 
 test("worker source handles the file protocol", async () => {
-  const bytes = randomBytes(3_000_000);
+  const bytes = seededBytes(3_000_000, 5);
   const { messages, send } = fakeWorker();
   await send({ type: "file", file: new Blob([bytes]), chunkSize: 1024 * 1024 });
   assert.deepEqual(
@@ -69,7 +70,7 @@ test("worker source handles the file protocol", async () => {
 });
 
 test("worker source handles the chunk protocol", async () => {
-  const bytes = randomBytes(300_000);
+  const bytes = seededBytes(300_000, 6);
   const { messages, send } = fakeWorker();
   for (let i = 0; i < bytes.length; i += 70_000)
     await send({ type: "chunk", bytes: bytes.subarray(i, i + 70_000) });
@@ -94,7 +95,7 @@ test("worker reports errors", async () => {
 });
 
 test("throughput", (t) => {
-  const bytes = randomBytes(64 * 1024 * 1024);
+  const bytes = seededBytes(64 * 1024 * 1024, 7);
   const start = performance.now();
   const h = createSha256();
   h.update(bytes);

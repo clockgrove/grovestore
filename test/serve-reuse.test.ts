@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
-import { openBlobStore, openFiles, serveStore } from "../src/index.ts";
+import { openBlobStore, openFiles, serveStore, withRules } from "../src/index.ts";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const bytes = "reused bytes";
@@ -107,5 +107,36 @@ describe("serveStore reuseStored", () => {
       ((await response.json()) as { error: { kind: string; reason: string } }).error.reason,
       "cross_origin",
     );
+  });
+});
+
+describe("serveStore reuseStored over withRules", () => {
+  it("checks the store's rules before it records a name", async () => {
+    const html = "<p>twenty-five bytes!</p>";
+    const base = await openBlobStore("memory://reuse-rules");
+    await base.put(new TextEncoder().encode(html));
+    const handler = serveStore(
+      openFiles(withRules(base, { types: ["image/*"], names: /\.png$/, maxSize: 100 })),
+      { basePath: "/files", authorize: () => true, reuseStored: true },
+    );
+    const put = await handler(
+      new Request("http://localhost/files/x.html", {
+        method: "PUT",
+        headers: { "content-type": "text/html" },
+        body: html,
+      }),
+    );
+    const reused = await handler(
+      post("/files/x.html?stored", {
+        hash: sha(html),
+        size: html.length,
+        contentType: "text/html",
+      }),
+    );
+    assert.equal(reused.status, put.status);
+    assert.equal(reused.status, 422);
+    assert.deepEqual(await reused.json(), await put.json());
+    const listed = await handler(new Request("http://localhost/files/x.html"));
+    assert.equal(listed.status, 404);
   });
 });
