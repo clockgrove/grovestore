@@ -67,6 +67,8 @@ Every store has the same methods. Reads work on every store; writes work on ever
 
 `get` and `getFile` never return bytes that differ from the hash; they fail `hash_mismatch` instead. `getFile` moves the file into place only after the hash checks out, so the target path is untouched on failure. A stream from `getStream` errors `hash_mismatch` at its end instead of ending cleanly. `putStream` checks the bytes against the hash and size you give it and stores nothing when they differ.
 
+Every call takes a trailing `{ signal }`: pass `AbortSignal.timeout(ms)` for a deadline or an `AbortController`'s signal to cancel. An aborted call rejects with the signal's reason, which is not a `StoreError`, and leaves nothing behind. A request that moves no bytes for 30 seconds (`idleTimeoutMs`) fails `unavailable`. See [Cancellation and timeouts](docs/concepts.md#cancellation-and-timeouts).
+
 ### Move from a folder to a bucket
 
 Install the AWS SDK packages in the ranges listed by `SDK_PACKAGES.s3.base`. These ranges let you take compatible SDK updates without waiting for a GroveStore release.
@@ -146,7 +148,7 @@ The package's `grovestore` command makes any store the home of a Git repository'
 
 ### Handle failures by kind
 
-Every failure is a `StoreError` with one of ten `kind`s, such as `not_found`, `forbidden` or `hash_mismatch`. Branch on the kind, not on message text:
+Every failure, except an abort you asked for, is a `StoreError` with one of ten `kind`s, such as `not_found`, `forbidden` or `hash_mismatch`. Branch on the kind, not on message text:
 
 ```ts
 import { pathToFileURL } from "node:url";

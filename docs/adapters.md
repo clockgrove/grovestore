@@ -156,6 +156,7 @@ The full shapes:
 ```ts
 import type {
   AuthKind,
+  CallOptions,
   CredentialAnswer,
   CredentialKind,
   OperationReport,
@@ -177,29 +178,30 @@ interface AdapterContext {
     accepts: CredentialKind[];
     operations: StoreOperation[];
   }): Promise<CredentialAnswer | undefined>;
-  fetch: typeof fetch; // for HTTP, so a test can replace the transport
+  fetch: typeof fetch; // for HTTP, so a test can replace the transport; it fails a request that moves no bytes for idleTimeoutMs
+  idleTimeoutMs?: number; // the configured idle timeout, for a client that does not use fetch
 }
 
 interface StoreBackend {
-  describe(): Promise<{
+  describe(options?: CallOptions): Promise<{
     identity: string;
     auth: AuthKind;
     operations?: Partial<Record<StoreOperation, OperationReport>>;
     versioning?: "on" | "off" | "unknown";
   }>;
-  get(hash: string): Promise<Uint8Array>; // throw a not_found StoreError when absent
-  has(hash: string): Promise<boolean>;
-  put?(hash: string, bytes: Uint8Array): Promise<void>;
+  get(hash: string, options?: CallOptions): Promise<Uint8Array>; // throw a not_found StoreError when absent
+  has(hash: string, options?: CallOptions): Promise<boolean>;
+  put?(hash: string, bytes: Uint8Array, options?: CallOptions): Promise<void>;
   putStream?(
     hash: string,
     source: () => ReadableStream<Uint8Array>,
-    options: { size: number },
+    options: { size: number; signal?: AbortSignal },
   ): Promise<void>;
-  getStream?(hash: string): Promise<ReadableStream<Uint8Array>>;
-  list?(): AsyncIterable<string>;
-  listEntries?(): AsyncIterable<StoreEntry>;
-  removeIf?(hash: string, condition: RemoveCondition): Promise<RemoveResult>;
-  remove?(hash: string): Promise<boolean>;
+  getStream?(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  list?(options?: CallOptions): AsyncIterable<string>;
+  listEntries?(options?: CallOptions): AsyncIterable<StoreEntry>;
+  removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
+  remove?(hash: string, options?: CallOptions): Promise<boolean>;
   shareMaxExpiresInS?: number; // the longest link `share` can make; the store refuses more
   share?(hash: string, options: ShareOptions): Promise<SharedLink>;
 }
@@ -215,6 +217,7 @@ The store wraps your backend, so every adapter behaves the same:
 - `putStream(hash, source, { size })` gets a `source` that opens the verified body from its start. Call it again to restart a write. Its streams error `hash_mismatch` at their end instead of ending, so make nothing visible under the key unless a stream ended cleanly.
 - A backend with only `put` still serves `putStream` and `putFile` (the store collects the verified bytes). A backend with only `putStream` still serves `put`. A backend without `getStream` serves `getStream` and `getFile` from `get`.
 - A backend with neither `put` nor `putStream` makes every write fail `unsupported`.
+- Every method gets the caller's `{ signal }` as its last argument (`putStream` gets `{ size, signal }`, `share` gets `{ expiresInS, signal }`). A backend that ignores it still behaves: the store rejects an aborted call with the signal's reason itself, and errors the stream `source()` hands to `putStream`, so a conforming backend never commits an aborted write. Read `options.signal` to stop work early, for example to pass it to a client. Adapters written before `signal` existed keep working unchanged.
 - Anything your backend or `open` throws that is not a `StoreError` becomes `unavailable` with the original as `cause`. A `StoreError` passes through unchanged.
 - `describe()` reports a method you lack as `unsupported` by `adapter`, and an operation you have but did not report as `unknown` by `adapter`.
 - `uri` and `describe().uri` have the username and password removed.
@@ -243,30 +246,35 @@ const report = await runStoreSuite({
   },
 });
 console.log(report.passed); // true
-console.log(report.checks.length); // 17
+console.log(report.checks.length); // 22
 console.log(report.skipped.join(", ")); // put unsupported, share
 ```
 
 The suite needs a `uri` it may write to when the adapter takes writes. Give `place` for a read-only store (the suite cannot seed it otherwise) and to let the suite check `hash_mismatch` with planted bytes. The suite checks `listEntries` and `removeIf` even when `list` and `remove` are absent. With `removeIf` alone it checks both cutoff outcomes. For [guarded removal](reference.md#guarded-removal), `place` must overwrite an existing blob even when the bytes match; without `place` the suite removes the blob and stores it again. The suite stores about 1,000 small blobs and one of 12 MiB. At the end it removes what it stored, if the store can remove. A check that needs something the store lacks is `skipped`, with the reason in its `error`. The checks:
 
-| Check                | Proves                                                                                                                                                                                       |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `describe`           | identity, auth and every operation's state are valid; optional methods match their reported states                                                                                           |
-| `absent`             | `has` is `false` and `get` fails `not_found` for an absent hash                                                                                                                              |
-| `round trip`         | 0 B, 1 B and 1 MiB blobs read back the same; `put` is idempotent                                                                                                                             |
-| `invalid hash`       | a malformed hash fails `invalid_input`                                                                                                                                                       |
-| `put unsupported`    | a store without writes fails `put` with `unsupported` (skipped when it takes writes)                                                                                                         |
-| `wrong bytes`        | planted wrong bytes fail `get` with `hash_mismatch` (needs `place`)                                                                                                                          |
-| `list`               | `list` yields what was stored, as 64-character hashes. When available, `listEntries` gives each a modification time                                                                          |
-| `long list`          | `list` and `listEntries` yield all of 1,001 blobs, so more than one page                                                                                                                     |
-| `remove`             | `remove` answers `true`, then `false`, and the blob is gone. When available, `removeIf` respects a cutoff, keeps a rewrite (needs `listEntries`) and deletes an unchanged blob               |
-| `put stream`         | `putStream` stores 0 B, 1 B and 1 MiB blobs                                                                                                                                                  |
-| `stream mismatch`    | wrong bytes or a wrong size fail `hash_mismatch` and leave the key empty or unchanged                                                                                                        |
-| `upload in progress` | a 12 MiB blob is absent until its upload ends, then reads back the same                                                                                                                      |
-| `broken upload`      | a source that breaks part-way fails `invalid_input` and leaves nothing under the key                                                                                                         |
-| `share`              | a shared link reads back the exact bytes; an absent hash fails `not_found`; an `expiresInS` of 0, or above `maxExpiresInS`, fails `invalid_input` (skipped when the store offers no `share`) |
-| `get stream`         | `getStream` returns the bytes, fails `not_found` when absent, and errors on planted wrong bytes                                                                                              |
-| `files`              | `putFile` and `getFile` round-trip; a mismatch leaves no file and no temporary file                                                                                                          |
-| `every error kind`   | with `withStoreFaults`, every error kind injected on `open`, `describe`, `get`, `has` and `put` reaches the caller as that kind                                                              |
+| Check                   | Proves                                                                                                                                                                                       |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `describe`              | identity, auth and every operation's state are valid; optional methods match their reported states                                                                                           |
+| `absent`                | `has` is `false` and `get` fails `not_found` for an absent hash                                                                                                                              |
+| `round trip`            | 0 B, 1 B and 1 MiB blobs read back the same; `put` is idempotent                                                                                                                             |
+| `invalid hash`          | a malformed hash fails `invalid_input`                                                                                                                                                       |
+| `put unsupported`       | a store without writes fails `put` with `unsupported` (skipped when it takes writes)                                                                                                         |
+| `wrong bytes`           | planted wrong bytes fail `get` with `hash_mismatch` (needs `place`)                                                                                                                          |
+| `list`                  | `list` yields what was stored, as 64-character hashes. When available, `listEntries` gives each a modification time                                                                          |
+| `long list`             | `list` and `listEntries` yield all of 1,001 blobs, so more than one page                                                                                                                     |
+| `remove`                | `remove` answers `true`, then `false`, and the blob is gone. When available, `removeIf` respects a cutoff, keeps a rewrite (needs `listEntries`) and deletes an unchanged blob               |
+| `put stream`            | `putStream` stores 0 B, 1 B and 1 MiB blobs                                                                                                                                                  |
+| `stream mismatch`       | wrong bytes or a wrong size fail `hash_mismatch` and leave the key empty or unchanged                                                                                                        |
+| `upload in progress`    | a 12 MiB blob is absent until its upload ends, then reads back the same                                                                                                                      |
+| `broken upload`         | a source that breaks part-way fails `invalid_input` and leaves nothing under the key                                                                                                         |
+| `share`                 | a shared link reads back the exact bytes; an absent hash fails `not_found`; an `expiresInS` of 0, or above `maxExpiresInS`, fails `invalid_input` (skipped when the store offers no `share`) |
+| `get stream`            | `getStream` returns the bytes, fails `not_found` when absent, and errors on planted wrong bytes                                                                                              |
+| `files`                 | `putFile` and `getFile` round-trip; a mismatch leaves no file and no temporary file                                                                                                          |
+| `abort before the call` | every method called with an already aborted signal rejects with its reason                                                                                                                   |
+| `abort put stream`      | an aborted `putStream` rejects with the reason and leaves nothing under the key                                                                                                              |
+| `abort get stream`      | an aborted `getStream` errors its stream with the reason                                                                                                                                     |
+| `abort list`            | an aborted `list` or `listEntries` ends with the reason                                                                                                                                      |
+| `abort get file`        | an aborted `getFile` rejects with the reason and leaves the target path and its folder untouched                                                                                             |
+| `every error kind`      | with `withStoreFaults`, every error kind injected on `open`, `describe`, `get`, `has` and `put` reaches the caller as that kind                                                              |
 
 To test how your app handles failures, see [Test your error handling](recipes.md#test-your-error-handling), which uses `withStoreFaults`.

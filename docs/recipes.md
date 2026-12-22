@@ -7,6 +7,7 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 - [Accept an upload that names its hash](#accept-an-upload-that-names-its-hash)
 - [Read from a CDN](#read-from-a-cdn)
 - [Show what a scoped key permits](#show-what-a-scoped-key-permits)
+- [Put a deadline on a call](#put-a-deadline-on-a-call)
 - [Test your error handling](#test-your-error-handling)
 
 ## Copy every blob to another store
@@ -184,6 +185,33 @@ console.log(operations.put.state, operations.put.learnedBy); // denied credentia
 ```
 
 The list describes the key; it does not enforce anything. The bucket's own permissions decide what a call can do, and a call's outcome updates `describe()`.
+
+## Put a deadline on a call
+
+Pass `AbortSignal.timeout(ms)` to bound a whole call. A call that runs out of time rejects with the signal's `TimeoutError`, which is not a `StoreError`; a store failure still is. Aborting a write leaves nothing under the key.
+
+```ts
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const folder = await mkdtemp(join(tmpdir(), "blobs-"));
+const path = join(folder, "report.bin");
+await writeFile(path, "report");
+const store = await openBlobStore(pathToFileURL(join(folder, "store")).href);
+
+const signal = AbortSignal.timeout(10_000);
+try {
+  const hash = await store.putFile(path, { signal });
+  console.log(await store.has(hash)); // true
+} catch (error) {
+  if (isStoreError(error)) console.log(`store failed: ${error.kind}`);
+  else if (signal.aborted) console.log("out of time");
+  else throw error;
+}
+```
 
 ## Test your error handling
 
