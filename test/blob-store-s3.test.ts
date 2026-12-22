@@ -791,6 +791,16 @@ for (const profile of PROFILES) {
     assert.equal((await failure(store.stat(sha(data(10, 44))))).kind, "not_found");
   });
 
+  test(`${profile}: stat fails rather than reporting size 0 when a reply carries no size`, async () => {
+    const { stub, store } = await open(profile);
+    const hash = await store.put(data(10, 45));
+    stub.script("HeadObject", { status: 200 });
+    const error = await failure(store.stat(hash));
+    assert.notEqual(error.kind, "not_found");
+    assert.equal(error.details.operation, "stat");
+    assert.equal((await store.stat(hash)).size, 10);
+  });
+
   test(`${profile}: a HEAD 403 whose ranged GET succeeds, is empty or finds nothing answers has`, async () => {
     const { stub, store } = await open(profile);
     const bytes = data(10, 27);

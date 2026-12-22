@@ -493,7 +493,8 @@ async function openBackend(
       return out;
     } catch (error) {
       const status = statusOf(error);
-      if (status === 416) return {};
+      // 416 to `bytes=0-0` is the one reply that says the blob is empty.
+      if (status === 416) return { ContentLength: 0 };
       if (status === 404) return undefined;
       throw fail(error, operation, true);
     }
@@ -628,10 +629,7 @@ async function openBackend(
         });
       }
       const total = found.ContentRange ? /\/(\d+)$/.exec(found.ContentRange)?.[1] : undefined;
-      const size =
-        total !== undefined
-          ? Number(total)
-          : (found.ContentLength ?? (found.LastModified === undefined ? 0 : Number.NaN));
+      const size = total !== undefined ? Number(total) : (found.ContentLength ?? Number.NaN);
       if (!Number.isSafeInteger(size)) {
         throw fail(new Error("The store returned no usable blob size"), "stat");
       }
