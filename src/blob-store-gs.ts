@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { ReadableStream as NodeStream } from "node:stream/web";
 import type { GoogleAuth, gaxios } from "google-auth-library";
 import {
@@ -27,6 +28,8 @@ import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
 const ASK_FIRST_BYTES = 5 * 1024 * 1024;
 const HASH = /^[0-9a-f]{64}$/;
+/** Waits before each retry of a call Google Cloud answered with a transient failure. */
+const RETRY_WAITS_MS = [200, 1000];
 
 /**
  * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
@@ -75,6 +78,38 @@ function parsePrefix(uri: URL) {
   }
 }
 
+function retryable(status: number | undefined) {
+  return (
+    status !== undefined && (status === 408 || status === 429 || (status >= 500 && status <= 599))
+  );
+}
+
+async function backoff(attempt: number, signal: AbortSignal | undefined) {
+  const ms = RETRY_WAITS_MS[attempt] as number;
+  try {
+    await sleep(ms * (0.5 + Math.random() / 2), undefined, signal ? { signal } : undefined);
+  } catch (error) {
+    throw signal?.aborted ? signal.reason : error;
+  }
+}
+
+/** Runs `run`, trying again after a transient HTTP failure until RETRY_WAITS_MS is used up. */
+async function retrying<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      if (
+        signal?.aborted ||
+        attempt >= RETRY_WAITS_MS.length ||
+        !retryable(gsFailure(error).status)
+      )
+        throw error;
+      await backoff(attempt, signal);
+    }
+  }
+}
+
 function gsFailure(error: unknown) {
   // ApiError exposes the JSON errors directly, resumable uploads can wrap them in a Gaxios response.
   type Details = { errors?: { reason?: string }[] };
@@ -82,7 +117,11 @@ function gsFailure(error: unknown) {
     code?: number;
     response?: { status?: number; data?: { error?: Details } };
   };
-  const status = e?.response?.status ?? e?.code;
+  let status = e?.response?.status ?? e?.code;
+  // A resumable upload that ran out of retries reports its last response's status only in the message.
+  if (status === undefined && error instanceof Error)
+    status =
+      Number(/^Retry limit exceeded - status: (\d{3})\b/.exec(error.message)?.[1]) || undefined;
   let reason = (e?.response?.data?.error?.errors ?? e?.errors)?.[0]?.reason;
   // For streaming responses Gaxios puts the JSON body in the error message.
   if (!reason && (status === 401 || status === 412) && error instanceof Error) {
@@ -484,7 +523,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
       }
       async function getStream(hash: string, { signal }: CallOptions = {}) {
         try {
-          return (await open(hash, {}, signal)).body;
+          return (await retrying(signal, () => open(hash, {}, signal))).body;
         } catch (error) {
           if (signal?.aborted) throw signal.reason;
           throw fail("get", error);
@@ -497,7 +536,9 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
       ): Promise<RangeRead> {
         try {
           const end = length === undefined ? undefined : offset + length - 1;
-          const { status, body } = await open(hash, { start: offset, end }, signal);
+          const { status, body } = await retrying(signal, () =>
+            open(hash, { start: offset, end }, signal),
+          );
           return { stream: body, start: status === 200 ? 0 : offset };
         } catch (error) {
           if (signal?.aborted) throw signal.reason;
@@ -524,8 +565,10 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           let files: { name: string; metadata: Record<string, unknown> }[];
           try {
             checkExpiry("list");
-            const [found, next] = await scoped(signal, () =>
-              session.bucket.getFiles({ prefix, autoPaginate: false, pageToken }),
+            const [found, next] = await retrying(signal, () =>
+              scoped(signal, () =>
+                session.bucket.getFiles({ prefix, autoPaginate: false, pageToken }),
+              ),
             );
             files = found;
             pageToken = (next as { pageToken?: string } | null | undefined)?.pageToken;
@@ -574,7 +617,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           // Best effort: the call already failed or was aborted, and that is what it reports.
         }
       }
-      async function upload(
+      async function uploadOnce(
         hash: string,
         source: StreamSource,
         { size, signal }: { size: number; signal?: AbortSignal },
@@ -623,6 +666,36 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           throw fail("put", error);
         }
       }
+      async function upload(
+        hash: string,
+        source: StreamSource,
+        options: { size: number; signal?: AbortSignal },
+      ) {
+        let current = source;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await uploadOnce(hash, current, options);
+          } catch (error) {
+            if (
+              !(error instanceof StoreError) ||
+              error instanceof IdentityFailure ||
+              error.kind !== "unavailable" ||
+              !retryable((error.details as { status?: number } | undefined)?.status) ||
+              options.signal?.aborted ||
+              attempt >= RETRY_WAITS_MS.length
+            )
+              throw error;
+            await backoff(attempt, options.signal);
+            let opened: ReturnType<StreamSource>;
+            try {
+              opened = source();
+            } catch {
+              throw error;
+            }
+            current = () => opened;
+          }
+        }
+      }
       async function put(hash: string, bytes: Uint8Array, options: CallOptions = {}) {
         const source = () => bytesStream(bytes);
         const size = { size: bytes.byteLength, signal: options.signal };
@@ -657,7 +730,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           const target = file(hash, "share");
           let found: boolean;
           try {
-            [found] = await scoped(signal, () => target.exists());
+            [found] = await retrying(signal, () => scoped(signal, () => target.exists()));
           } catch (error) {
             if (signal?.aborted) throw signal.reason;
             throw fail("share", error);
@@ -728,7 +801,9 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         },
         async has(hash, { signal } = {}) {
           try {
-            const [exists] = await scoped(signal, () => file(hash, "has").exists());
+            const [exists] = await retrying(signal, () =>
+              scoped(signal, () => file(hash, "has").exists()),
+            );
             return exists;
           } catch (error) {
             if (signal?.aborted) throw signal.reason;
@@ -737,7 +812,9 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         },
         async stat(hash, { signal } = {}) {
           try {
-            const [metadata] = await scoped(signal, () => file(hash, "has").getMetadata());
+            const [metadata] = await retrying(signal, () =>
+              scoped(signal, () => file(hash, "has").getMetadata()),
+            );
             const modifiedAt = Date.parse(String(metadata.updated));
             return {
               size: Number(metadata.size),

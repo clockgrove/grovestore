@@ -36,6 +36,8 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     publicKeys: new Map<string, string>(),
     signBlobCalls: 0,
     refuseSignBlob: false,
+    requests: 0,
+    failNext: [] as number[],
     onBeforeDelete: undefined as ((hash: string) => void | Promise<void>) | undefined,
   };
   const iamKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -167,6 +169,12 @@ export async function gsStub(t: TestContext, prefix = "pre") {
           signedBlob: createSign("RSA-SHA256").update(payload).sign(iamKey.privateKey, "base64"),
         }),
       );
+    }
+    knobs.requests++;
+    const scripted = knobs.failNext.shift();
+    if (scripted) {
+      req.resume();
+      return fail(scripted);
     }
     if (stats.status) return fail(stats.status);
     if (req.method === "POST" && pathname === "/upload/storage/v1/b/my-bucket/o") {
