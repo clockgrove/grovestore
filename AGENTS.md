@@ -15,6 +15,8 @@ Content-addressed storage for Node.js: one store API over a local folder (`file`
 - `corepack pnpm install --frozen-lockfile`
 - `corepack pnpm check`: Biome lint and format check, then `tsc --noEmit`.
 - `corepack pnpm test`: the Node test runner over `test/**/*.test.ts`.
+- `corepack pnpm test:deno`: `deno test` over the core, `file` and `s3` tests. Needs `deno` on `PATH`.
+- `corepack pnpm test:bun`: `bun test` over the same tests. Needs `bun` on `PATH`.
 - `node --test test/docs-snippets.test.ts`: only the docs' code blocks.
 
 ## Rules
