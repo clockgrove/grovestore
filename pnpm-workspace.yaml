@@ -6,3 +6,8 @@ allowBuilds:
   sharp: false
   workerd: false
   esbuild: false
+# Let in before the one-day release age. Each differs from its last version only in version numbers.
+minimumReleaseAgeExclude:
+  - "@vercel/cli-config@0.6.3"
+  - "@vercel/cli-exec@2.0.4"
+  - "@vercel/oidc@6.0.7"
