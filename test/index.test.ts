@@ -98,6 +98,8 @@ test("the package entry exports the documented runtime values", async () => {
     "openFiles",
     "parseHash",
     "putFiles",
+    "readStoreEvents",
+    "receiveStoreEvents",
     "removeMany",
     "runMany",
     "runStoreSuite",

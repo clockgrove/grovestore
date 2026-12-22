@@ -8,6 +8,7 @@
 - [Which answer to give](#which-answer-to-give)
 - [Resumable uploads](#resumable-uploads)
 - [Reuse one setup for many stores](#reuse-one-setup-for-many-stores)
+- [Notifications](#notifications)
 - [Check a new setup](#check-a-new-setup)
 
 ## URIs and packages
@@ -141,6 +142,10 @@ console.log((await cache.describe()).auth); // local
 ```
 
 Open a store once at startup and reuse it, rather than once per request.
+
+## Notifications
+
+Each provider can announce a write or removal in a bucket. See [React when files change](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#react-when-files-change) for the setup on S3, R2, Google Cloud and Azure and for `readStoreEvents` and `receiveStoreEvents`.
 
 ## Check a new setup
 

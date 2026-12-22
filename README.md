@@ -215,6 +215,10 @@ try {
 }
 ```
 
+### React when files change
+
+`readStoreEvents` turns an S3, R2, Google Cloud or Azure bucket notification into one event shape: a blob or a named file was stored or removed. `receiveStoreEvents` does the same for a webhook after checking its signature. See [React when files change](docs/recipes.md#react-when-files-change).
+
 ### Add your own backend and prove it
 
 An adapter is a scheme and an `open` function that returns a few methods. The store adds hash checks, streaming, typed errors and `describe()` around it, so every adapter behaves the same. `runStoreSuite` runs the conformance checks against any adapter without a test framework, and `withStoreFaults` makes chosen calls fail so you can test your error handling. See [Write your own adapter](docs/adapters.md#write-your-own-adapter), [Prove an adapter](docs/adapters.md#prove-an-adapter) and [Test your error handling](docs/recipes.md#test-your-error-handling).
