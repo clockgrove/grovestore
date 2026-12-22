@@ -124,7 +124,7 @@ test("az refuses to continue with a changed file and stores nothing", async (t) 
     );
     hooks.afterStage = undefined;
     const changed = Uint8Array.from(bytes);
-    changed[PART + 5] ^= 0xff;
+    changed[PART + 5] = (changed[PART + 5] ?? 0) ^ 0xff;
     await writeFile(path, changed);
     await assert.rejects(
       (await open()).putFile(path, { resume: token }),
@@ -136,5 +136,29 @@ test("az refuses to continue with a changed file and stores nothing", async (t) 
     assert.equal(stub.inspect(sha(bytes)).exists, false);
     assert.equal(stub.inspect(sha(changed)).exists, false);
     assert.equal(stub.state.commits, 0);
+  });
+});
+
+test("az abandons an upload by leaving its blocks to expire", async (t) => {
+  const { stub, hooks, open } = await setup(t);
+  const bytes = data(PART * 2, 5);
+  await withFile(bytes, async (path) => {
+    const store = await open();
+    const controller = new AbortController();
+    hooks.afterStage = () => controller.abort(new Error("paused"));
+    let token = "";
+    await assert.rejects(
+      store.putFile(path, {
+        partSize: PART,
+        signal: controller.signal,
+        onResumeToken: (value) => {
+          token = value;
+        },
+      }),
+      /paused/,
+    );
+    hooks.afterStage = undefined;
+    assert.equal(await (await open()).abandonUpload?.(token), false);
+    assert.equal(stub.inspect(sha(bytes)).exists, false);
   });
 });
