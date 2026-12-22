@@ -67,6 +67,25 @@ export type {
 // Keep the SDK transport types out of the public declaration graph.
 export const azAdapter: StoreAdapter = azure;
 export const gsAdapter: StoreAdapter = google;
+export {
+  DEFAULT_BULK_CONCURRENCY,
+  getFiles,
+  hasMany,
+  putFiles,
+  removeMany,
+  runMany,
+} from "./blob-store-bulk.ts";
+export type {
+  BulkInputs,
+  BulkOptions,
+  BulkResult,
+  BulkWorkOptions,
+  FileTarget,
+  HashInput,
+  PutFilesOptions,
+  RemoveManyOptions,
+  RemoveTarget,
+} from "./blob-store-bulk.ts";
 export { fileAdapter } from "./blob-store-file.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
 export { memoryAdapter } from "./blob-store-memory.ts";
