@@ -707,7 +707,7 @@ test("gs describe reports list and remove as unknown, then what a call learned",
   const { store, stats, place } = await openStub(t);
   const unknown = { state: "unknown", learnedBy: "adapter" };
   let { operations } = await store.describe();
-  assert.deepEqual(operations.list, unknown);
+  assert.deepEqual(operations.list, { ...unknown, resumes: true });
   assert.deepEqual(operations.remove, unknown);
   const bytes = Buffer.from("described");
   const hash = sha256Hex(bytes);
@@ -716,12 +716,12 @@ test("gs describe reports list and remove as unknown, then what a call learned",
   assert.equal(await store.remove(hash), true);
   ({ operations } = await store.describe());
   const allowed = { state: "allowed", learnedBy: "probe" };
-  assert.deepEqual(operations.list, allowed);
+  assert.deepEqual(operations.list, { ...allowed, resumes: true });
   assert.deepEqual(operations.remove, allowed);
   stats.status = 403;
   await assert.rejects(all(store.list()), { kind: "forbidden" });
   ({ operations } = await store.describe());
-  assert.deepEqual(operations.list, { state: "denied", learnedBy: "probe" });
+  assert.deepEqual(operations.list, { state: "denied", learnedBy: "probe", resumes: true });
 });
 
 const shareBytes = Buffer.from("shared bytes");
