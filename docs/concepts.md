@@ -312,6 +312,18 @@ The link signs three conditions. What each service does with them differs:
 
 Confirm the bytes before you use them. When your app learns the browser finished, read the blob with a verified read: `store.get(hash)`, or for a large blob drain `store.getStream(hash)`, which errors `hash_mismatch` at its end. On `hash_mismatch`, call `store.remove(hash)` so the key is free again. Until the read passes, treat the upload as unverified, for example by keeping your record of it pending. On a service that enforces SHA-256 the read still guards against a misconfiguration. `stat(hash)` confirms the blob is present and its size cheaply, but not its bytes. A runnable program: [Let a browser upload a blob](recipes.md#let-a-browser-upload-a-blob).
 
+## Serve a store over HTTP
+
+`serveStore` turns a store, or the files of `openFiles`, into a `Request` to `Response` handler that Next.js, Hono, Express and Cloudflare Workers can call. The handler is open to nobody until you say so:
+
+- **Refused by default.** Every operation passes the `authorize` function you write first, and a refusal is 403. It can limit names to a prefix, set a size limit and list the media types an upload may have.
+- **Origins.** A change from another origin is refused unless you list the origin.
+- **Attachments.** A download is an attachment with `nosniff` and a sandboxing policy, so a stored web page cannot run on your origin.
+- **Nothing sensitive in errors.** An error answer carries the error kind and a short reason. A credential, a bucket name and a local path stay in your `onError` log.
+- **The bucket gets large files.** Where the store supports it, a browser sends a large file straight to the bucket, and the server adds the entry only after it has checked the stored size and hash.
+
+A download answers `Range`, `ETag` (the hash) and `If-None-Match`. The recipes run it on each host: [Serve files over HTTP](recipes.md#serve-files-over-http). Every option and status: [serveStore](reference.md#servestore).
+
 ## describe(): what this store lets you do
 
 `describe()` reports who the store acts as and the state of each operation, so an app can hide an upload button the caller cannot use.

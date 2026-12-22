@@ -137,6 +137,10 @@ server.close();
 - Send the saved size as `Content-Length`. The store holds back the last chunk until the hash checks out, so a damaged blob then reaches the client as a broken download, not a complete one.
 - Serve files from untrusted users as attachments, as here, so that an HTML or SVG file does not run on your site.
 
+### Serve a store as a handler
+
+`serveStore(store or files, { authorize })` returns a `(request: Request) => Promise<Response>` for Next.js (`export const GET = handler` and the other methods in `app/files/[...path]/route.ts`), Hono (`app.all("/files/*", (c) => handler(c.req.raw))`), Express (bridge Node's request to a web `Request`, mounted before any body parser) and Cloudflare Workers (`{ fetch: handler }`). `authorize` is required and called for every operation (`get`, `list`, `put`, `remove`); return `false` to refuse or `true` or `{ prefix, maxSize, contentTypes }` to allow with limits. Changes from another origin are refused unless `origins` lists it; downloads are attachments by default. With `uploadSecret` and an `s3` store, a browser can send a large file straight to the bucket (`POST ?upload`, `PUT` to the link, `POST ?complete`), and the entry is made only after the server has checked size and hash. Error answers are `{ "error": { "kind", "reason"? } }` and hold no credential or path. Details: [Serve files over HTTP](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#serve-files-over-http) and [serveStore](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md#servestore).
+
 ## Check for optional methods
 
 `stat` answers from metadata on the built-in stores, without reading the blob (an `https` host that sends no `Content-Length` fails `unsupported`; a custom adapter without `stat` costs a full read). To copy store to store, `stat` the source for the size and pipe `putStream(hash, await source.getStream(hash), { size })`.
