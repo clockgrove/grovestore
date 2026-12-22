@@ -186,7 +186,7 @@ if (store.list && store.remove) {
 
 ### Store files with names
 
-Give a saved file a name, content type, metadata and expiry with `openFiles`. Saving a name again adds an entry; reading by name returns every save, newest first. It works on `file`, `memory`, `s3`, `az` and `gs` stores.
+Give a saved file a name, content type, metadata and expiry with `openFiles`. Saving a name again adds an entry; reading by name returns every save, newest first. It works on every built-in store that can write, except a public `vercel-blob` store.
 
 ```ts
 import { openBlobStore, openFiles } from "@clockgrove/grovestore";

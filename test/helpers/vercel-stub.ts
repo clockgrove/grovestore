@@ -37,6 +37,8 @@ export async function vercelStub(
   const knobs = {
     pageSize: 1000,
     unreachable: false,
+    /** Lists from the last name to the first, which the service is not known to do. */
+    reverse: false,
     refuse: [] as Refusal[],
   };
   const stats = {
@@ -105,7 +107,7 @@ export async function vercelStub(
       file,
       size,
       etag: `"e${next()}"`,
-      uploadedAt: new Date(Date.UTC(2026, 0, 1) + next() * 1000).toISOString(),
+      uploadedAt: new Date().toISOString(),
     };
     blobs.set(pathname, held);
     stats.writes++;
@@ -145,16 +147,20 @@ export async function vercelStub(
     if (method === "GET") {
       stats.pages++;
       const wanted = url.searchParams.get("prefix") ?? "";
-      const start = Number(url.searchParams.get("cursor") ?? 0);
+      // The cursor names the last blob listed, so blobs deleted between two pages hide no others.
+      const cursor = url.searchParams.get("cursor");
       const limit = Math.min(Number(url.searchParams.get("limit") ?? 1000), knobs.pageSize);
       const names = [...blobs.keys()].filter((name) => name.startsWith(wanted)).sort();
-      const page = names.slice(start, start + limit);
-      const end = start + page.length;
-      const hasMore = end < names.length;
+      if (knobs.reverse) names.reverse();
+      const follows = (name: string) =>
+        cursor === null || (knobs.reverse ? name < cursor : name > cursor);
+      const rest = names.filter(follows);
+      const page = rest.slice(0, limit);
+      const hasMore = page.length < rest.length;
       return json(200, {
         blobs: page.map((name) => describe(name, blobs.get(name) as Held)),
         hasMore,
-        ...(hasMore ? { cursor: String(end) } : {}),
+        ...(hasMore ? { cursor: page.at(-1) } : {}),
       });
     }
     if (method === "POST" && sub === "/delete") {

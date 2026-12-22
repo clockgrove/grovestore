@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { Miniflare } from "miniflare";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
-import { createR2Adapter, type R2BucketBinding } from "../src/blob-store-r2.ts";
+import { createR2Adapter } from "../src/blob-store-r2.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
+import { vercelBlobAdapter } from "../src/blob-store-vercel.ts";
 import {
   type BlobStore,
   type CredentialAnswer,
@@ -17,7 +17,9 @@ import {
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
+import { r2Binding } from "./helpers/r2-binding.ts";
 import { createS3Stub, type S3Stub } from "./helpers/s3-stub.ts";
+import { vercelStub } from "./helpers/vercel-stub.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -95,6 +97,25 @@ const backends: [string, (t: TestContext) => Promise<Opened>][] = [
       });
       return { store, send: fetch };
     },
+  ],
+  [
+    "vercel-blob",
+    async (t) => {
+      const stub = await vercelStub(t);
+      const store = await openBlobStore("vercel-blob://abc123/media", {
+        adapters: [vercelBlobAdapter],
+        credentialSources: source({ kind: "bearer", token: stub.token }),
+      });
+      return { store };
+    },
+  ],
+  [
+    "r2 binding",
+    async (t) => ({
+      store: await openBlobStore("r2://erasure/pre", {
+        adapters: [createR2Adapter(await r2Binding(t))],
+      }),
+    }),
   ],
 ];
 
@@ -231,33 +252,10 @@ test("s3 aws: an unused upload link stores the bytes again until the closing ste
   assert.equal(await store.has(entry.hash), false);
 });
 
-test("r2 binding: files are unsupported and a blob is erased by hash", async (t) => {
-  const mf = new Miniflare({
-    telemetry: { enabled: false },
-    cf: false,
-    workers: [
-      {
-        config: {
-          name: "erasure",
-          compatibilityDate: "2026-01-01",
-          manifest: {
-            mainModule: "worker.js",
-            modules: {
-              "worker.js": {
-                type: "esm",
-                contents: "export default {fetch(){return new Response('')}}",
-              },
-            },
-          },
-          env: { BUCKET: { type: "r2" } },
-        },
-      },
-    ],
+test("r2 binding: a blob is erased by hash", async (t) => {
+  const store = await openBlobStore("r2://erasure/run", {
+    adapters: [createR2Adapter(await r2Binding(t))],
   });
-  t.after(() => mf.dispose());
-  const bucket = (await mf.getR2Bucket("BUCKET")) as unknown as R2BucketBinding;
-  const store = await openBlobStore("r2://erasure/run", { adapters: [createR2Adapter(bucket)] });
-  await assert.rejects(openFiles(store).put(bytes("x"), { name: "n" }), { kind: "unsupported" });
   const hash = await store.put(bytes("binding blob"));
   assert.equal(await store.has(hash), true);
   assert.deepEqual(await store.removeIf?.(hash, { notWrittenAfter: Date.now() }), {

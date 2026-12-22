@@ -18,7 +18,7 @@ The form is `grovestore <command> <store-uri> [arguments] [options]`.
 
 A store URI has the same form as everywhere else ([Stores](../README.md#stores)), such as `file:///srv/media` or `s3://my-bucket/media?region=us-east-1`. Quote a URI that holds `?` or `&` in your shell. `sync` takes two URIs, the source and the target.
 
-The file commands work on stores that keep [files with names](concepts.md#files-with-names): `file`, `s3`, `az` and `gs`. On `vercel-blob` and `https` they fail `unsupported`; `mcp` and the Git LFS commands work on `vercel-blob`.
+The file commands work on stores that keep [files with names](concepts.md#files-with-names): `file`, `s3`, `az`, `gs` and a private `vercel-blob` store. On `https` and a public `vercel-blob` store they fail `unsupported`.
 
 A cloud store needs its SDK packages, installed the same way as the command. The [adapters page](adapters.md) lists them, and a missing one fails with a message that names it.
 

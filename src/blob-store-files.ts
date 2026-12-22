@@ -440,9 +440,19 @@ export function openFiles(store: BlobStore): FileStore {
         details: { operation: "list" },
       });
     let yielded = false;
+    let last = "";
+    // A sweep walks blobs and markers side by side: a blob out of order would look unused.
+    const checkOrder = (hash: string) => {
+      if (hash <= last)
+        throw new StoreError("unavailable", "The store did not list its blobs in ascending order", {
+          details: { operation: "list", reason: "order" },
+        });
+      last = hash;
+    };
     try {
       for await (const entry of store.listEntries({ signal: options.signal, after })) {
         yielded = true;
+        checkOrder(entry.hash);
         if (before !== undefined && entry.hash >= before) return;
         yield entry;
       }
@@ -459,6 +469,7 @@ export function openFiles(store: BlobStore): FileStore {
         throw error;
     }
     for await (const entry of store.listEntries({ signal: options.signal })) {
+      checkOrder(entry.hash);
       if (after !== undefined && entry.hash <= after) continue;
       if (before !== undefined && entry.hash >= before) return;
       yield entry;
