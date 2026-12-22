@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { sha256Hex as sha } from "../src/sha256.ts";
+import { getEventListeners } from "node:events";
 import { chmod, mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -349,6 +350,44 @@ describe("file blob store", () => {
         (e) => e === reason,
       );
       assert.equal(seen.length, 1);
+    });
+
+    it("removes its abort listener once a getStream or getFile read ends", async () => {
+      const store = await open(await fresh());
+      const hash = await store.put(enc("listener"));
+      const controller = new AbortController();
+      const { signal } = controller;
+      const stream = await store.getStream(hash, { signal });
+      for await (const _ of stream) {
+        // read to the end
+      }
+      await new Promise((r) => setImmediate(r));
+      assert.equal(getEventListeners(signal, "abort").length, 0);
+      await store.getFile?.(hash, join(await fresh(), "out"), { signal });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(getEventListeners(signal, "abort").length, 0);
+    });
+
+    it("leaves no temp file when putStream is aborted at any early point", async () => {
+      const dir = await fresh();
+      const store = await open(dir);
+      for (let i = 0; i < 20; i++) {
+        const bytes = enc(`early abort ${i}`);
+        const controller = new AbortController();
+        const pending = store.putStream(sha(bytes), new Blob([bytes]).stream(), {
+          size: bytes.length,
+          signal: controller.signal,
+        });
+        for (let t = 0; t < i % 5; t++) await new Promise((r) => setImmediate(r));
+        if (i % 2) await new Promise<void>((r) => process.nextTick(r));
+        controller.abort();
+        await pending.catch(() => {});
+        const names = await readdir(join(dir, "sha256")).catch(() => []);
+        assert.deepEqual(
+          names.filter((n) => n.endsWith(".tmp")),
+          [],
+        );
+      }
     });
   });
 });

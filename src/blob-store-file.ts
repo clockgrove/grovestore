@@ -287,11 +287,16 @@ function openRoot(root: string): StoreBackend {
         async (temp) => {
           // Even a held key reads the verified stream to its end, so a difference still fails hash_mismatch.
           if (!temp) return drain(source());
-          await pipeline(
-            Readable.fromWeb(source() as NodeReadableStream<Uint8Array>),
-            createWriteStream(temp, { flags: "wx", flush: true }),
-            { signal },
-          );
+          const out = createWriteStream(temp, { flags: "wx", flush: true });
+          try {
+            await pipeline(Readable.fromWeb(source() as NodeReadableStream<Uint8Array>), out, {
+              signal,
+            });
+          } catch (error) {
+            // The lazy open may still create the file; let it finish before store() removes it.
+            if (!out.closed) await new Promise<void>((done) => out.once("close", () => done()));
+            throw error;
+          }
         },
         signal,
       );
@@ -310,9 +315,11 @@ function openRoot(root: string): StoreBackend {
         throw signal.reason;
       }
       const stream = handle.createReadStream();
-      signal?.addEventListener("abort", () => stream.destroy(signal.reason as Error), {
-        once: true,
-      });
+      if (signal) {
+        const onAbort = () => stream.destroy(signal.reason as Error);
+        signal.addEventListener("abort", onAbort, { once: true });
+        stream.once("close", () => signal.removeEventListener("abort", onAbort));
+      }
       return Readable.toWeb(stream) as ReadableStream<Uint8Array>;
     },
     list,
