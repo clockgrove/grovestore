@@ -377,49 +377,75 @@ export function openFiles(store: BlobStore): FileStore {
     }
   }
 
-  return {
+  // Checked before the blob is stored: the marker is the longest key an entry writes.
+  const checkRoom = (encoded: string | undefined, expiresAt: Date | undefined): void => {
+    const room = records().maxKeyLength;
+    if (
+      encoded !== undefined &&
+      room !== undefined &&
+      markerKey("0".repeat(64), expiresAt, `${"0".repeat(26)}/${encoded}`).length > room
+    )
+      throw invalid("The name is too long for this store's keys", "too_long");
+  };
+
+  async function writeEntry(
+    hash: string,
+    size: number,
+    fields: {
+      name?: string;
+      encoded?: string;
+      contentType?: string;
+      metadata?: Record<string, string>;
+      expiresAt?: Date;
+      signal?: AbortSignal;
+    },
+    old?: ParsedId,
+  ): Promise<FileEntry> {
+    const { name, encoded, contentType, metadata, expiresAt, signal } = fields;
+    const tid = newTid();
+    const id = encoded === undefined ? tid : `${tid}/${encoded}`;
+    const parsed: ParsedId = { id, tid, name, encoded };
+    const entry: FileEntry = { id, hash, size, storedAt: new Date() };
+    if (name !== undefined) entry.name = name;
+    if (contentType !== undefined) entry.contentType = contentType;
+    if (metadata !== undefined) entry.metadata = { ...metadata };
+    if (expiresAt !== undefined) entry.expiresAt = new Date(expiresAt.getTime());
+    const body = encoder.encode(
+      JSON.stringify({
+        ...entry,
+        expiresAt: entry.expiresAt?.toISOString(),
+        storedAt: entry.storedAt.toISOString(),
+      }),
+    );
+    const marker = markerKey(hash, entry.expiresAt, id);
+    signal?.throwIfAborted();
+    await records().put(marker, new Uint8Array(0), { signal });
+    // A failed or aborted write may still land, so the marker stays and a checkMarkers sweep removes it.
+    signal?.throwIfAborted();
+    await records().put(entryKey(parsed), body, { signal });
+    if (old) {
+      const removal = await removeEntry(old, { signal });
+      if (removal) await records().remove(removal.journal, { signal });
+    }
+    return entry;
+  }
+
+  const files: FileStore = {
     async put(source, options = {}) {
       const { name, contentType, metadata, expiresAt, replaces, signal, ...rest } = options;
       records();
       const encoded = name === undefined ? undefined : checkName(name);
       checkPutOptions(options);
-      const room = records().maxKeyLength;
-      // Checked before the blob is stored: the marker is the longest key an entry writes.
-      if (
-        encoded !== undefined &&
-        room !== undefined &&
-        markerKey("0".repeat(64), expiresAt, `${"0".repeat(26)}/${encoded}`).length > room
-      )
-        throw invalid("The name is too long for this store's keys", "too_long");
+      checkRoom(encoded, expiresAt);
       const old = replaces === undefined ? undefined : parseId(replaces);
       const hash = await store.put(source, { ...rest, signal, refresh: true });
       const size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
-      const tid = newTid();
-      const id = encoded === undefined ? tid : `${tid}/${encoded}`;
-      const parsed: ParsedId = { id, tid, name, encoded };
-      const entry: FileEntry = { id, hash, size, storedAt: new Date() };
-      if (name !== undefined) entry.name = name;
-      if (contentType !== undefined) entry.contentType = contentType;
-      if (metadata !== undefined) entry.metadata = { ...metadata };
-      if (expiresAt !== undefined) entry.expiresAt = new Date(expiresAt.getTime());
-      const body = encoder.encode(
-        JSON.stringify({
-          ...entry,
-          expiresAt: entry.expiresAt?.toISOString(),
-          storedAt: entry.storedAt.toISOString(),
-        }),
+      return writeEntry(
+        hash,
+        size,
+        { name, encoded, contentType, metadata, expiresAt, signal },
+        old,
       );
-      const marker = markerKey(hash, entry.expiresAt, id);
-      signal?.throwIfAborted();
-      await records().put(marker, new Uint8Array(0), { signal });
-      // A failed or aborted write may still land, so the marker stays and a checkMarkers sweep removes it.
-      signal?.throwIfAborted();
-      await records().put(entryKey(parsed), body, { signal });
-      if (old) {
-        const removal = await removeEntry(old, { signal });
-        if (removal) await records().remove(removal.journal, { signal });
-      }
-      return entry;
     },
 
     async get(id, options) {
@@ -639,4 +665,33 @@ export function openFiles(store: BlobStore): FileStore {
       }
     },
   };
+  internals.set(files, {
+    store,
+    async record(hash, size, options) {
+      records();
+      const { name, contentType, signal } = options;
+      const encoded = name === undefined ? undefined : checkName(name);
+      checkPutOptions({ contentType });
+      checkRoom(encoded, undefined);
+      return writeEntry(hash, size, { name, encoded, contentType, signal });
+    },
+  });
+  return files;
+}
+
+/** What serveStore needs of a file store: its blob store, and a way to write an entry for a blob already stored and checked. */
+export interface FilesInternals {
+  store: BlobStore;
+  record(
+    hash: string,
+    size: number,
+    options: { name?: string; contentType?: string; signal?: AbortSignal },
+  ): Promise<FileEntry>;
+}
+
+const internals = new WeakMap<FileStore, FilesInternals>();
+
+/** Internal: the hooks of a file store from openFiles; undefined for any other object. */
+export function filesInternals(files: unknown): FilesInternals | undefined {
+  return internals.get(files as FileStore);
 }

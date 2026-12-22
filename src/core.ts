@@ -34,6 +34,14 @@ export { createR2Adapter } from "./blob-store-r2.ts";
 export type { R2BucketBinding } from "./blob-store-r2.ts";
 export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
 export { openFiles } from "./blob-store-files.ts";
+export { serveStore } from "./blob-store-serve.ts";
+export type {
+  Authorize,
+  ServeCall,
+  ServeGrant,
+  ServeOperation,
+  ServeOptions,
+} from "./blob-store-serve.ts";
 export type {
   EraseOptions,
   EraseResult,
