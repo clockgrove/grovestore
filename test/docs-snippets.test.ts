@@ -85,7 +85,6 @@ const sdkCommands = {
   "openai-agents.base": installCommand(AGENT_SDK_PACKAGES["openai-agents"]),
   "claude-agent-sdk.base": installCommand(AGENT_SDK_PACKAGES["claude-agent-sdk"]),
 };
-const adapterKeys = Object.keys(sdkCommands).filter((key) => /^(s3|az|gs)\./.test(key));
 
 /** Each agent entry point's specifier and the source file behind its built file. */
 const entrySources = Object.entries(pkg.exports).flatMap(([subpath, target]) =>
@@ -288,7 +287,7 @@ test("inline SDK install commands match the optional packages for each adapter a
   }
   for (const [key, command] of Object.entries(commands))
     assert.equal(command, sdkCommands[key as keyof typeof sdkCommands], key);
-  for (const key of adapterKeys) assert.ok(Object.hasOwn(commands, key), `no install for ${key}`);
+  assert.deepEqual(Object.keys(commands).sort(), Object.keys(sdkCommands).sort());
 });
 
 const skillFiles = (await markdownFiles(join(root, "skills"))).sort();

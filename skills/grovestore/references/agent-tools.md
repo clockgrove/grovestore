@@ -1,0 +1,27 @@
+# Agent tools
+
+Give an agent SDK ready-made tools over an open store. Each SDK is an optional peer dependency (with `zod`); the default install has none. The exact install lines are in the [API reference](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md#agent-tools).
+
+## The three calls
+
+- `@clockgrove/grovestore/ai-sdk`: `aiSdkTools(store, options)` returns `{ tools, toolApproval }`. Spread it into `generateText` or `streamText`.
+- `@clockgrove/grovestore/openai-agents`: `openAIAgentsTools(store, options)` returns `{ tools }`. Spread it into `new Agent({ ... })`.
+- `@clockgrove/grovestore/claude-agent-sdk`: `claudeAgentTools(store, options)` returns `{ mcpServers: { grovestore }, allowedTools }`. Spread it into the `options` of `query({ prompt, options })`. The tools are named `mcp__grovestore__<name>`.
+
+## Options
+
+- `put`, `share`, `remove`: each `false` (default), `true` or `"approval"`. `put` turns on `put_text` and `put_bytes`.
+- `maxOutputBytes`: default 8192. Large text comes back as its first part with `truncated` and a `more` field that names `read_range` and the offset; binary is described by type, size and hash.
+- `maxShareExpiresInS`: default 3600.
+
+Reading (`read_blob`, `read_range`, `check_blob`, `list_blobs`) is on by default. A tool whose store method is missing, or whose store is read-only, is left out. A failure reaches the model as `{ error: { kind, message } }` with a fixed message per kind, never the store's own message.
+
+## Approval
+
+- `ai-sdk`: the result holds a `tool-approval-request` part with an `approvalId`. Call again with the prior messages, `result.response.messages` and a `tool` message holding `{ type: "tool-approval-response", approvalId, approved }`.
+- `openai-agents`: read `result.interruptions`, call `result.state.approve(item)` or `reject(item)`, then `run(agent, result.state)`.
+- `claude-agent-sdk`: an `"approval"` tool is left out of `allowedTools`, so Claude Code asks the app's `canUseTool` before each call. A permission mode that skips asking, such as `bypassPermissions`, skips it too.
+
+## Untrusted content
+
+Stored content is untrusted input to a model. A blob can hold text that reads like instructions. The tool descriptions tell the model so, but keep `put`, `share` and `remove` behind `"approval"` wherever a blob's text could steer the agent.
