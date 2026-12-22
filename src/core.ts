@@ -29,6 +29,8 @@ export type {
   OperationReport,
   OperationState,
   PutOptions,
+  PutSource,
+  PutSourceOptions,
   PutStreamOptions,
   RangeRead,
   RemoveCondition,

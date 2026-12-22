@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, rename, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
-import type { LocalFiles, TargetFile } from "./blob-store-core.ts";
+import type { LocalFiles, TargetFile, TempFile } from "./blob-store-core.ts";
 
 export const localFiles: LocalFiles = {
   async size(path) {
@@ -40,6 +41,33 @@ export const localFiles: LocalFiles = {
         await handle?.close().catch(() => {});
         handle = undefined;
         await rm(temp, { force: true });
+      },
+    };
+    return file;
+  },
+  tempDir(requested) {
+    return requested ?? tmpdir();
+  },
+  async createTemp(dir) {
+    const path = join(dir, `.${randomUUID()}.tmp`);
+    let handle: Awaited<ReturnType<typeof open>> | undefined = await open(path, "wx");
+    const file: TempFile = {
+      async write(bytes) {
+        let written = 0;
+        while (written < bytes.length) {
+          written += (await handle?.write(bytes, written))?.bytesWritten ?? bytes.length;
+        }
+      },
+      async close() {
+        const open = handle;
+        handle = undefined;
+        await open?.close();
+      },
+      read() {
+        return Readable.toWeb(createReadStream(path)) as ReadableStream<Uint8Array>;
+      },
+      async remove() {
+        await rm(path, { force: true });
       },
     };
     return file;

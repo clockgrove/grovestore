@@ -505,8 +505,8 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         const store = await open();
         if (await putSupported(store)) throw new Skip("the store accepts put");
         await rejectsWith("unsupported", "put", () => store.put(dataFor("put unsupported", 8)));
-        await rejectsWith("unsupported", "putStreamUnhashed", () =>
-          store.putStreamUnhashed(streamOf(dataFor("put unsupported", 8))),
+        await rejectsWith("unsupported", "put of a stream", () =>
+          store.put(streamOf(dataFor("put unsupported", 8))),
         );
       },
     ],
@@ -937,21 +937,18 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
             const bytes = dataFor(`put unhashed ${size}`, size);
             const hash = sha256(bytes);
             written.add(hash);
-            const stored = await store.putStreamUnhashed(pausedStream(bytes, noop), { tempDir });
-            assert(
-              stored.hash === hash && stored.size === bytes.length,
-              `putStreamUnhashed returned ${stored.hash} (${stored.size}) for ${size} bytes`,
-            );
+            const stored = await store.put(pausedStream(bytes, noop), { tempDir });
+            assert(stored === hash, `put of a stream returned ${stored} for ${size} bytes`);
             assert((await store.has(hash)) === true, `has is false after ${size} unhashed bytes`);
             assert(same(await store.get(hash), bytes), `get differs after ${size} unhashed bytes`);
-            await noTempLeft(`putStreamUnhashed of ${size} bytes`);
+            await noTempLeft(`put of a stream of ${size} bytes`);
           }
 
           const broken = dataFor("put unhashed broken", 256 * 1024);
           const brokenHash = sha256(broken);
           written.add(brokenHash);
-          await rejectsWith("invalid_input", "putStreamUnhashed of a source that breaks", () =>
-            store.putStreamUnhashed(
+          await rejectsWith("invalid_input", "put of a stream of a source that breaks", () =>
+            store.put(
               pausedStream(broken, async () => {
                 throw new Error("the source broke");
               }),
@@ -962,41 +959,41 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
             (await store.has(brokenHash)) === false,
             "the key is visible after a broken unhashed upload",
           );
-          await noTempLeft("a broken putStreamUnhashed");
+          await noTempLeft("a broken put of a stream");
 
           const long = dataFor("put unhashed long", 256 * 1024);
           const longHash = sha256(long);
           written.add(longHash);
-          await rejectsWith("invalid_input", "putStreamUnhashed past maxSize", () =>
-            store.putStreamUnhashed(pausedStream(long, noop), { maxSize: 100 * 1024, tempDir }),
+          await rejectsWith("invalid_input", "put of a stream past maxSize", () =>
+            store.put(pausedStream(long, noop), { maxSize: 100 * 1024, tempDir }),
           );
           assert(
             (await store.has(longHash)) === false,
             "the key is visible after an unhashed upload past maxSize",
           );
-          await noTempLeft("a putStreamUnhashed past maxSize");
+          await noTempLeft("a put of a stream past maxSize");
 
           const aborted = dataFor("put unhashed aborted", 256 * 1024);
           const abortedHash = sha256(aborted);
           written.add(abortedHash);
           const controller = new AbortController();
-          const reason = new Error("aborted during putStreamUnhashed");
+          const reason = new Error("aborted during put of a stream");
           const source = pausedStream(aborted, async () => {
             controller.abort(reason);
             await new Promise(() => {});
           });
           await within(
             CANCEL_BOUND_MS,
-            "an aborted putStreamUnhashed",
-            rejectsWithReason(reason, "putStreamUnhashed aborted mid-way", () =>
-              store.putStreamUnhashed(source, { tempDir, signal: controller.signal }),
+            "an aborted put of a stream",
+            rejectsWithReason(reason, "put of a stream aborted mid-way", () =>
+              store.put(source, { tempDir, signal: controller.signal }),
             ),
           );
           assert(
             (await store.has(abortedHash)) === false,
-            "the key is visible after an aborted putStreamUnhashed",
+            "the key is visible after an aborted put of a stream",
           );
-          await noTempLeft("an aborted putStreamUnhashed");
+          await noTempLeft("an aborted put of a stream");
         } finally {
           await rm(tempDir, { recursive: true, force: true });
         }
@@ -1153,7 +1150,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
               () => store.putStream(hash, streamOf(bytes), { size: bytes.length, signal }),
             ],
             ["putFile", () => store.putFile(join(tmpdir(), "grovestore-never"), { signal })],
-            ["putStreamUnhashed", () => store.putStreamUnhashed(streamOf(bytes), { signal })],
+            ["put of a stream", () => store.put(streamOf(bytes), { signal })],
           );
         }
         const { getRangeUnverified, list, listEntries, remove, removeIf, share, uploadLink } =

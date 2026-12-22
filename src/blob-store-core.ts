@@ -217,11 +217,24 @@ export interface RangeRead {
   start: number;
 }
 
+/** What put takes: text, bytes, a Blob or File, or a web stream of unknown size. */
+export type PutSource = string | Uint8Array | ArrayBuffer | Blob | ReadableStream<Uint8Array>;
+
+/** Options of put for any source. */
+export interface PutSourceOptions extends PutOptions {
+  /** The most bytes the source may carry; a longer one fails invalid_input as soon as it passes the cap and nothing is stored. */
+  maxSize?: number;
+  /** For a stream, the folder its bytes wait in until their hash is known; default os.tmpdir(). Where there is no file system a stream is held in memory instead, bounded by maxSize. */
+  tempDir?: string;
+}
+
 /** What callers use. */
 export interface BlobStore {
   readonly uri: string;
   describe(options?: CallOptions): Promise<StoreDescription>;
   put(bytes: Uint8Array, options?: PutOptions): Promise<string>;
+  /** Stores a string (as UTF-8), a Uint8Array, an ArrayBuffer, a Blob or File, or a web stream of unknown size, and resolves the hash of its bytes. A stream waits in a temporary file while it is hashed, so memory stays flat; one that breaks, passes `maxSize` or is aborted leaves nothing under a key, and the temporary file is removed in every outcome. */
+  put(source: PutSource, options?: PutSourceOptions): Promise<string>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
   has(hash: string, options?: CallOptions): Promise<boolean>;
   /** The blob's size and, where the store keeps it, its write time, read without the blob; an absent blob fails not_found. */
@@ -744,6 +757,16 @@ const PATH_CODES = [
   "EROFS",
 ];
 
+function tempFailure(error: unknown, tempDir: string): StoreError {
+  if (isStoreError(error)) return error;
+  const code = (error as NodeJS.ErrnoException).code;
+  return new StoreError(
+    PATH_CODES.includes(code ?? "") ? "invalid_input" : "unavailable",
+    "The temporary file cannot be written",
+    { details: { operation: "put", tempDir, code }, cause: error },
+  );
+}
+
 /** The blob was read, and its bytes could not be written to the path the caller gave. */
 function targetFailure(error: unknown, hash: string, path: string): StoreError {
   if (isStoreError(error)) return error;
@@ -904,6 +927,19 @@ export interface LocalFiles {
   hash(path: string, signal?: AbortSignal): Promise<string>;
   read(path: string): ReadableStream<Uint8Array>;
   create(path: string): Promise<TargetFile>;
+  /** The folder a temporary file goes in: `requested`, else the system's. */
+  tempDir?(requested?: string): string;
+  /** Opens a new temporary file in `dir` for put to spool a stream into. */
+  createTemp?(dir: string): Promise<TempFile>;
+}
+
+/** A temporary file holding a stream's bytes until their hash is known. */
+export interface TempFile {
+  write(bytes: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+  /** Reads the file from its start; each call reopens it. */
+  read(): ReadableStream<Uint8Array>;
+  remove(): Promise<void>;
 }
 
 // A function, not a constant: the adapter modules import this one.
@@ -1110,39 +1146,185 @@ function wrapBackendAsStore(
         ...(reported.versioning === undefined ? {} : { versioning: reported.versioning }),
       };
     },
-    async put(bytes, options) {
+    async put(source: PutSource, options?: PutSourceOptions) {
       const signal = options?.signal;
       throwIfAborted(signal);
       const refresh = wantsRefresh(options);
       requireWrite();
-      if (!(bytes instanceof Uint8Array)) {
-        throw new StoreError("invalid_input", "put takes a Uint8Array", {
-          details: { operation: "put" },
+      const operation = "put";
+      const maxSize = options?.maxSize;
+      if (maxSize !== undefined && !(Number.isSafeInteger(maxSize) && maxSize >= 0)) {
+        throw new StoreError("invalid_input", "put takes a maxSize, a non-negative integer", {
+          details: { operation, maxSize },
         });
       }
-      const hash = sha256(bytes);
-      if (backend.put) {
-        const put = backend.put;
-        await settleWrite(signal, () =>
-          learn("put", () =>
-            guarded(() =>
-              put.call(backend, hash, bytes, { signal, ...(refresh ? { refresh: true } : {}) }),
+      const tempDir = options?.tempDir;
+      if (tempDir !== undefined && (typeof tempDir !== "string" || tempDir === "")) {
+        throw new StoreError("invalid_input", "put takes a tempDir, a folder path", {
+          details: { operation, tempDir },
+        });
+      }
+      const tooLong = () =>
+        new StoreError("invalid_input", "The source is longer than maxSize", {
+          details: { operation, maxSize },
+        });
+
+      async function putBytes(bytes: Uint8Array): Promise<string> {
+        if (maxSize !== undefined && bytes.length > maxSize) throw tooLong();
+        const hash = sha256(bytes);
+        if (backend.put) {
+          const put = backend.put;
+          await settleWrite(signal, () =>
+            learn("put", () =>
+              guarded(() =>
+                put.call(backend, hash, bytes, { signal, ...(refresh ? { refresh: true } : {}) }),
+              ),
             ),
-          ),
-        );
-      } else {
+          );
+        } else {
+          await send(
+            hash,
+            () =>
+              signal
+                ? verified(bytesStream(bytes), hash, bytes.length, wrapBackend, signal)
+                : bytesStream(bytes),
+            bytes.length,
+            signal,
+            refresh,
+          );
+        }
+        return hash;
+      }
+
+      if (source instanceof Uint8Array) return putBytes(source);
+      if (typeof source === "string") return putBytes(new TextEncoder().encode(source));
+      if (source instanceof ArrayBuffer) return putBytes(new Uint8Array(source));
+
+      if (typeof Blob !== "undefined" && source instanceof Blob) {
+        const blob = source;
+        if (maxSize !== undefined && blob.size > maxSize) throw tooLong();
+        const size = blob.size;
+        const digest = createHash("sha256");
+        const reader = blob.stream().getReader();
+        try {
+          for (;;) {
+            let result: Awaited<ReturnType<typeof reader.read>>;
+            try {
+              result = await raceAbort(signal, () => reader.read());
+            } catch (error) {
+              throwIfAborted(signal);
+              throw sourceFailure(error, { operation });
+            }
+            if (result.done) break;
+            digest.update(result.value);
+          }
+        } catch (error) {
+          reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+          throw error;
+        }
+        const hash = digest.digest("hex");
         await send(
           hash,
           () =>
-            signal
-              ? verified(bytesStream(bytes), hash, bytes.length, wrapBackend, signal)
-              : bytesStream(bytes),
-          bytes.length,
+            verified(
+              blob.stream(),
+              hash,
+              size,
+              (e) => sourceFailure(e, { operation, hash }),
+              signal,
+            ),
+          size,
           signal,
           refresh,
         );
+        return hash;
       }
-      return hash;
+
+      if (source instanceof ReadableStream) {
+        if (source.locked) {
+          throw new StoreError("invalid_input", "put takes a stream that is not locked", {
+            details: { operation },
+          });
+        }
+        const files = platform.files;
+        const spoolsToDisk = files?.createTemp !== undefined && files.tempDir !== undefined;
+        const reader = source.getReader();
+        let temp: TempFile | undefined;
+        let dir = "";
+        try {
+          if (files?.createTemp && files.tempDir) {
+            dir = files.tempDir(tempDir);
+            try {
+              temp = await files.createTemp(dir);
+            } catch (error) {
+              throw tempFailure(error, dir);
+            }
+          }
+          const digest = createHash("sha256");
+          const held: Uint8Array[] = [];
+          let count = 0;
+          for (;;) {
+            let result: Awaited<ReturnType<typeof reader.read>>;
+            try {
+              result = await raceAbort(signal, () => reader.read());
+            } catch (error) {
+              throwIfAborted(signal);
+              throw sourceFailure(error, { operation });
+            }
+            if (result.done) break;
+            count += result.value.length;
+            if (maxSize !== undefined && count > maxSize) throw tooLong();
+            digest.update(result.value);
+            if (temp) {
+              try {
+                await temp.write(result.value);
+              } catch (error) {
+                throw tempFailure(error, dir);
+              }
+            } else held.push(result.value);
+          }
+          const hash = digest.digest("hex");
+          if (temp) {
+            const file = temp;
+            await file.close().catch((error) => {
+              throw tempFailure(error, dir);
+            });
+            // Sent under the stream's hash and size, so bytes that differ from them fail hash_mismatch;
+            // each call to the source reopens the file, so a backend can restart the write.
+            await send(
+              hash,
+              () => verified(file.read(), hash, count, wrapBackend, signal),
+              count,
+              signal,
+              refresh,
+            );
+            return hash;
+          }
+          const bytes = new Uint8Array(count);
+          let at = 0;
+          for (const chunk of held) {
+            bytes.set(chunk, at);
+            at += chunk.length;
+          }
+          return await putBytes(bytes);
+        } catch (error) {
+          // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
+          reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+          throwIfAborted(signal);
+          throw error;
+        } finally {
+          if (spoolsToDisk) {
+            await temp?.close().catch(noop);
+            await temp?.remove().catch(noop);
+          }
+        }
+      }
+
+      throw new StoreError(
+        "invalid_input",
+        "put takes a string, Uint8Array, ArrayBuffer, Blob or ReadableStream",
+        { details: { operation } },
+      );
     },
     async putStream(hash, stream, options) {
       const signal = options?.signal;
