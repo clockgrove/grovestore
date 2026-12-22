@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { after, before, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import {
+  AbortMultipartUploadCommand,
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  ListMultipartUploadsCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import { type CredentialSource, StoreRegistry } from "../src/blob-store.ts";
+import { s3Adapter } from "../src/blob-store-s3.ts";
+import { runStoreSuite } from "../src/blob-store-suite.ts";
+import { cleanup, tempDir } from "./helpers/fixture.ts";
+import { MiB, measureRoundTrip } from "./helpers/memory.ts";
+
+// A live AWS S3 bucket, named by the AWS_S3_* variables. The release suite sets them; without them
+// every test here skips. Each run writes only under its own prefix and removes it.
+const VARIABLES = [
+  "AWS_S3_BUCKET",
+  "AWS_S3_REGION",
+  "AWS_S3_ACCESS_KEY_ID",
+  "AWS_S3_SECRET_ACCESS_KEY",
+];
+const missing = VARIABLES.filter((name) => !process.env[name]);
+const skip = missing.length > 0 ? `needs ${missing.join(", ")} for a live AWS S3 bucket` : false;
+
+const bucket = process.env.AWS_S3_BUCKET ?? "";
+const region = process.env.AWS_S3_REGION ?? "";
+const run = process.env.GITHUB_RUN_ID
+  ? `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT ?? "1"}`
+  : "local";
+const prefix = `grovestore-ci/${run}-${process.platform}-${randomBytes(4).toString("hex")}`;
+const MULTIPART_SIZE = 64 * MiB;
+
+const fromEnvironment: CredentialSource = {
+  name: "environment",
+  resolve: async () => {
+    const id = process.env.AWS_S3_ACCESS_KEY_ID;
+    const secret = process.env.AWS_S3_SECRET_ACCESS_KEY;
+    if (!id || !secret) return undefined;
+    return { kind: "key", id, secret };
+  },
+};
+
+const uriFor = (sub: string) =>
+  `s3://${bucket}/${prefix}/${sub}?region=${encodeURIComponent(region)}`;
+
+const openStore = (sub: string) =>
+  new StoreRegistry({ builtIns: false })
+    .registerAdapter(s3Adapter)
+    .registerCredentialSource(fromEnvironment)
+    .open(uriFor(sub));
+
+let client: S3Client | undefined;
+
+before(() => {
+  if (skip) return;
+  client = new S3Client({
+    region,
+    credentials: {
+      accessKeyId: process.env.AWS_S3_ACCESS_KEY_ID ?? "",
+      secretAccessKey: process.env.AWS_S3_SECRET_ACCESS_KEY ?? "",
+    },
+  });
+});
+
+async function keysUnderPrefix(s3: S3Client): Promise<string[]> {
+  const keys: string[] = [];
+  let token: string | undefined;
+  do {
+    const page = await s3.send(
+      new ListObjectsV2Command({
+        Bucket: bucket,
+        Prefix: `${prefix}/`,
+        ...(token ? { ContinuationToken: token } : {}),
+      }),
+    );
+    for (const object of page.Contents ?? []) if (object.Key) keys.push(object.Key);
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (token);
+  return keys;
+}
+
+// Runs after every test, passed or failed: deletes each object and unfinished upload under this
+// run's prefix, then fails if any object is still listed there.
+after(async () => {
+  const s3 = client;
+  if (!s3) return;
+  try {
+    const uploads = await s3.send(
+      new ListMultipartUploadsCommand({ Bucket: bucket, Prefix: `${prefix}/` }),
+    );
+    for (const upload of uploads.Uploads ?? []) {
+      if (!upload.Key || !upload.UploadId) continue;
+      await s3.send(
+        new AbortMultipartUploadCommand({
+          Bucket: bucket,
+          Key: upload.Key,
+          UploadId: upload.UploadId,
+        }),
+      );
+    }
+    for (const key of await keysUnderPrefix(s3)) {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    }
+    const left = await keysUnderPrefix(s3);
+    assert.deepEqual(left, [], `objects left under ${prefix}/ after cleanup`);
+  } finally {
+    s3.destroy();
+  }
+});
+
+test("the store suite passes the s3 adapter against a live AWS S3 bucket", { skip }, async (t) => {
+  const s3 = client as S3Client;
+  const report = await runStoreSuite({
+    adapter: s3Adapter,
+    uri: uriFor("suite"),
+    credentialSources: [fromEnvironment],
+    place: async (hash, bytes) => {
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: `${prefix}/suite/sha256/${hash}`,
+          Body: bytes,
+        }),
+      );
+    },
+  });
+  const detail = report.checks
+    .map((c) => `${c.name}: ${c.status}${c.error ? ` (${c.error})` : ""}`)
+    .join("\n");
+  assert.equal(report.passed, true, detail);
+  assert.deepEqual(report.skipped, ["put unsupported"], detail);
+  t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
+});
+
+test("a multipart-size upload streams back and lands in a file from AWS S3", {
+  skip,
+}, async (t) => {
+  const s3 = client as S3Client;
+  const dir = await tempDir("aws-big");
+  try {
+    const store = await openStore("big");
+    const { hash, putMs, getMs } = await measureRoundTrip(store, MULTIPART_SIZE, dir);
+    const head = await s3.send(
+      new HeadObjectCommand({ Bucket: bucket, Key: `${prefix}/big/sha256/${hash}` }),
+    );
+    assert.equal(head.ContentLength, MULTIPART_SIZE);
+    const parts = /-(\d+)"?$/.exec(head.ETag ?? "")?.[1];
+    assert.ok(parts && Number(parts) > 1, `expected a multipart ETag, got ${head.ETag}`);
+    assert.equal(await store.has(hash), true);
+    t.diagnostic(`${MULTIPART_SIZE / MiB} MiB in ${parts} parts: put ${putMs} ms, get ${getMs} ms`);
+  } finally {
+    await cleanup(dir);
+  }
+});
+
+test("a shared link reads the exact bytes from AWS S3 and is refused once it expires", {
+  skip,
+}, async () => {
+  const store = await openStore("share");
+  const bytes = randomBytes(4096);
+  const hash = await store.put(bytes);
+  assert.ok(store.share);
+
+  const long = await store.share(hash, { expiresInS: 300 });
+  assert.equal(long.expiresInS, 300);
+  assert.equal(long.limitedBy, undefined);
+  const read = await fetch(long.url);
+  assert.equal(read.status, 200);
+  assert.deepEqual(new Uint8Array(await read.arrayBuffer()), new Uint8Array(bytes));
+
+  const short = await store.share(hash, { expiresInS: 2 });
+  const early = await fetch(short.url);
+  assert.equal(early.status, 200);
+  assert.deepEqual(new Uint8Array(await early.arrayBuffer()), new Uint8Array(bytes));
+
+  // Wait past the expiry with a margin for clock skew between this host and AWS S3.
+  const wait = new Date(short.expiresAt).getTime() - Date.now() + 3000;
+  await setTimeout(Math.max(wait, 0));
+  const expired = await fetch(short.url);
+  await expired.body?.cancel();
+  assert.equal(expired.ok, false);
+  assert.equal(expired.status, 403);
+});
