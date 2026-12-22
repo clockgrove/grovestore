@@ -1,7 +1,7 @@
 {
   "name": "@clockgrove/grovestore",
   "version": "1.2.0",
-  "description": "Content-addressed file storage for Node.js: store once, read back verified bytes from local folders, HTTPS hosts, and AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage, with share links on S3, R2, Azure Blob and Google Cloud Storage, typed errors and a conformance suite for your own adapters.",
+  "description": "Content-addressed file storage for Node.js: store once, read back verified bytes from local folders, HTTPS hosts, and AWS S3, Cloudflare R2, Azure Blob, Google Cloud Storage and Vercel Blob, with share links on S3, R2, Azure Blob and Google Cloud Storage, typed errors and a conformance suite for your own adapters.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -56,6 +56,7 @@
     "@azure/identity": "^4.14.1",
     "@azure/storage-blob": "^12.34.0",
     "@google-cloud/storage": "^9.1.0",
+    "@vercel/blob": "^3.0.1",
     "google-auth-library": "^11.4.1"
   },
   "peerDependenciesMeta": {
@@ -83,6 +84,9 @@
     "@google-cloud/storage": {
       "optional": true
     },
+    "@vercel/blob": {
+      "optional": true
+    },
     "google-auth-library": {
       "optional": true
     }
@@ -98,6 +102,7 @@
     "@biomejs/biome": "2.6.11",
     "@google-cloud/storage": "9.1.0",
     "@types/node": "26.6.12",
+    "@vercel/blob": "3.0.1",
     "azurite": "3.38.0",
     "google-auth-library": "11.4.1",
     "miniflare": "5.20261216.0",
