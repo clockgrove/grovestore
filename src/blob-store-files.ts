@@ -9,6 +9,7 @@ import {
   StoreError,
   type StoreEntry,
 } from "./blob-store-core.ts";
+import { FOUND_TYPE, type FoundType, rulesOf } from "./blob-store-rules.ts";
 import { checkName, decode, globOf, invalid, listingPrefixes } from "./blob-store-files-names.ts";
 
 /** A stored file as its record tells it. */
@@ -392,7 +393,20 @@ export function openFiles(store: BlobStore): FileStore {
       )
         throw invalid("The name is too long for this store's keys", "too_long");
       const old = replaces === undefined ? undefined : parseId(replaces);
-      const hash = await store.put(source, { ...rest, signal, refresh: true });
+      const found: FoundType = {};
+      const hash = await store.put(
+        source,
+        rulesOf(store)
+          ? ({
+              ...rest,
+              signal,
+              refresh: true,
+              contentType,
+              name,
+              [FOUND_TYPE]: found,
+            } as PutSourceOptions)
+          : { ...rest, signal, refresh: true },
+      );
       const size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
       const tid = newTid();
       const id = encoded === undefined ? tid : `${tid}/${encoded}`;
@@ -400,6 +414,7 @@ export function openFiles(store: BlobStore): FileStore {
       const entry: FileEntry = { id, hash, size, storedAt: new Date() };
       if (name !== undefined) entry.name = name;
       if (contentType !== undefined) entry.contentType = contentType;
+      else if (found.type !== undefined) entry.contentType = found.type;
       if (metadata !== undefined) entry.metadata = { ...metadata };
       if (expiresAt !== undefined) entry.expiresAt = new Date(expiresAt.getTime());
       const body = encoder.encode(

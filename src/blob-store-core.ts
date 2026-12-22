@@ -1364,6 +1364,12 @@ export function recordsOf(store: object): RecordStore | undefined {
   return recordStores.get(store);
 }
 
+/** Internal, not exported by the package: lets a wrapper of a store reach the same records. */
+export function shareRecords(from: object, to: object): void {
+  const records = recordStores.get(from);
+  if (records) recordStores.set(to, records);
+}
+
 const RECORD_KEY = /^[a-z0-9._~@-]+(?:\/[a-z0-9._~@-]+)*$/;
 
 function checkRecordKey(key: unknown, what = "key"): void {
