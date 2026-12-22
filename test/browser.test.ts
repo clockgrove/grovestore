@@ -185,7 +185,14 @@ describe("browser entry points in a real browser", { skip }, () => {
     }>(`(async () => {
       const big = (name) => {
         const a = new Uint8Array(64 * 1024 * 1024);
-        crypto.getRandomValues(a.subarray(0, 65536));
+        // Deterministic per-run filler (xorshift32), so each file is new to the
+        // server without feeding a CSPRNG into the hash.
+        let x = Date.now() | 1;
+        for (const ch of name) x = Math.imul(x ^ ch.charCodeAt(0), 2654435761) | 1;
+        for (let i = 0; i < 65536; i++) {
+          x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+          a[i] = x & 255;
+        }
         a[a.length - 1] = name.length;
         return new File([a], name);
       };
