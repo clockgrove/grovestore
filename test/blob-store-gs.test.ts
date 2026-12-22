@@ -13,6 +13,7 @@ import {
   openBlobStore,
   StoreError,
 } from "../src/blob-store.ts";
+import { recordsOf } from "../src/blob-store-core.ts";
 import { createGsAdapter, gsAdapter } from "../src/blob-store-gs.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { sha256Hex } from "../src/sha256.ts";
@@ -911,4 +912,167 @@ test("gs does not retry a stream that cannot be read again, and stores nothing",
   assert.equal(await store.has(hash), false);
   await store.putStream(hash, new Blob([bytes]).stream(), { size: bytes.length });
   assert.deepEqual(Buffer.from(await store.get(hash)), bytes);
+});
+
+test("gs retries get, has, list and a create-only put after a dropped connection", async (t) => {
+  const { adapter, place, stats, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const held = Buffer.from("held bytes");
+  const heldHash = sha256Hex(held);
+  await place(heldHash, held);
+  const fresh = Buffer.from("fresh bytes");
+  const freshHash = sha256Hex(fresh);
+  const attempt = async <T>(call: () => Promise<T>, requests: number) => {
+    knobs.requests = 0;
+    knobs.failNext = [-1, -1];
+    const started = Date.now();
+    const result = await call();
+    assert.ok(Date.now() - started < 5000);
+    assert.equal(knobs.requests, requests);
+    assert.deepEqual(knobs.failNext, []);
+    return result;
+  };
+  assert.deepEqual(Buffer.from(await attempt(() => store.get(heldHash), 3)), held);
+  assert.equal(await attempt(() => store.has(heldHash), 3), true);
+  const listed = await attempt(() => all(store.list!()), 3);
+  assert.deepEqual(listed, [heldHash]);
+  assert.equal(await attempt(() => store.put(fresh), 4), freshHash);
+  assert.equal(stats.writes, 1);
+  assert.equal(stats.created, 1);
+  assert.deepEqual(Buffer.from(await store.get(freshHash)), fresh);
+});
+
+test("gs fails unavailable after a dropped connection on every try", async (t) => {
+  const { adapter, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  knobs.failNext = [-1, -1, -1, -1];
+  const started = Date.now();
+  await assert.rejects(store.has("0".repeat(64)), { kind: "unavailable" });
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(knobs.requests, 3);
+  assert.deepEqual(knobs.failNext, [-1]);
+  knobs.requests = 0;
+  knobs.failNext = [-1, -1, -1, -1];
+  await assert.rejects(store.put(Buffer.from("never stored")), { kind: "unavailable" });
+  assert.equal(knobs.requests, 3);
+  assert.deepEqual(knobs.failNext, [-1]);
+});
+
+test("gs stops retrying a dropped connection when the caller aborts", async (t) => {
+  const { adapter, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const stop = new Error("stop");
+  const controller = new AbortController();
+  knobs.failNext = [-1, -1, -1];
+  setTimeout(() => controller.abort(stop), 50);
+  const started = Date.now();
+  await assert.rejects(
+    store.has("0".repeat(64), { signal: controller.signal }),
+    (error) => error === stop,
+  );
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(knobs.requests, 1);
+});
+
+test("gs does not read a putStream body twice after a dropped connection", async (t) => {
+  const { adapter, stats, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const bytes = Buffer.from("one-shot bytes");
+  const hash = sha256Hex(bytes);
+  knobs.failNext = [0, -1];
+  await assert.rejects(
+    store.putStream(hash, new Blob([bytes]).stream(), { size: bytes.length }),
+    (error: unknown) => {
+      assert.ok(error instanceof StoreError);
+      assert.equal(error.kind, "unavailable");
+      return true;
+    },
+  );
+  assert.equal(stats.writes, 0);
+  assert.equal(stats.created, 1);
+  assert.equal(await store.has(hash), false);
+});
+
+test("gs keeps one object when an upload's answer was lost after it was stored", async (t) => {
+  const { adapter, stats, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const bytes = Buffer.from("stored, answer lost");
+  const hash = sha256Hex(bytes);
+  knobs.dropAfterCommit = 1;
+  assert.equal(await store.put(bytes), hash);
+  assert.equal(stats.writes, 1);
+  assert.equal(stats.created, 2);
+  assert.deepEqual(Buffer.from(await store.get(hash)), bytes);
+
+  const streamed = Buffer.from("streamed, answer lost");
+  const streamedHash = sha256Hex(streamed);
+  knobs.dropAfterCommit = 1;
+  await store.putStream(streamedHash, new Blob([streamed]).stream(), { size: streamed.length });
+  assert.equal(stats.writes, 2);
+  assert.deepEqual(Buffer.from(await store.get(streamedHash)), streamed);
+});
+
+test("gs retries named files' records after a dropped connection", async (t) => {
+  const { adapter, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const records = recordsOf(store);
+  assert.ok(records);
+  const body = Buffer.from("record body");
+  knobs.failNext = [-1];
+  await records.put("some/record", body);
+  assert.deepEqual(knobs.failNext, []);
+  knobs.failNext = [-1, -1];
+  knobs.requests = 0;
+  assert.deepEqual(Buffer.from((await records.get("some/record")) ?? []), body);
+  assert.equal(knobs.requests, 3);
+  knobs.failNext = [-1];
+  assert.deepEqual((await records.list("some/")).keys, ["some/record"]);
+  knobs.failNext = [-1];
+  await records.remove("some/record");
+  assert.equal(await records.get("some/record"), undefined);
+});
+
+test("gs refused connection is retried", async () => {
+  const closed = createServer();
+  closed.listen(0, "127.0.0.1");
+  await once(closed, "listening");
+  const address = closed.address();
+  if (!address || typeof address === "string") throw new Error("Missing address");
+  closed.close();
+  await once(closed, "close");
+  const store = await openBlobStore(uri, {
+    adapters: [createGsAdapter("http://127.0.0.1:" + address.port)],
+    credentialSources,
+  });
+  const started = Date.now();
+  await assert.rejects(store.has("0".repeat(64)), { kind: "unavailable" });
+  assert.ok(Date.now() - started >= 550);
+});
+
+test("gs: idle timeout, failed credentials and 4xx answers are not retried", async (t) => {
+  const endpoint = await silentServer(t);
+  const idle = await openBlobStore(uri, {
+    adapters: [createGsAdapter(endpoint)],
+    credentialSources,
+    idleTimeoutMs: 300,
+  });
+  const started = Date.now();
+  await assert.rejects(idle.has("a".repeat(64)), {
+    kind: "unavailable",
+    details: { timeoutMs: 300 },
+  });
+  assert.ok(Date.now() - started < 900);
+
+  const { adapter, knobs, stats } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  for (const [status, kind] of [
+    [401, "expired"],
+    [400, "unavailable"],
+    [403, "forbidden"],
+  ] as const) {
+    stats.status = status;
+    knobs.requests = 0;
+    await assert.rejects(store.has("0".repeat(64)), { kind });
+    assert.equal(knobs.requests, 1);
+  }
 });

@@ -61,6 +61,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     refuseSignBlob: false,
     requests: 0,
     failNext: [] as number[],
+    dropAfterCommit: 0,
     onBeforePatch: undefined as ((hash: string) => void) | undefined,
     onBeforeDelete: undefined as ((hash: string) => void | Promise<void>) | undefined,
   };
@@ -200,6 +201,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     }
     knobs.requests++;
     const scripted = knobs.failNext.shift();
+    if (scripted === -1) return req.socket.destroy();
     if (scripted) {
       req.resume();
       return fail(scripted);
@@ -283,6 +285,10 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       touch(session.hash, session.cacheControl ? { cacheControl: session.cacheControl } : {});
       stats.writes++;
       adc.onCommit?.();
+      if (knobs.dropAfterCommit > 0) {
+        knobs.dropAfterCommit--;
+        return req.socket.destroy();
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ size: String(session.size), crc32c: session.crc.toString() }));
       return;
