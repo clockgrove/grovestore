@@ -267,10 +267,10 @@ function globOf(pattern: string): { literal: string; regex: RegExp } {
   return { literal, regex: new RegExp(`^${source}$`, "u") };
 }
 
-/** The 64-hex hash just below a bound: the bound padded with zeros, none when that is all zeros. */
+/** The 64-hex hash just below a bound padded with zeros: a listing after it starts at the bound; none when the bound is all zeros. */
 function justBelow(bound: string): string | undefined {
-  const padded = bound.padEnd(64, "0");
-  return /^0+$/.test(padded) ? undefined : padded;
+  const low = BigInt(`0x${bound.padEnd(64, "0")}`);
+  return low === 0n ? undefined : (low - 1n).toString(16).padStart(64, "0");
 }
 
 /** Opens named files over a store whose backend keeps records. */
@@ -539,8 +539,7 @@ export function openFiles(store: BlobStore): FileStore {
 
       const start =
         resumeAfter !== undefined ? `hashes/${resumeAfter}/~` : from ? `hashes/${from}` : undefined;
-      const blobsAfter =
-        resumeAfter ?? (from ? justBelow(from) : undefined);
+      const blobsAfter = resumeAfter ?? (from ? justBelow(from) : undefined);
       const blobs = blobsOf(blobsAfter, before, { signal });
       const markers = markersOf(start, before, { signal });
       let blob = await blobs.next();
