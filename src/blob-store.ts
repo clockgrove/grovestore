@@ -108,8 +108,7 @@ export interface StoreEntry {
 
 export type RemoveCondition = { notWrittenAfter: number } | { unchangedSince: WriteIdentity };
 export type RemoveResult =
-  | { status: "removed" }
-  | { status: "kept"; reason: "missing" | "newer" | "changed" };
+  { status: "removed" } | { status: "kept"; reason: "missing" | "newer" | "changed" };
 
 function checkedCondition(condition: RemoveCondition): RemoveCondition {
   if (condition && typeof condition === "object") {
