@@ -1,5 +1,5 @@
 import { type BlobStore, isStoreError, parseHash, StoreError } from "./blob-store-core.ts";
-import { isRuleError, rulesOf } from "./blob-store-rules.ts";
+import { isRefusal, isRuleError, rulesOf } from "./blob-store-rules.ts";
 import { detectType, HEAD_BYTES } from "./blob-store-sniff.ts";
 
 export interface UploadHandlerOptions {
@@ -34,15 +34,30 @@ function fail(
   message: string,
   rule?: string,
   headers?: Record<string, string>,
+  extra: Record<string, unknown> = {},
 ): Response {
-  return reply(status, { error: { kind, ...(rule ? { rule } : {}), message } }, headers);
+  return reply(status, { error: { kind, ...(rule ? { rule } : {}), message }, ...extra }, headers);
 }
 
-function failure(e: unknown): Response {
-  if (isRuleError(e)) return fail(422, e.kind, e.message, e.rule);
-  if (isStoreError(e)) return fail(STATUS[e.kind] ?? 500, e.kind, e.message);
-  return fail(500, "internal", "internal");
+function failure(e: unknown, extra: Record<string, unknown> = {}): Response {
+  if (isRuleError(e)) return fail(422, e.kind, e.message, e.rule, undefined, extra);
+  if (isStoreError(e))
+    return fail(
+      e.kind === "invalid_input" && "blob" in extra ? 422 : (STATUS[e.kind] ?? 500),
+      e.kind,
+      e.message,
+      undefined,
+      undefined,
+      extra,
+    );
+  return fail(500, "internal", "internal", undefined, undefined, extra);
 }
+
+/** What became of a refused blob: removed, kept because the bytes alone pass the rules, or still stored because removing it failed. */
+type BlobOutcome =
+  | { blob: "removed" }
+  | { blob: "kept" }
+  | { blob: "remove_failed"; removeError: { kind: string; message: string } };
 
 const optionalText = (value: unknown): value is string | undefined =>
   value === undefined || (typeof value === "string" && value.length > 0);
@@ -90,11 +105,30 @@ export function uploadHandler(
     const { type, name } = body;
     if (!optionalText(type) || !optionalText(name))
       return fail(400, "invalid_input", "type and name are non-empty text");
+    const rules = rulesOf(store);
+    // A claim the rules refuse is answered before any byte is read, and the blob is left as it is.
+    rules?.checkClaim({
+      ...(type === undefined ? {} : { type }),
+      ...(name === undefined ? {} : { name }),
+    });
 
-    const discard = async () => {
+    const discard = async (): Promise<BlobOutcome> => {
+      if (!store.remove)
+        return {
+          blob: "remove_failed",
+          removeError: { kind: "unsupported", message: "The store cannot remove blobs" },
+        };
       try {
-        await store.remove?.(hash);
-      } catch {}
+        await store.remove(hash);
+        return { blob: "removed" };
+      } catch (e) {
+        return {
+          blob: "remove_failed",
+          removeError: isStoreError(e)
+            ? { kind: e.kind, message: e.message }
+            : { kind: "internal", message: "internal" },
+        };
+      }
     };
 
     let size = 0;
@@ -113,41 +147,47 @@ export function uploadHandler(
         }
       }
     } catch (e) {
-      if (isStoreError(e) && e.kind === "hash_mismatch") await discard();
+      if (isStoreError(e) && e.kind === "hash_mismatch") return failure(e, await discard());
       return failure(e);
     }
     const first = head.subarray(0, headLength);
 
-    const rules = rulesOf(store);
     if (!rules) {
       const settled = detectType(first) ?? type;
       return reply(200, { hash, size, ...(settled === undefined ? {} : { type: settled }) });
     }
 
-    let started: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    const open = (): ReadableStream<Uint8Array> =>
-      new ReadableStream<Uint8Array>({
+    // Each stream reads the blob from its start, so every check sees all of it.
+    const open = (): ReadableStream<Uint8Array> => {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      return new ReadableStream<Uint8Array>({
         async pull(controller) {
-          started ??= (await store.getStream(hash, { signal })).getReader();
-          const { done, value } = await started.read();
+          reader ??= (await store.getStream(hash, { signal })).getReader();
+          const { done, value } = await reader.read();
           if (done) controller.close();
           else controller.enqueue(value);
         },
-        cancel: (reason) => started?.cancel(reason),
+        cancel: (reason) => reader?.cancel(reason),
       });
+    };
+    const content = { hash, size, head: first, open, signal };
     try {
-      const settled = await rules.checkContent(
-        { hash, size, head: first, open, signal },
-        {
-          ...(type === undefined ? {} : { contentType: type }),
-          ...(name === undefined ? {} : { name }),
-        },
-      );
+      const settled = await rules.checkContent(content, {
+        ...(type === undefined ? {} : { contentType: type }),
+        ...(name === undefined ? {} : { name }),
+      });
       return reply(200, { hash, size, ...(settled === undefined ? {} : { type: settled }) });
     } catch (e) {
-      // Refused content is removed; a failure to read or check it leaves the blob, so the report can be sent again.
-      if (isRuleError(e) || (isStoreError(e) && e.kind === "invalid_input")) await discard();
-      return failure(e);
+      // A failure to read or check the content leaves the blob, so the report can be sent again.
+      if (!isRefusal(e)) return failure(e);
+      // The same bytes may be stored by another caller under a claim they pass with, so only bytes no claim could store are removed.
+      let removable: boolean;
+      try {
+        removable = (isRuleError(e) && e.rule === "size") || (await rules.refusesBytes(content));
+      } catch {
+        return failure(e, { blob: "kept" });
+      }
+      return failure(e, removable ? await discard() : { blob: "kept" });
     }
   }
 

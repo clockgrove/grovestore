@@ -595,7 +595,7 @@ The rules that read the content (`types`, `matchType`, `checks`, and `maxSize` f
 
 The type used against `types` is the claimed type when the bytes agree with it or show no known format, and the detected type otherwise. With `types` set, content of no known type and no claim is refused. With `matchType`, a claim that the bytes contradict is refused. `maxLinkLifeS` refuses a longer link; it does not shorten it. `forceDownload` on a store that cannot set response headers makes `share` fail `unsupported`. `readonly()` is the inner store's read-only view.
 
-An observer on the inner store sees a refused `put` or `putFile` as a failed call with `errorKind` `invalid_input`. A refused `share` or `uploadLink` sends nothing and is not observed.
+Rules stack: `withRules(withRules(store, a), b)` applies `a` and `b`, and the inner rules see the claimed type and name. An observer on the inner store sees a refused `put` or `putFile` as a failed call with `errorKind` `invalid_input`. A refused `share` or `uploadLink` sends nothing and is not observed.
 
 ### RuleError
 
@@ -614,7 +614,7 @@ A check returns `false` to refuse the content with rule `"check"` (`details.inde
 
 ### detectType
 
-`detectType(head: Uint8Array): string | undefined` names a media type from the first bytes of content, or returns `undefined` when none is recognised. It knows `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/bmp`, `image/x-icon`, `image/tiff`, `image/avif`, `image/heic`, `video/mp4`, `audio/mp4`, `video/quicktime`, `video/webm`, `video/x-matroska`, `audio/ogg`, `audio/mpeg`, `audio/wav`, `audio/flac`, `application/pdf`, `application/zip`, `application/gzip`, `application/x-7z-compressed`, `application/vnd.rar`, `application/wasm`, `font/woff`, `font/woff2`, `font/ttf` and `font/otf`. Text formats have no signature and give `undefined`.
+`detectType(head: Uint8Array): string | undefined` names a media type from the first bytes of content, or returns `undefined` when none is recognised. It knows `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/bmp`, `image/x-icon`, `image/tiff`, `image/avif`, `image/heic`, `video/mp4`, `audio/mp4`, `video/quicktime`, `video/webm`, `video/x-matroska`, `audio/ogg`, `audio/mpeg`, `audio/wav`, `audio/flac`, `application/pdf`, `application/zip`, `application/gzip`, `application/x-7z-compressed`, `application/vnd.rar`, `application/wasm`, `font/woff`, `font/woff2`, `font/ttf` and `font/otf`. Text formats have no signature and give `undefined`. Short signatures are checked with the header fields after them (a font's table directory, a bitmap's header size, an MPEG frame's layer, bitrate and sample rate, an ID3 version), so text that starts with `true`, `BM`, `ID3` or a UTF-16 byte order mark is not taken for a font, bitmap or audio.
 
 ### Upload handler
 
@@ -629,12 +629,14 @@ declare function uploadHandler(
 
 `UploadHandlerOptions` is `{ expiresInS? }`, how long a link lasts (default 900). The handler answers `POST` with a JSON body and does no authentication: wrap it in the app's own. Pass a `withRules` store and its rules apply.
 
-| Request body                             | Does                                                                                                         | Answer                                                      |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
-| `{ hash, size, type?, name? }`           | Checks size, type and name against the rules, then makes an upload link                                      | `{ hash, url, method, headers, expiresAt, expiresInS }`     |
-| `{ hash, uploaded: true, type?, name? }` | Reads the blob verified, applies the rules and checks, and removes content that is refused or does not match | `{ hash, size, type? }`, with the type the rules settled on |
+| Request body                             | Does                                                                                                                                              | Answer                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `{ hash, size, type?, name? }`           | Checks size, type and name against the rules, then makes an upload link                                                                           | `{ hash, url, method, headers, expiresAt, expiresInS }`     |
+| `{ hash, uploaded: true, type?, name? }` | Checks type and name, reads the blob verified, applies the rules and checks, and removes content that no claim could store or that does not match | `{ hash, size, type? }`, with the type the rules settled on |
 
 A failure answers `{ error: { kind, rule?, message } }`. A `RuleError` is 422 with its `rule`. Other kinds map `invalid_input` 400, `not_found` 404, `forbidden` and `unauthenticated` 403, `unsupported` 501, `hash_mismatch` 422, and `expired`, `credential_failed` and `unavailable` 503; anything else is 500. A method other than `POST` is 405 with `allow: POST`, and a body that is not a JSON object or a bad `hash`, `size`, `type` or `name` is 400. A store with no `uploadLink` answers the first request 501. A report that fails on a read or a check, rather than on the content, leaves the blob so the report can be sent again.
+
+A report whose claimed type or name the rules refuse is answered before any byte is read, and the blob is left as it is. When the bytes are refused, the answer adds `blob`: `"removed"`; `"kept"` when the same bytes would pass with no name and some allowed claimed type, since another caller may have stored them so; or `"remove_failed"` with `removeError: { kind, message }` when the blob is still stored because the store has no `remove` (`unsupported`) or the removal failed. A blob whose bytes do not match its hash is removed the same way. Deciding this can run the checks a second time, with no name. Each `stream()` a check opens reads the blob from its start.
 
 ## Agent tools
 

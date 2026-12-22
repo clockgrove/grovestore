@@ -16,7 +16,7 @@ import {
   StoreError,
   type UploadLinkOptions,
 } from "./blob-store-core.ts";
-import { detectType, normalType, typeMatches } from "./blob-store-sniff.ts";
+import { DETECTABLE_TYPES, detectType, normalType, typeMatches } from "./blob-store-sniff.ts";
 
 export type RuleName = "size" | "type" | "name" | "check" | "link";
 
@@ -104,7 +104,13 @@ export interface RuleSet {
   inspector(claim: Claim, found?: FoundType): Inspector;
   checkLink(expiresInS: number): void;
   checkContent(content: InspectedContent, claim: Claim): Promise<string | undefined>;
+  /** Whether the rules refuse these bytes whatever type is claimed and with no name: true for content no caller could store. */
+  refusesBytes(content: InspectedContent): Promise<boolean>;
 }
+
+/** A refusal of the rules: a RuleError, or a check's own invalid_input error. */
+export const isRefusal = (e: unknown): boolean =>
+  e instanceof RuleError || (e instanceof StoreError && e.kind === "invalid_input");
 
 const rulesByStore = new WeakMap<object, RuleSet>();
 
@@ -224,8 +230,43 @@ function makeRuleSet(rules: StoreRules): RuleSet {
     return effective;
   }
 
+  // The types a caller could claim: none, each allowed type, and for a family rule each detectable member and an undetectable one.
+  const claims: Array<string | undefined> = [undefined];
+  for (const rule of types ?? []) {
+    if (!rule.endsWith("/*")) claims.push(rule);
+    else {
+      const family = rule.slice(0, -1);
+      for (const type of DETECTABLE_TYPES) if (type.startsWith(family)) claims.push(type);
+      claims.push(`${family}x-undetectable`);
+    }
+  }
+
+  async function refusesBytes(content: InspectedContent): Promise<boolean> {
+    if (maxSize !== undefined && content.size > maxSize) return true;
+    const detected = detectType(content.head);
+    const passing = claims.findIndex((claimed) => {
+      try {
+        settle(claimed, detected);
+        return true;
+      } catch (e) {
+        if (isRuleError(e)) return false;
+        throw e;
+      }
+    });
+    if (passing < 0) return true;
+    const claimed = claims[passing];
+    try {
+      await checkContent(content, claimed === undefined ? {} : { contentType: claimed });
+      return false;
+    } catch (e) {
+      if (isRefusal(e)) return true;
+      throw e;
+    }
+  }
+
   return {
     needsContent: types !== undefined || matchType === true || checks.length > 0,
+    refusesBytes,
     checkClaim({ size, type, name }) {
       if (size !== undefined && maxSize !== undefined && size > maxSize) throw refuseSize(size);
       checkName(name);
@@ -266,11 +307,38 @@ function chain(own: Inspector, outer: Inspector | undefined): Inspector {
   };
 }
 
+/** The rules of a store wrapped in more rules: the inner ones apply first, then the outer ones. */
+function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
+  return {
+    needsContent: inner.needsContent || outer.needsContent,
+    checkClaim(claim) {
+      inner.checkClaim(claim);
+      outer.checkClaim(claim);
+    },
+    checkLink(expiresInS) {
+      inner.checkLink(expiresInS);
+      outer.checkLink(expiresInS);
+    },
+    async checkContent(content, claim) {
+      await inner.checkContent(content, claim);
+      return outer.checkContent(content, claim);
+    },
+    async refusesBytes(content) {
+      return (await inner.refusesBytes(content)) || outer.refusesBytes(content);
+    },
+    inspector(claim, found) {
+      return chain(outer.inspector(claim, found), inner.inspector(claim));
+    },
+  };
+}
+
 /** Wraps a store so that put, putFile, putStream, share and uploadLink keep to the rules. */
 export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
   checkRules(rules);
   const set = makeRuleSet(rules);
   const { forceDownload } = rules;
+  // A rules store inside keeps its own rules: the claim is passed on so that they see it too.
+  const innerRules = rulesOf(store);
 
   const view: Record<string, unknown> = {
     uri: store.uri,
@@ -295,6 +363,7 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
       const own = set.inspector(claim, found);
       return store.put(source, {
         ...rest,
+        ...(innerRules ? claim : {}),
         [INSPECT]: chain(own, inspectorOf(options)),
       } as PutSourceOptions);
     },
@@ -382,7 +451,7 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
     };
 
   const result = Object.freeze(view) as unknown as RulesStore;
-  rulesByStore.set(result, set);
+  rulesByStore.set(result, innerRules ? stackRules(innerRules, set) : set);
   shareRecords(store, result);
   return result;
 }

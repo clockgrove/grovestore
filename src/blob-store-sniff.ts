@@ -62,6 +62,52 @@ function ebmlType(head: Uint8Array): string {
   return "video/x-matroska";
 }
 
+const u16 = (head: Uint8Array, at: number): number => ((head[at] ?? 0) << 8) | (head[at + 1] ?? 0);
+const u32le = (head: Uint8Array, at: number): number =>
+  ((head[at] ?? 0) |
+    ((head[at + 1] ?? 0) << 8) |
+    ((head[at + 2] ?? 0) << 16) |
+    ((head[at + 3] ?? 0) << 24)) >>>
+  0;
+
+/** A font's table directory: its table count and the three search fields that follow it agree. */
+function sfntTables(head: Uint8Array): boolean {
+  if (head.length < 12) return false;
+  const tables = u16(head, 4);
+  if (tables < 1 || tables > 255) return false;
+  const selector = Math.floor(Math.log2(tables));
+  const range = 16 * 2 ** selector;
+  return (
+    u16(head, 6) === range && u16(head, 8) === selector && u16(head, 10) === tables * 16 - range
+  );
+}
+
+const SFNT_FLAVOURS = [
+  [0, 1, 0, 0],
+  [0x4f, 0x54, 0x54, 0x4f],
+  [0x74, 0x72, 0x75, 0x65],
+];
+
+/** A bitmap's file header: two reserved zero words, then a known header size. */
+const BMP_HEADERS = new Set([12, 16, 40, 52, 56, 64, 108, 124]);
+
+/** A MPEG audio frame header of layer II or III with a valid bitrate, sample rate and emphasis. */
+function mpegFrame(head: Uint8Array): boolean {
+  if (head.length < 4 || head[0] !== 0xff || ((head[1] ?? 0) & 0xe0) !== 0xe0) return false;
+  const version = ((head[1] ?? 0) >> 3) & 3;
+  const layer = ((head[1] ?? 0) >> 1) & 3;
+  const bitrate = (head[2] ?? 0) >> 4;
+  const rate = ((head[2] ?? 0) >> 2) & 3;
+  return (
+    version !== 1 &&
+    (layer === 1 || layer === 2) &&
+    bitrate !== 0 &&
+    bitrate !== 15 &&
+    rate !== 3 &&
+    ((head[3] ?? 0) & 3) !== 2
+  );
+}
+
 /** The media type shown by the first bytes of content, or undefined when none is recognised. */
 export function detectType(head: Uint8Array): string | undefined {
   if (bytesAt(head, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
@@ -71,7 +117,13 @@ export function detectType(head: Uint8Array): string | undefined {
     if (ascii(head, 8, "WEBP")) return "image/webp";
     if (ascii(head, 8, "WAVE")) return "audio/wav";
   }
-  if (ascii(head, 0, "BM") && head.length >= 14) return "image/bmp";
+  if (
+    ascii(head, 0, "BM") &&
+    bytesAt(head, 6, [0, 0, 0, 0]) &&
+    head.length >= 18 &&
+    BMP_HEADERS.has(u32le(head, 14))
+  )
+    return "image/bmp";
   if (bytesAt(head, 0, [0, 0, 1, 0]) && head.length >= 6 && (head[4] ?? 0) > 0)
     return "image/x-icon";
   if (bytesAt(head, 0, [0x49, 0x49, 0x2a, 0]) || bytesAt(head, 0, [0x4d, 0x4d, 0, 0x2a])) {
@@ -80,14 +132,19 @@ export function detectType(head: Uint8Array): string | undefined {
   const boxed = boxType(head);
   if (boxed) return boxed;
   if (bytesAt(head, 0, [0x1a, 0x45, 0xdf, 0xa3])) return ebmlType(head);
-  if (ascii(head, 0, "OggS")) return "audio/ogg";
-  if (ascii(head, 0, "ID3")) return "audio/mpeg";
-  if (head.length >= 2 && head[0] === 0xff && ((head[1] ?? 0) & 0xe0) === 0xe0) {
-    const version = ((head[1] ?? 0) >> 3) & 3;
-    const layer = ((head[1] ?? 0) >> 1) & 3;
-    if (version !== 1 && layer !== 0) return "audio/mpeg";
-  }
-  if (ascii(head, 0, "fLaC")) return "audio/flac";
+  if (ascii(head, 0, "OggS") && head[4] === 0) return "audio/ogg";
+  // An ID3v2 tag: major version 2 to 4, then a revision below 0xff.
+  if (
+    ascii(head, 0, "ID3") &&
+    (head[3] ?? 0) >= 2 &&
+    (head[3] ?? 0) <= 4 &&
+    (head[4] ?? 0xff) < 0xff
+  )
+    return "audio/mpeg";
+  if (mpegFrame(head)) return "audio/mpeg";
+  // The first metadata block is always STREAMINFO.
+  if (ascii(head, 0, "fLaC") && head.length >= 5 && ((head[4] ?? 0) & 0x7f) === 0)
+    return "audio/flac";
   if (ascii(head, 0, "%PDF-")) return "application/pdf";
   if (bytesAt(head, 0, [0x50, 0x4b, 3, 4]) || bytesAt(head, 0, [0x50, 0x4b, 5, 6])) {
     return "application/zip";
@@ -96,10 +153,13 @@ export function detectType(head: Uint8Array): string | undefined {
   if (bytesAt(head, 0, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])) return "application/x-7z-compressed";
   if (ascii(head, 0, "Rar!\x1a\x07")) return "application/vnd.rar";
   if (bytesAt(head, 0, [0, 0x61, 0x73, 0x6d])) return "application/wasm";
-  if (ascii(head, 0, "wOFF")) return "font/woff";
-  if (ascii(head, 0, "wOF2")) return "font/woff2";
-  if (bytesAt(head, 0, [0, 1, 0, 0, 0]) || ascii(head, 0, "true")) return "font/ttf";
-  if (ascii(head, 0, "OTTO")) return "font/otf";
+  // A web font names the flavour of the font it wraps.
+  const wrapped = SFNT_FLAVOURS.some((flavour) => bytesAt(head, 4, flavour));
+  if (ascii(head, 0, "wOFF") && wrapped) return "font/woff";
+  if (ascii(head, 0, "wOF2") && wrapped) return "font/woff2";
+  if ((bytesAt(head, 0, [0, 1, 0, 0]) || ascii(head, 0, "true")) && sfntTables(head))
+    return "font/ttf";
+  if (ascii(head, 0, "OTTO") && sfntTables(head)) return "font/otf";
   return undefined;
 }
 

@@ -474,4 +474,21 @@ describe("composition", () => {
     );
     assert.equal(await store.put(png), sha256Hex(png));
   });
+
+  it("stacks: the inner rules see the claimed name and type", async () => {
+    const inner = await openBlobStore("memory:");
+    const store = withRules(withRules(inner, { names: /\.png$/, matchType: true }), {
+      maxSize: 100,
+    });
+    await assert.rejects(store.put(png, { name: "x.exe" }), refused("name"));
+    await assert.rejects(store.put(png, { contentType: "application/pdf" }), refused("type"));
+    assert.equal(await inner.has(sha256Hex(png)), false);
+    assert.equal(await store.put(png, { name: "x.png", contentType: "image/png" }), sha256Hex(png));
+  });
+
+  it("keeps a claimed text type for text that starts like a short signature", async () => {
+    const store = withRules(await openBlobStore("memory:"), { types: ["application/json"] });
+    const bytes = new TextEncoder().encode("true");
+    assert.equal(await store.put(bytes, { contentType: "application/json" }), sha256Hex(bytes));
+  });
 });

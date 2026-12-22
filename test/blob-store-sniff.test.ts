@@ -24,6 +24,9 @@ const pad = (...parts: Array<string | number[]>) =>
     ...parts.flatMap((p) => (typeof p === "string" ? [...text(p)] : p)),
     ...new Array(16).fill(0),
   ]);
+const sfnt = [0, 0x0a, 0, 0x80, 0, 3, 0, 0x20];
+const utf16 = (value: string) =>
+  Uint8Array.from([0xff, 0xfe, ...[...value].flatMap((c) => [c.charCodeAt(0), 0])]);
 const box = (brand: string) => pad([0, 0, 0, 16], "ftyp", brand, [0, 0, 0, 0]);
 
 describe("detectType", () => {
@@ -32,7 +35,7 @@ describe("detectType", () => {
     ["image/jpeg", pad([0xff, 0xd8, 0xff, 0xe0])],
     ["image/gif", pad("GIF89a")],
     ["image/webp", pad("RIFF", [1, 0, 0, 0], "WEBP")],
-    ["image/bmp", pad("BM", [0, 0, 0, 0])],
+    ["image/bmp", pad("BM", [0x46, 0, 0, 0, 0, 0, 0, 0, 0x36, 0, 0, 0, 40, 0, 0, 0])],
     ["image/x-icon", pad([0, 0, 1, 0, 1, 0])],
     ["image/tiff", pad([0x49, 0x49, 0x2a, 0])],
     ["image/tiff", pad([0x4d, 0x4d, 0, 0x2a])],
@@ -46,7 +49,7 @@ describe("detectType", () => {
     ["video/webm", pad([0x1a, 0x45, 0xdf, 0xa3, 0x84, 0x42, 0x82, 0x84], "webm")],
     ["video/x-matroska", pad([0x1a, 0x45, 0xdf, 0xa3, 0x88, 0x42, 0x82, 0x88], "matroska")],
     ["audio/ogg", pad("OggS")],
-    ["audio/mpeg", pad("ID3")],
+    ["audio/mpeg", pad("ID3", [4, 0])],
     ["audio/mpeg", pad([0xff, 0xfb, 0x90])],
     ["audio/wav", pad("RIFF", [1, 0, 0, 0], "WAVE")],
     ["audio/flac", pad("fLaC")],
@@ -57,10 +60,11 @@ describe("detectType", () => {
     ["application/x-7z-compressed", pad([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])],
     ["application/vnd.rar", pad("Rar!", [0x1a, 7])],
     ["application/wasm", pad([0, 0x61, 0x73, 0x6d])],
-    ["font/woff", pad("wOFF")],
-    ["font/woff2", pad("wOF2")],
-    ["font/ttf", pad([0, 1, 0, 0, 0])],
-    ["font/otf", pad("OTTO")],
+    ["font/woff", pad("wOFF", [0, 1, 0, 0])],
+    ["font/woff2", pad("wOF2", "OTTO")],
+    ["font/ttf", pad([0, 1, 0, 0], sfnt)],
+    ["font/ttf", pad("true", sfnt)],
+    ["font/otf", pad("OTTO", sfnt)],
   ];
   for (const [type, head] of cases) {
     it(`finds ${type}`, () => assert.equal(detectType(head), type));
@@ -72,6 +76,21 @@ describe("detectType", () => {
     assert.equal(detectType(text("hello world")), undefined);
     assert.equal(detectType(new Uint8Array()), undefined);
     assert.equal(detectType(pad([0xff, 0xe1])), undefined);
+  });
+  it("finds nothing in text that starts like a short signature", () => {
+    for (const value of [
+      "true",
+      "true or false, said the plain text file",
+      "BMW owners manual, chapter one",
+      "ID3 tags are described elsewhere",
+      "OTTO went to the shops",
+      "OggS and ends",
+      "fLaC is a codec",
+      "wOFF the record",
+    ])
+      assert.equal(detectType(text(value)), undefined, value);
+    assert.equal(detectType(utf16("hello, world")), undefined);
+    assert.equal(detectType(utf16("a")), undefined);
   });
 });
 

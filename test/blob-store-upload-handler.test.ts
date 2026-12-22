@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { type BlobStore, StoreRegistry } from "../src/blob-store.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import {
+  type RulesStore,
   type StoreRules,
   openBlobStore,
   StoreError,
@@ -167,8 +168,71 @@ describe("uploadHandler", () => {
   it("removes content whose bytes are not an allowed type", async () => {
     const { stub, handler, store } = await setup({ types: ["image/png"], matchType: true });
     const { hash, done } = await upload(handler, stub, text, { type: "image/png" });
+    assert.equal(((await done.clone().json()) as { blob: string }).blob, "removed");
     await expectError(done, 422, "invalid_input", "type");
     assert.equal(await store.has(hash), false);
+  });
+
+  it("refuses a claim before reading and keeps a blob another caller stored", async () => {
+    const { handler, store } = await setup({
+      names: /\.png$/,
+      types: ["image/*"],
+      matchType: true,
+    });
+    const hash = await (store as RulesStore).put(png, { name: "a.png", contentType: "image/png" });
+    const byName = await post(handler, { hash, uploaded: true, name: "x.exe" });
+    assert.equal(((await byName.clone().json()) as { blob?: string }).blob, undefined);
+    await expectError(byName, 422, "invalid_input", "name");
+    assert.equal(await store.has(hash), true);
+
+    const byType = await post(handler, { hash, uploaded: true, type: "image/gif" });
+    assert.equal(((await byType.clone().json()) as { blob: string }).blob, "kept");
+    await expectError(byType, 422, "invalid_input", "type");
+    assert.equal(await store.has(hash), true);
+  });
+
+  it("keeps undetectable bytes a claim could store", async () => {
+    const { handler, store } = await setup({ types: ["text/plain", "image/png"], matchType: true });
+    const hash = await (store as RulesStore).put(text, { contentType: "text/plain" });
+    const done = await post(handler, { hash, uploaded: true, type: "image/png" });
+    assert.equal(((await done.clone().json()) as { blob: string }).blob, "kept");
+    await expectError(done, 422, "invalid_input", "type");
+    assert.equal(await store.has(hash), true);
+  });
+
+  it("reports a refused blob it could not remove", async () => {
+    const { stub, store } = await open();
+    const failing: BlobStore = Object.create(store, {
+      remove: {
+        value: async () => {
+          throw new StoreError("forbidden", "no delete");
+        },
+      },
+    });
+    const handler = uploadHandler(withRules(failing, { checks: [() => false] }));
+    const { hash, done } = await upload(handler, stub, png);
+    const body = (await done.clone().json()) as {
+      blob: string;
+      removeError: { kind: string };
+    };
+    assert.equal(body.blob, "remove_failed");
+    assert.equal(body.removeError.kind, "forbidden");
+    await expectError(done, 422, "invalid_input", "check");
+    assert.equal(await store.has(hash), true);
+  });
+
+  it("gives every check the whole content", async () => {
+    const seen: number[] = [];
+    const read = async (file: { stream(): ReadableStream<Uint8Array> }) => {
+      let length = 0;
+      for await (const chunk of file.stream()) length += chunk.length;
+      seen.push(length);
+      return true;
+    };
+    const { stub, handler } = await setup({ checks: [read, read] });
+    const { done } = await upload(handler, stub, png);
+    assert.equal(done.status, 200);
+    assert.deepEqual(seen, [png.length, png.length]);
   });
 
   it("removes content a check refuses, and keeps but hides what a check throws", async () => {
