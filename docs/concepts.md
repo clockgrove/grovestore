@@ -151,7 +151,7 @@ console.log((await files.erase(other.id, { keepWrittenWithinMs: 0 })).fileDelete
 console.log(await store.has(other.hash)); // false
 ```
 
-The delay is there so that a concurrent `put` of the same file cannot lose it: the put may have stored the file but not yet its entry, and a delete in that gap would leave an entry without a file. Use `0` only when no write of the same file can be in flight. Calling `erase` again after an interruption finishes the work.
+The delay is there so that a concurrent `put` of the same file cannot lose it: the put may have stored the file but not yet its entry, and a delete in that gap would leave an entry without a file. Use `0` only when no write of the same file can be in flight. Calling `erase` again after an interruption finishes the work. To remove every readable copy, including versions, soft delete and links, see [Erase a file for good](erasure.md).
 
 ### Do not use `latest` to pick a save you need
 

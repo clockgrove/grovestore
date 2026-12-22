@@ -8,10 +8,11 @@ import {
   ListObjectsV2Command,
   type S3Client,
 } from "@aws-sdk/client-s3";
-import type { BlobStore } from "../../src/blob-store.ts";
+import { type BlobStore, StoreError } from "../../src/blob-store.ts";
+import { openFiles } from "../../src/blob-store-files.ts";
 
 // What the live tests (test/blob-store-{r2,aws,azure,gcs}.test.ts) share: the skip reason, the
-// run's own prefix, the shared-link expiry flow and the S3 cleanup under that prefix.
+// run's own prefix, the shared-link flows and the S3 cleanup under that prefix.
 
 /** The skip reason naming each absent variable, or false when all are set. */
 export function liveSkip(variables: string[], what: string): string | false {
@@ -55,6 +56,35 @@ export async function assertShareExpires(store: BlobStore, refusedStatus: number
   await expired.body?.cancel();
   assert.equal(expired.ok, false);
   assert.equal(expired.status, refusedStatus);
+}
+
+/**
+ * Stores 4 KiB as a named file, reads the exact bytes through a link shared for 300 s, erases the
+ * file at once, and asserts the blob is gone by hash and by id and the link made before is refused:
+ * 404, or 403 where the service hides a missing key from a signer without list permission (AWS S3).
+ */
+export async function assertEraseLeavesNothing(store: BlobStore): Promise<void> {
+  const files = openFiles(store);
+  const bytes = randomBytes(4096);
+  const entry = await files.put(bytes, { name: "erase/a.bin" });
+  assert.ok(store.share);
+  const link = await store.share(entry.hash, { expiresInS: 300 });
+  const before = await fetch(link.url);
+  assert.equal(before.status, 200);
+  assert.deepEqual(new Uint8Array(await before.arrayBuffer()), new Uint8Array(bytes));
+
+  assert.deepEqual(await files.erase(entry.id, { keepWrittenWithinMs: 0 }), {
+    removed: true,
+    fileDeleted: true,
+  });
+
+  assert.equal(await store.has(entry.hash), false);
+  const isNotFound = (error: unknown) => error instanceof StoreError && error.kind === "not_found";
+  await assert.rejects(store.get(entry.hash), isNotFound);
+  await assert.rejects(files.get(entry.id), isNotFound);
+  const after = await fetch(link.url);
+  await after.body?.cancel();
+  assert.ok([403, 404].includes(after.status), `the link answered ${after.status}`);
 }
 
 /** Every key under `${prefix}/` in an S3 bucket, across pages. */

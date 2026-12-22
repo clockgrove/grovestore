@@ -164,7 +164,7 @@ const saved = await files.put("# Summary", { name: "reports/summary.md" });
 console.log((await files.get(saved.id)).name); // reports/summary.md
 ```
 
-`files.erase(id)` keeps a file written in the last day unless told otherwise; `files.erase(id, { keepWrittenWithinMs: 0 })` erases at once.
+`files.erase(id)` keeps a file written in the last day unless told otherwise; `files.erase(id, { keepWrittenWithinMs: 0 })` erases at once. To remove every readable copy, see [Erase a file for good](docs/erasure.md).
 
 Costs, limits and sweeping: [Files with names](docs/concepts.md#files-with-names).
 

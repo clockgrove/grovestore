@@ -10,7 +10,13 @@ import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s
 import { type CredentialSource, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { createS3Adapter, s3Adapter } from "../src/blob-store-s3.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
-import { assertShareExpires, livePrefix, liveSkip, s3RemovePrefix } from "./helpers/live.ts";
+import {
+  assertEraseLeavesNothing,
+  assertShareExpires,
+  livePrefix,
+  liveSkip,
+  s3RemovePrefix,
+} from "./helpers/live.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { MiB, measureRoundTrip } from "./helpers/memory.ts";
 
@@ -113,6 +119,12 @@ test("a shared link reads the exact bytes from R2 and is refused once it expires
   skip,
 }, async () => {
   await assertShareExpires(await openStore("share"), 403);
+});
+
+test("an erased file is gone by hash, by id and through a link shared before, on R2", {
+  skip,
+}, async () => {
+  await assertEraseLeavesNothing(await openStore("erase"));
 });
 
 test("Git LFS media pushed from one clone arrives in another through R2", { skip }, async () => {

@@ -12,7 +12,12 @@ import { type CredentialSource, StoreError, StoreRegistry } from "../src/blob-st
 import { azAdapter, createAzAdapter } from "../src/blob-store-az.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
-import { assertShareExpires, livePrefix, liveSkip } from "./helpers/live.ts";
+import {
+  assertEraseLeavesNothing,
+  assertShareExpires,
+  livePrefix,
+  liveSkip,
+} from "./helpers/live.ts";
 
 // A live Azure Blob container, named by AZURE_STORAGE_ACCOUNT, AZURE_STORAGE_CONTAINER and
 // AZURE_STORAGE_KEY. The release suite sets them; without them every test here skips. Each run writes
@@ -99,6 +104,12 @@ test("a shared link reads the exact bytes from Azure Blob and is refused once it
   skip,
 }, async () => {
   await assertShareExpires(await openStore("share"), 403);
+});
+
+test("an erased file is gone by hash, by id and through a link shared before, on Azure Blob", {
+  skip,
+}, async () => {
+  await assertEraseLeavesNothing(await openStore("erase"));
 });
 
 function resumeData(length: number, seed: number): Uint8Array {
