@@ -118,7 +118,11 @@ function gsFailure(error: unknown) {
     code?: number;
     response?: { status?: number; data?: { error?: Details } };
   };
-  const status = e?.response?.status ?? e?.code;
+  let status = e?.response?.status ?? e?.code;
+  // A resumable upload that ran out of retries reports its last response's status only in the message.
+  if (status === undefined && error instanceof Error)
+    status =
+      Number(/^Retry limit exceeded - status: (\d{3})\b/.exec(error.message)?.[1]) || undefined;
   let reason = (e?.response?.data?.error?.errors ?? e?.errors)?.[0]?.reason;
   // For streaming responses Gaxios puts the JSON body in the error message.
   if (!reason && (status === 401 || status === 412) && error instanceof Error) {
