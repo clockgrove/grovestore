@@ -6,6 +6,6 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@clockgrove/grovestore": "^1.0.0"
+    "@clockgrove/grovestore": "^1.2.0"
   }
 }

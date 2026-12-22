@@ -81,4 +81,52 @@ describe("memory adapter", () => {
     assert.deepEqual(result, { status: "kept", reason: "changed" });
     assert.equal(await store.has(hash), true);
   });
+
+  it("takes every put source and reads each back through blob(hash)", async () => {
+    const store = await openBlobStore("memory:");
+    const text = "one source";
+    const bytes = enc(text);
+    const stream = () => new Blob([bytes]).stream();
+    const sources = [
+      text,
+      bytes,
+      bytes.buffer.slice(0) as ArrayBuffer,
+      new Blob([bytes]),
+      new File([bytes], "a.txt"),
+      stream(),
+    ];
+    const hashes = new Set<string>();
+    for (const source of sources) {
+      const hash = await store.put(source);
+      hashes.add(hash);
+      assert.equal(await store.blob(hash).text(), text);
+      assert.deepEqual(await store.blob(hash).bytes(), bytes);
+    }
+    assert.equal(hashes.size, 1);
+    const hash = await store.put(JSON.stringify({ n: 1 }));
+    assert.deepEqual(await store.blob(hash).json(), { n: 1 });
+    assert.equal(await store.blob(hash).exists(), true);
+    assert.equal(typeof store.blob(hash).remove, "function");
+  });
+
+  it("gives a readonly view with no put or remove that says so", async () => {
+    const store = await openBlobStore("memory:");
+    const hash = await store.put("kept");
+    const view = store.readonly();
+    for (const method of [
+      "put",
+      "putStream",
+      "putFile",
+      "remove",
+      "removeIf",
+      "share",
+      "uploadLink",
+    ])
+      assert.equal(method in view, false, method);
+    assert.equal(await view.blob(hash).text(), "kept");
+    const described = await view.describe();
+    assert.equal(described.readonly, true);
+    for (const op of ["put", "remove", "share", "upload"] as const)
+      assert.equal(described.operations[op]?.state, "unsupported", op);
+  });
 });

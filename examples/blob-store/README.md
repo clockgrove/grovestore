@@ -28,12 +28,12 @@ The blob is now at `store/sha256/2cf24dba…9824`. Run it again and the store is
 
 ## What it shows
 
-| Step                  | Call                                            |
-| --------------------- | ----------------------------------------------- |
-| Open a folder store   | `openBlobStore(pathToFileURL(folder).href)`     |
-| Store bytes           | `store.put(bytes)` returns the SHA-256 hex      |
-| Check and read back   | `store.has(hash)`, `store.get(hash)` (verified) |
-| See what it may do    | `store.describe()`                              |
-| Handle errors by kind | `isStoreError(error)` and `error.kind`          |
+| Step                  | Call                                                     |
+| --------------------- | -------------------------------------------------------- |
+| Open a folder store   | `openBlobStore(pathToFileURL(folder).href)`              |
+| Store bytes           | `store.put(bytes)` returns the SHA-256 hex               |
+| Check and read back   | `store.has(hash)`, `store.blob(hash).bytes()` (verified) |
+| See what it may do    | `store.describe()`                                       |
+| Handle errors by kind | `isStoreError(error)` and `error.kind`                   |
 
 More: the [GroveStore README](../../README.md) and [docs](../../docs).

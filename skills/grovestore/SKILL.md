@@ -8,7 +8,7 @@ license: MIT
 
 `openBlobStore(uri)` returns a store. The URI picks the backend; the methods are the same on each. A blob's key is the SHA-256 of its bytes, and every read is checked against it.
 
-GroveStore needs Node 24 or later and ESM. The installed type declarations (`dist/index.d.ts` in the package; `dist/blob-store-core.d.ts`, where the store's types are declared; and `dist/blob-store.d.ts`, where the Node `BlobStore`, with `putStreamUnhashed`, and the Node `StoreRegistry` are declared) are the authority on signatures for the version in use.
+GroveStore needs Node 24 or later and ESM. The installed type declarations (`dist/index.d.ts` in the package; and `dist/blob-store-core.d.ts`, where the store's types are declared) are the authority on signatures for the version in use.
 
 ```sh
 npm install @clockgrove/grovestore
@@ -24,6 +24,13 @@ const store = await openBlobStore(process.env.STORE_URI ?? pathToFileURL("media"
 await writeFile("photo.txt", "a stand-in for a large photo");
 const hash = await store.putFile("photo.txt");
 await store.getFile(hash, "copy.txt");
+
+const noteHash = await store.put("hello"); // a string, bytes, a Blob or a stream
+console.log(await store.blob(noteHash).text()); // hello
+const settingsHash = await store.put(JSON.stringify({ theme: "dark" }));
+console.log(await store.blob(settingsHash).json()); // { theme: 'dark' }
+const reader = store.readonly(); // give code that only reads this view: it has no put or remove
+console.log(await reader.has(noteHash)); // true
 
 try {
   await store.get("0".repeat(64));
@@ -47,17 +54,22 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 
 | You have                               | Use                                              | Memory         |
 | -------------------------------------- | ------------------------------------------------ | -------------- |
-| a file on disk                         | `putFile(path)`                                  | flat           |
-| small bytes in memory                  | `put(bytes)`                                     | the whole blob |
+| a file on disk                         | `putFile(path)`, or `put(file)` for a `Blob`     | flat           |
+| a string or small bytes in memory      | `put(text)`, `put(bytes)`                        | the whole blob |
 | a stream, with its hash and size known | `putStream(hash, stream, { size })`              | flat           |
-| a stream whose hash you do not know    | `putStreamUnhashed(stream, { maxSize?, tempDir? })`: `{ hash, size }` | flat; needs disk in `tempDir` |
-| a hash, and want a file                | `getFile(hash, path)`                            | flat           |
-| a hash, and want to pipe it            | `getStream(hash)`                                | flat           |
+| a stream whose hash you do not know    | `put(stream, { maxSize?, tempDir? })`            | flat; needs disk in `tempDir` |
+| a hash, and want a file                | `blob(hash).file(path)`, `getFile(hash, path)`   | flat           |
+| a hash, and want to pipe it            | `blob(hash).stream()`, `getStream(hash)`         | flat           |
 | a hash, and want only part of it       | `getRangeUnverified?(hash, { offset, length? })` | flat           |
-| a hash, and want small bytes           | `get(hash)`                                      | the whole blob |
+| a hash, and want text or JSON          | `blob(hash).text()`, `blob(hash).json()`         | the whole blob |
+| a hash, and want small bytes           | `blob(hash).bytes()`, `get(hash)`                | the whole blob |
 | a hash, and want its size              | `stat(hash)`: `{ size, modifiedAt? }`            | none           |
 
 `az`, `gs`, `s3`, `file` and `memory` stores take writes. An `https` store is read only.
+
+`store.blob(hash)` makes no request until you call a read on it: `bytes()`, `text()`, `json<T>()`, `blob()`, `stream()`, `file(path)`, `stat()`, `exists()`, and `share` and `remove` where the store has them. Every read is checked against the hash. `text()` and `json()` fail `invalid_input` with `details.reason` `"not_utf8"` or `"not_json"` when the bytes are not UTF-8 or JSON. `put` takes a string, `Uint8Array`, `ArrayBuffer`, `Blob`, `File` or web stream and returns only the hash; `maxSize` caps any of them.
+
+`store.readonly()` is a frozen view with `get`, `has`, `stat`, `getStream`, `getFile`, `blob`, `list` and the like, and no `put`, `putStream`, `putFile`, `remove`, `removeIf`, `share` or `uploadLink`, in the types and at run time. Pass it to code that serves reads. Its `describe()` says `readonly: true`.
 
 A `file` store removes temporary files (`.<hash>.<uuid>.tmp` in `sha256`) more than 1 hour old on a write, which clears a killed writer's leftovers; a running write keeps its file fresh.
 
@@ -67,17 +79,13 @@ Streams are web `ReadableStream`s. `pipeline` from `node:stream/promises` takes 
 
 ## Accept uploads and serve them over HTTP
 
-A request body has no known hash, so it goes through a temporary file (`putStreamUnhashed(Readable.toWeb(req), { maxSize })` does this for you):
+A request body has no known hash, so it goes through a temporary file (`put(Readable.toWeb(req), { maxSize })` does this for you):
 
 ```ts
-import { randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
@@ -85,14 +93,10 @@ import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
 const store = await openBlobStore(pathToFileURL("media").href);
 
 async function save(req: IncomingMessage) {
-  const temp = join(tmpdir(), `upload-${randomUUID()}`);
-  try {
-    await pipeline(req, createWriteStream(temp, { flags: "wx" }));
-    const { size } = await stat(temp);
-    return { hash: await store.putFile(temp), size }; // save both with the file name
-  } finally {
-    await rm(temp, { force: true });
-  }
+  const body = Readable.toWeb(req) as ReadableStream<Uint8Array>;
+  const hash = await store.put(body, { maxSize: 10 * 1024 ** 3 });
+  const { size } = await store.blob(hash).stat();
+  return { hash, size }; // save both with the file name
 }
 
 async function send(record: { hash: string; size: number }, res: ServerResponse) {
@@ -123,7 +127,7 @@ console.log((await fetch(`${base}/${"0".repeat(64)}`)).status); // 404
 server.close();
 ```
 
-- The temporary folder needs disk space for every upload in progress. `/tmp` is memory on some systems; `TMPDIR` moves it. Limit the upload size, which GroveStore does not do.
+- The temporary folder needs disk space for every upload in progress. `/tmp` is memory on some systems; `TMPDIR` or `tempDir` moves it. `maxSize` stops an upload that runs past a cap, as it fails `invalid_input` before the disk fills.
 - Send the saved size as `Content-Length`. The store holds back the last chunk until the hash checks out, so a damaged blob then reaches the client as a broken download, not a complete one.
 - Serve files from untrusted users as attachments, as here, so that an HTML or SVG file does not run on your site.
 
@@ -155,8 +159,7 @@ When an app must work on stores without `share`, stream the blob through its own
 In Cloudflare Workers, turn on the `nodejs_compat` compatibility flag and import `@clockgrove/grovestore`; Wrangler resolves its `workerd` condition to the core. Other disk-free runtimes import `@clockgrove/grovestore/core`.
 
 - The core registers `https`, `memory` and `s3` (bundle the AWS SDK packages with the Worker for `s3`). Pass your own adapters with `adapters: [...]`. `file`, `az` and `gs` are not in it.
-- Use `put`, `putStream`, `get` and `getStream`. `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
-- `putStreamUnhashed` is not on a core store at all (it needs a disk for its temporary file), and the core exports no `PutUnhashedOptions` or `StoredBlob`. Hash the bytes yourself and use `putStream` or `put`.
+- Use `put`, `putStream`, `blob(hash)`, `get` and `getStream`. `put` of a stream, `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
 - `withStoreFaults`, `runStoreSuite` and `SDK_PACKAGES` are not exported by the core.
 
 ## Cloud stores
@@ -208,16 +211,16 @@ import { pathToFileURL } from "node:url";
 import { openBlobStore } from "@clockgrove/grovestore";
 
 const store = await openBlobStore(pathToFileURL("media").href);
-const kept = await store.put(new TextEncoder().encode("still referenced"));
-const orphan = await store.put(new TextEncoder().encode("orphan"));
-await store.put(new TextEncoder().encode("abandoned"));
+const kept = await store.put("still referenced");
+const orphan = await store.put("orphan");
+await store.put("abandoned");
 const referenced = new Set([kept]); // from the app's database
 
 const graceMs = 0; // in production, longer than the slowest upload: a day, say
 const cutoff = Date.now() - graceMs;
 await new Promise((resolve) => setTimeout(resolve, 50));
 // An upload reuses the orphan before its record is saved; refresh makes its write time current.
-await store.put(new TextEncoder().encode("orphan"), { refresh: true });
+await store.put("orphan", { refresh: true });
 
 if (!store.listEntries || !store.removeIf) throw new Error(`${store.uri} cannot be swept`);
 const removed: string[] = [];
@@ -232,7 +235,7 @@ console.log(await store.has(kept)); // true
 
 A sweep over many blobs can stop and carry on: `list({ after })` and `listEntries({ after })` yield only hashes greater than `after` (64 lowercase hex), in ascending order, so keep the last hash handled and pass it back. Check `(await store.describe()).operations.list.resumes` first; without it `after` rejects `unsupported`, and a bad `after` rejects `invalid_input`. The `file`, `s3`, `az` and `gs` stores resume.
 
-Store with `store.put(bytes, { refresh: true })` (also on `putStream`, `putFile` and `putStreamUnhashed`) when the bytes may already be held: a held blob's write time becomes current, so a sweep with an earlier cutoff keeps it. Without `refresh`, S3, R2, Azure and Google Cloud Storage leave the first write time, and an upload can reuse an old orphan just before the sweep deletes it; a `file` or `memory` store always makes it current. `refresh` adds a version on a versioned bucket. It does not close the gap between `removeIf`'s check and its delete, so keep the lock or the second check where that matters.
+Store with `store.put(source, { refresh: true })` (also on `putStream` and `putFile`) when the bytes may already be held: a held blob's write time becomes current, so a sweep with an earlier cutoff keeps it. Without `refresh`, S3, R2, Azure and Google Cloud Storage leave the first write time, and an upload can reuse an old orphan just before the sweep deletes it; a `file` or `memory` store always makes it current. `refresh` adds a version on a versioned bucket. It does not close the gap between `removeIf`'s check and its delete, so keep the lock or the second check where that matters.
 
 ## Test code that uses a store
 
@@ -246,7 +249,7 @@ const down = withStoreFaults(fileAdapter, ({ operation }) =>
   operation === "get" ? "unavailable" : undefined,
 );
 const store = await openBlobStore(pathToFileURL("media").href, { adapters: [down] });
-const hash = await store.put(new TextEncoder().encode("hello"));
+const hash = await store.put("hello");
 await store.get(hash).catch((error) => {
   console.log(isStoreError(error) && error.kind); // unavailable
 });

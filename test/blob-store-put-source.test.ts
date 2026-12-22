@@ -26,7 +26,7 @@ after(() => cleanup(...dirs));
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 async function fresh(): Promise<string> {
-  const dir = await tempDir("blob-unhashed-");
+  const dir = await tempDir("blob-put-source-");
   dirs.push(dir);
   return dir;
 }
@@ -95,32 +95,29 @@ async function emptyOf(root: string, temp: string, store: BlobStore): Promise<vo
   assert.deepEqual(listed, []);
 }
 
-describe("putStreamUnhashed", () => {
+describe("put of a stream", () => {
   it("stores a stream of unknown hash and size on the file store", async () => {
     const root = await fresh();
     const temp = await fresh();
     const store = await open(root);
     const bytes = data(3 * MiB + 12345);
-    const stored = await store.putStreamUnhashed(chunked(bytes, 100_000), { tempDir: temp });
-    assert.deepEqual(stored, { hash: sha(bytes), size: bytes.length });
-    assert.deepEqual(await store.get(stored.hash), bytes);
+    const stored = await store.put(chunked(bytes, 100_000), { tempDir: temp });
+    assert.equal(stored, sha(bytes));
+    assert.deepEqual(await store.get(stored), bytes);
     assert.deepEqual(await readdir(temp), []);
 
-    const empty = await store.putStreamUnhashed(chunked(new Uint8Array(0), 10), { tempDir: temp });
-    assert.deepEqual(empty, { hash: sha(new Uint8Array(0)), size: 0 });
-    assert.equal((await store.get(empty.hash)).length, 0);
+    const empty = await store.put(chunked(new Uint8Array(0), 10), { tempDir: temp });
+    assert.equal(empty, sha(new Uint8Array(0)));
+    assert.equal((await store.get(empty)).length, 0);
     assert.deepEqual(await readdir(temp), []);
   });
 
   it("stores a stream on the s3, az and gs stores", async (t: TestContext) => {
     const bytes = data(MiB + 777, 3);
-    const expected = { hash: sha(bytes), size: bytes.length };
+    const expected = sha(bytes);
     const check = async (store: BlobStore, temp: string) => {
-      assert.deepEqual(
-        await store.putStreamUnhashed(chunked(bytes, 64 * 1024), { tempDir: temp }),
-        expected,
-      );
-      assert.deepEqual(await store.get(expected.hash), bytes);
+      assert.deepEqual(await store.put(chunked(bytes, 64 * 1024), { tempDir: temp }), expected);
+      assert.deepEqual(await store.get(expected), bytes);
       assert.deepEqual(await readdir(temp), []);
     };
 
@@ -189,16 +186,16 @@ describe("putStreamUnhashed", () => {
       const sampler = setInterval(() => {
         peak = Math.max(peak, used());
       }, 10);
-      let stored: { hash: string; size: number };
+      let stored: string;
       try {
-        stored = await store.putStreamUnhashed(generatedStream(size), { tempDir: temp });
+        stored = await store.put(generatedStream(size), { tempDir: temp });
       } finally {
         clearInterval(sampler);
       }
-      assert.deepEqual(stored, { hash: blockHash(size), size });
+      assert.equal(stored, blockHash(size));
       peaks.push(peak - baseline);
       console.log(`unhashed ${size / MiB} MiB: peak ${((peak - baseline) / MiB).toFixed(1)} MiB`);
-      assert.equal(await store.remove?.(stored.hash), true);
+      assert.equal(await store.remove?.(stored), true);
     }
     assert.ok(CEILING < SIZES[0]);
     for (const peak of peaks) assert.ok(peak < CEILING, `peak ${peak / MiB} MiB`);
@@ -216,10 +213,7 @@ describe("putStreamUnhashed", () => {
     const { stream } = source(chunks, () => {
       throw new Error("connection reset");
     });
-    await assert.rejects(
-      store.putStreamUnhashed(stream, { tempDir: temp }),
-      kindOf("invalid_input"),
-    );
+    await assert.rejects(store.put(stream, { tempDir: temp }), kindOf("invalid_input"));
     assert.equal(await store.has(sha(full)), false);
     await emptyOf(root, temp, store);
   });
@@ -235,7 +229,7 @@ describe("putStreamUnhashed", () => {
       return new Promise<void>(() => {});
     });
     await assert.rejects(
-      store.putStreamUnhashed(stream, { tempDir: temp, signal: controller.signal }),
+      store.put(stream, { tempDir: temp, signal: controller.signal }),
       (error) => error === reason,
     );
     assert.equal(probe.cancelled, true);
@@ -244,7 +238,7 @@ describe("putStreamUnhashed", () => {
     const early = new AbortController();
     early.abort(reason);
     await assert.rejects(
-      store.putStreamUnhashed(chunked(data(10), 5), { tempDir: temp, signal: early.signal }),
+      store.put(chunked(data(10), 5), { tempDir: temp, signal: early.signal }),
       (error) => error === reason,
     );
     await emptyOf(root, temp, store);
@@ -273,7 +267,7 @@ describe("putStreamUnhashed", () => {
       { highWaterMark: 0 },
     );
     await assert.rejects(
-      store.putStreamUnhashed(stream, { tempDir: temp, signal: controller.signal }),
+      store.put(stream, { tempDir: temp, signal: controller.signal }),
       (error) => error === reason,
     );
     assert.equal(cancelled, true);
@@ -285,10 +279,7 @@ describe("putStreamUnhashed", () => {
     const store = await open(await fresh());
     const stream = chunked(data(10), 5);
     stream.getReader();
-    await assert.rejects(
-      store.putStreamUnhashed(stream, { tempDir: temp }),
-      kindOf("invalid_input"),
-    );
+    await assert.rejects(store.put(stream, { tempDir: temp }), kindOf("invalid_input"));
     assert.deepEqual(await readdir(temp), []);
   });
 
@@ -317,7 +308,7 @@ describe("putStreamUnhashed", () => {
       .open("slow://x");
     const reason = new Error("stop sending");
     const controller = new AbortController();
-    const call = store.putStreamUnhashed(chunked(data(5000), 1000), {
+    const call = store.put(chunked(data(5000), 1000), {
       tempDir: temp,
       signal: controller.signal,
     });
@@ -333,9 +324,9 @@ describe("putStreamUnhashed", () => {
     const temp = await fresh();
     const store = await open(root);
     const bytes = data(5000);
-    assert.deepEqual(
-      await store.putStreamUnhashed(chunked(bytes, 1000), { tempDir: temp, maxSize: 5000 }),
-      { hash: sha(bytes), size: 5000 },
+    assert.equal(
+      await store.put(chunked(bytes, 1000), { tempDir: temp, maxSize: 5000 }),
+      sha(bytes),
     );
     assert.deepEqual(await readdir(temp), []);
 
@@ -345,7 +336,7 @@ describe("putStreamUnhashed", () => {
       () => new Promise<void>(() => {}),
     );
     await assert.rejects(
-      store.putStreamUnhashed(stream, { tempDir: temp, maxSize: 5000 }),
+      store.put(stream, { tempDir: temp, maxSize: 5000 }),
       (e: unknown) =>
         e instanceof StoreError && e.kind === "invalid_input" && e.details?.maxSize === 5000,
     );
@@ -367,24 +358,21 @@ describe("putStreamUnhashed", () => {
       waiting = await readdir(temp);
       controller.close();
     });
-    await store.putStreamUnhashed(stream, { tempDir: temp });
+    await store.put(stream, { tempDir: temp });
     assert.equal(waiting.length, 1);
     assert.match(waiting[0] ?? "", /\.tmp$/);
     assert.deepEqual(await readdir(temp), []);
 
     const missing = join(temp, "absent");
     await assert.rejects(
-      store.putStreamUnhashed(chunked(data(10), 5), { tempDir: missing }),
+      store.put(chunked(data(10), 5), { tempDir: missing }),
       (e: unknown) =>
         e instanceof StoreError &&
         e.kind === "invalid_input" &&
         (e.details?.code === "ENOENT" || (e.cause as NodeJS.ErrnoException)?.code === "ENOENT"),
     );
     await mkdir(missing);
-    assert.equal(
-      (await store.putStreamUnhashed(chunked(data(10), 5), { tempDir: missing })).size,
-      10,
-    );
+    assert.equal(await store.put(chunked(data(10), 5), { tempDir: missing }), sha(data(10)));
     assert.deepEqual(await readdir(missing), []);
   });
 
@@ -414,10 +402,7 @@ describe("putStreamUnhashed", () => {
       await appendFile(join(temp, name ?? ""), "!");
       controller.close();
     });
-    await assert.rejects(
-      store.putStreamUnhashed(stream, { tempDir: temp }),
-      kindOf("hash_mismatch"),
-    );
+    await assert.rejects(store.put(stream, { tempDir: temp }), kindOf("hash_mismatch"));
     assert.equal(stored.size, 0);
     assert.deepEqual(await readdir(temp), []);
   });
@@ -433,7 +418,7 @@ describe("putStreamUnhashed", () => {
     for (const options of bad) {
       const { probe, stream } = source([data(10)]);
       await assert.rejects(
-        store.putStreamUnhashed(stream, options as never),
+        store.put(stream, options as never),
         kindOf("invalid_input"),
         JSON.stringify(options),
       );
@@ -441,7 +426,7 @@ describe("putStreamUnhashed", () => {
     }
   });
 
-  it("a read-only store rejects putStreamUnhashed with unsupported", async () => {
+  it("a read-only store rejects put with unsupported", async () => {
     const adapter: StoreAdapter = {
       scheme: "ro",
       open: () => ({
@@ -456,7 +441,7 @@ describe("putStreamUnhashed", () => {
       .registerAdapter(adapter)
       .open("ro://x");
     await assert.rejects(
-      store.putStreamUnhashed(chunked(data(10), 5), { tempDir: await fresh() }),
+      store.put(chunked(data(10), 5), { tempDir: await fresh() }),
       kindOf("unsupported"),
     );
   });
@@ -487,9 +472,9 @@ describe("putStreamUnhashed", () => {
       .open("held://x");
     const bytes = data(1000);
     const tempDir = await fresh();
-    await store.putStreamUnhashed(chunked(bytes, 100), { tempDir });
-    const result = await store.putStreamUnhashed(chunked(bytes, 100), { refresh: true, tempDir });
-    assert.deepEqual(result, { hash: sha(bytes), size: bytes.length });
+    await store.put(chunked(bytes, 100), { tempDir });
+    const result = await store.put(chunked(bytes, 100), { refresh: true, tempDir });
+    assert.equal(result, sha(bytes));
     assert.deepEqual(asked, [false, true]);
   });
 
@@ -522,9 +507,86 @@ describe("putStreamUnhashed", () => {
       .registerAdapter(adapter)
       .open("twice://x");
     const bytes = data(100_000);
-    const result = await store.putStreamUnhashed(chunked(bytes, 1000), { tempDir: await fresh() });
-    assert.deepEqual(result, { hash: sha(bytes), size: bytes.length });
+    const result = await store.put(chunked(bytes, 1000), { tempDir: await fresh() });
+    assert.equal(result, sha(bytes));
     assert.equal(calls, 1);
     assert.deepEqual(new Uint8Array(stored.get(sha(bytes)) ?? []), bytes);
+  });
+});
+
+describe("put of other sources", () => {
+  const text = "héllo, wörld";
+  const bytes = new TextEncoder().encode(text);
+  const expected = sha(bytes);
+
+  it("stores a string, an ArrayBuffer, a Blob and a File", async () => {
+    const store = await open(await fresh());
+    const sources = [
+      text,
+      bytes.buffer.slice(0) as ArrayBuffer,
+      new Blob([bytes]),
+      new File([bytes], "a.txt"),
+    ];
+    for (const source of sources) {
+      assert.equal(await store.put(source), expected);
+      assert.deepEqual(await store.get(expected), bytes);
+      assert.equal(await store.remove?.(expected), true);
+    }
+  });
+
+  it("stores a Blob on a store that streams", async () => {
+    const stored = new Map<string, Uint8Array>();
+    const store = await new StoreRegistry({ builtIns: false })
+      .registerAdapter({
+        scheme: "blobby",
+        open: async () => ({
+          describe: async () => ({ identity: "blobby", auth: "none" }),
+          get: async (hash) => {
+            const found = stored.get(hash);
+            if (!found) throw new StoreError("not_found", "absent");
+            return found;
+          },
+          has: async (hash) => stored.has(hash),
+          putStream: async (hash, source) => {
+            const chunks: Buffer[] = [];
+            for await (const chunk of source() as unknown as AsyncIterable<Uint8Array>)
+              chunks.push(Buffer.from(chunk));
+            stored.set(hash, Buffer.concat(chunks));
+          },
+        }),
+      })
+      .open("blobby://x");
+    const big = data(MiB + 5);
+    assert.equal(await store.put(new Blob([big as Uint8Array<ArrayBuffer>])), sha(big));
+    assert.deepEqual(new Uint8Array(stored.get(sha(big)) ?? []), big);
+  });
+
+  it("enforces maxSize on every kind of source", async () => {
+    const store = await open(await fresh());
+    for (const source of [text, bytes, bytes.buffer.slice(0) as ArrayBuffer, new Blob([bytes])]) {
+      await assert.rejects(
+        store.put(source, { maxSize: 3 }),
+        (e: unknown) =>
+          e instanceof StoreError && e.kind === "invalid_input" && e.details?.maxSize === 3,
+      );
+      assert.equal(await store.has(expected), false);
+      assert.equal(await store.put(source, { maxSize: bytes.length }), expected);
+      await store.remove?.(expected);
+    }
+    await assert.rejects(
+      store.put(text, { maxSize: -1 }),
+      (e: unknown) => e instanceof StoreError && e.kind === "invalid_input",
+    );
+  });
+
+  it("rejects a source of another type with invalid_input", async () => {
+    const store = await open(await fresh());
+    for (const source of [42, null, { length: 3 }, [1, 2, 3]]) {
+      await assert.rejects(
+        store.put(source as never),
+        (e: unknown) =>
+          e instanceof StoreError && e.kind === "invalid_input" && e.details?.operation === "put",
+      );
+    }
   });
 });

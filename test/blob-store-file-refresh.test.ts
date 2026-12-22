@@ -71,7 +71,7 @@ describe("put refresh", () => {
     assert.equal(await store.put(bytes, { refresh }), sha(bytes));
     await store.putStream(sha(bytes), stream(bytes), { size: bytes.length, refresh });
     await store.putFile(file, { refresh });
-    await store.putStreamUnhashed(stream(bytes), { refresh, tempDir: dir });
+    await store.put(stream(bytes), { refresh, tempDir: dir });
     assert.ok(seen.length >= 4);
     for (const options of seen) assert.equal("refresh" in options, false);
   });

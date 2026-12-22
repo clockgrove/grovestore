@@ -432,6 +432,47 @@ test("withStoreFaults turns hash_mismatch on get into altered bytes, empty ones 
   }
 });
 
+test("withStoreFaults reaches store.blob reads, puts of each source and a readonly view", async () => {
+  const dir = await tempDir("suite-faults-handle");
+  try {
+    let fault: (typeof STORE_ERROR_KINDS)[number] | undefined;
+    let on: string | undefined;
+    const adapter = withStoreFaults(fileAdapter, (call) =>
+      call.operation === on ? fault : undefined,
+    );
+    const store = await new StoreRegistry({ builtIns: false })
+      .registerAdapter(adapter)
+      .open(pathToFileURL(dir).href);
+    const hash = await store.put('{"a":1}');
+
+    on = "get";
+    fault = "unavailable";
+    await assert.rejects(store.blob(hash).text(), { kind: "unavailable" });
+    await assert.rejects(store.readonly().blob(hash).text(), { kind: "unavailable" });
+    fault = "hash_mismatch";
+    await assert.rejects(store.blob(hash).json(), (error) => {
+      assert.ok(error instanceof StoreError);
+      assert.equal(error.kind, "hash_mismatch");
+      return true;
+    });
+    await assert.rejects(store.readonly().blob(hash).bytes(), { kind: "hash_mismatch" });
+
+    on = "put";
+    fault = "forbidden";
+    const sources = [
+      "text",
+      new Blob(["blob"]),
+      new Blob(["stream"]).stream() as ReadableStream<Uint8Array>,
+    ];
+    for (const source of sources) await assert.rejects(store.put(source), { kind: "forbidden" });
+
+    on = undefined;
+    assert.equal(await store.blob(hash).text(), '{"a":1}');
+  } finally {
+    await cleanup(dir);
+  }
+});
+
 test("the suite names the check that catches each unsafe adapter", async () => {
   const raw = (dir: string) => join(dir, "sha256");
   const defects: [string, string, (backend: StoreBackend, dir: string) => StoreBackend][] = [

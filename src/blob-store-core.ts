@@ -68,6 +68,8 @@ export interface StoreDescription {
   expiresAt?: Date;
   operations: Record<StoreOperation, OperationReport>;
   versioning?: Versioning;
+  /** True on a store from readonly(). */
+  readonly?: boolean;
 }
 
 /** Taken last by every store method; aborting `signal` rejects the call with its reason. */
@@ -217,12 +219,77 @@ export interface RangeRead {
   start: number;
 }
 
+/** What put takes: text, bytes, a Blob or File, or a web stream of unknown size. */
+export type PutSource = string | Uint8Array | ArrayBuffer | Blob | ReadableStream<Uint8Array>;
+
+/** Options of put for any source. */
+export interface PutSourceOptions extends PutOptions {
+  /** The most bytes the source may carry; a longer one fails invalid_input as soon as it passes the cap and nothing is stored. */
+  maxSize?: number;
+  /** For a stream, the folder its bytes wait in until their hash is known; default os.tmpdir(). Where there is no file system put refuses a stream with unsupported. */
+  tempDir?: string;
+}
+
+/** A blob of one store, named by its hash; making one sends no request. Every read is checked against the hash. */
+export interface BlobHandle {
+  /** The hash that names the blob. */
+  readonly hash: string;
+  /** The whole blob as bytes; honours maxGetBytes like `store.get`. */
+  bytes(options?: CallOptions): Promise<Uint8Array>;
+  /** The whole blob decoded as UTF-8, after the hash check. Bytes that are not UTF-8 fail invalid_input with `details.reason` "not_utf8". */
+  text(options?: CallOptions): Promise<string>;
+  /** The whole blob parsed as JSON, after the hash check. Text that is not JSON fails invalid_input with `details.reason` "not_json"; bytes that are not UTF-8 fail with "not_utf8". */
+  json<T = unknown>(options?: CallOptions): Promise<T>;
+  /** The whole blob as a Blob, after the hash check. */
+  blob(options?: CallOptions): Promise<Blob>;
+  /** The blob as a stream that errors hash_mismatch at its end when the bytes differ from the hash. */
+  stream(options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  /** Writes the blob to a file, as `store.getFile` does. */
+  file(path: string, options?: CallOptions): Promise<void>;
+  /** The blob's size and write time where the store keeps it; an absent blob fails not_found. */
+  stat(options?: CallOptions): Promise<BlobStat>;
+  /** Whether the blob is in the store. */
+  exists(options?: CallOptions): Promise<boolean>;
+  /** Present only when the store has share. */
+  share?(options: ShareOptions): Promise<SharedLink>;
+  /** Present only when the store has remove. */
+  remove?(options?: CallOptions): Promise<boolean>;
+}
+
+/** A handle of a read-only store: no share or remove. */
+export type ReadonlyBlobHandle = Omit<BlobHandle, "share" | "remove">;
+
+/** A store that only reads: it has no put, putStream, putFile, remove, removeIf, share or uploadLink. */
+export interface ReadonlyBlobStore
+  extends Pick<
+    BlobStore,
+    | "uri"
+    | "describe"
+    | "get"
+    | "has"
+    | "stat"
+    | "getStream"
+    | "getRangeUnverified"
+    | "getFile"
+    | "list"
+    | "listEntries"
+  > {
+  blob(hash: string): ReadonlyBlobHandle;
+  readonly(): ReadonlyBlobStore;
+}
+
 /** What callers use. */
 export interface BlobStore {
+  /** A view of this store that only reads; see ReadonlyBlobStore. */
+  readonly(): ReadonlyBlobStore;
   readonly uri: string;
   describe(options?: CallOptions): Promise<StoreDescription>;
   put(bytes: Uint8Array, options?: PutOptions): Promise<string>;
+  /** Stores a string (as UTF-8), a Uint8Array, an ArrayBuffer, a Blob or File, or a web stream of unknown size, and resolves the hash of its bytes. A stream waits in a temporary file while it is hashed, so memory stays flat; one that breaks, passes `maxSize` or is aborted leaves nothing under a key, and the temporary file is removed in every outcome. */
+  put(source: PutSource, options?: PutSourceOptions): Promise<string>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
+  /** A handle on the blob with this hash; no request is made. A malformed hash throws invalid_input. */
+  blob(hash: string): BlobHandle;
   has(hash: string, options?: CallOptions): Promise<boolean>;
   /** The blob's size and, where the store keeps it, its write time, read without the blob; an absent blob fails not_found. */
   stat(hash: string, options?: CallOptions): Promise<BlobStat>;
@@ -744,6 +811,16 @@ const PATH_CODES = [
   "EROFS",
 ];
 
+function tempFailure(error: unknown, tempDir: string): StoreError {
+  if (isStoreError(error)) return error;
+  const code = (error as NodeJS.ErrnoException).code;
+  return new StoreError(
+    PATH_CODES.includes(code ?? "") ? "invalid_input" : "unavailable",
+    "The temporary file cannot be written",
+    { details: { operation: "put", tempDir, code }, cause: error },
+  );
+}
+
 /** The blob was read, and its bytes could not be written to the path the caller gave. */
 function targetFailure(error: unknown, hash: string, path: string): StoreError {
   if (isStoreError(error)) return error;
@@ -904,6 +981,19 @@ export interface LocalFiles {
   hash(path: string, signal?: AbortSignal): Promise<string>;
   read(path: string): ReadableStream<Uint8Array>;
   create(path: string): Promise<TargetFile>;
+  /** The folder a temporary file goes in: `requested`, else the system's. */
+  tempDir?(requested?: string): string;
+  /** Opens a new temporary file in `dir` for put to spool a stream into. */
+  createTemp?(dir: string): Promise<TempFile>;
+}
+
+/** A temporary file holding a stream's bytes until their hash is known. */
+export interface TempFile {
+  write(bytes: Uint8Array): Promise<void>;
+  close(): Promise<void>;
+  /** Reads the file from its start; each call reopens it. */
+  read(): ReadableStream<Uint8Array>;
+  remove(): Promise<void>;
 }
 
 // A function, not a constant: the adapter modules import this one.
@@ -1110,39 +1200,179 @@ function wrapBackendAsStore(
         ...(reported.versioning === undefined ? {} : { versioning: reported.versioning }),
       };
     },
-    async put(bytes, options) {
+    async put(source: PutSource, options?: PutSourceOptions) {
       const signal = options?.signal;
       throwIfAborted(signal);
       const refresh = wantsRefresh(options);
       requireWrite();
-      if (!(bytes instanceof Uint8Array)) {
-        throw new StoreError("invalid_input", "put takes a Uint8Array", {
-          details: { operation: "put" },
+      const operation = "put";
+      const maxSize = options?.maxSize;
+      if (maxSize !== undefined && !(Number.isSafeInteger(maxSize) && maxSize >= 0)) {
+        throw new StoreError("invalid_input", "put takes a maxSize, a non-negative integer", {
+          details: { operation, maxSize },
         });
       }
-      const hash = sha256(bytes);
-      if (backend.put) {
-        const put = backend.put;
-        await settleWrite(signal, () =>
-          learn("put", () =>
-            guarded(() =>
-              put.call(backend, hash, bytes, { signal, ...(refresh ? { refresh: true } : {}) }),
+      const tempDir = options?.tempDir;
+      if (tempDir !== undefined && (typeof tempDir !== "string" || tempDir === "")) {
+        throw new StoreError("invalid_input", "put takes a tempDir, a folder path", {
+          details: { operation, tempDir },
+        });
+      }
+      const tooLong = () =>
+        new StoreError("invalid_input", "The source is longer than maxSize", {
+          details: { operation, maxSize },
+        });
+
+      async function putBytes(bytes: Uint8Array): Promise<string> {
+        if (maxSize !== undefined && bytes.length > maxSize) throw tooLong();
+        const hash = sha256(bytes);
+        if (backend.put) {
+          const put = backend.put;
+          await settleWrite(signal, () =>
+            learn("put", () =>
+              guarded(() =>
+                put.call(backend, hash, bytes, { signal, ...(refresh ? { refresh: true } : {}) }),
+              ),
             ),
-          ),
-        );
-      } else {
+          );
+        } else {
+          await send(
+            hash,
+            () =>
+              signal
+                ? verified(bytesStream(bytes), hash, bytes.length, wrapBackend, signal)
+                : bytesStream(bytes),
+            bytes.length,
+            signal,
+            refresh,
+          );
+        }
+        return hash;
+      }
+
+      if (source instanceof Uint8Array) return putBytes(source);
+      if (typeof source === "string") return putBytes(new TextEncoder().encode(source));
+      if (source instanceof ArrayBuffer) return putBytes(new Uint8Array(source));
+
+      if (typeof Blob !== "undefined" && source instanceof Blob) {
+        const blob = source;
+        if (maxSize !== undefined && blob.size > maxSize) throw tooLong();
+        const size = blob.size;
+        const digest = createHash("sha256");
+        const reader = blob.stream().getReader();
+        try {
+          for (;;) {
+            let result: Awaited<ReturnType<typeof reader.read>>;
+            try {
+              result = await raceAbort(signal, () => reader.read());
+            } catch (error) {
+              throwIfAborted(signal);
+              throw sourceFailure(error, { operation });
+            }
+            if (result.done) break;
+            digest.update(result.value);
+          }
+        } catch (error) {
+          reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+          throw error;
+        }
+        const hash = digest.digest("hex");
         await send(
           hash,
           () =>
-            signal
-              ? verified(bytesStream(bytes), hash, bytes.length, wrapBackend, signal)
-              : bytesStream(bytes),
-          bytes.length,
+            verified(
+              blob.stream(),
+              hash,
+              size,
+              (e) => sourceFailure(e, { operation, hash }),
+              signal,
+            ),
+          size,
           signal,
           refresh,
         );
+        return hash;
       }
-      return hash;
+
+      if (source instanceof ReadableStream) {
+        if (source.locked) {
+          throw new StoreError("invalid_input", "put takes a stream that is not locked", {
+            details: { operation },
+          });
+        }
+        const files = platform.files;
+        const createTemp = files?.createTemp;
+        const tempDirOf = files?.tempDir;
+        if (!createTemp || !tempDirOf) {
+          // A stream of unknown size waits in a temporary file while it is hashed; with no file system,
+          // holding it would take memory as large as the stream, so put refuses it before reading.
+          throw new StoreError(
+            "unsupported",
+            "put of a stream needs a file system; pass bytes, a string, an ArrayBuffer or a Blob, or use putStream with the hash",
+            { details: { operation } },
+          );
+        }
+        const reader = source.getReader();
+        let temp: TempFile | undefined;
+        let dir = "";
+        try {
+          dir = tempDirOf(tempDir);
+          try {
+            temp = await createTemp(dir);
+          } catch (error) {
+            throw tempFailure(error, dir);
+          }
+          const digest = createHash("sha256");
+          let count = 0;
+          for (;;) {
+            let result: Awaited<ReturnType<typeof reader.read>>;
+            try {
+              result = await raceAbort(signal, () => reader.read());
+            } catch (error) {
+              throwIfAborted(signal);
+              throw sourceFailure(error, { operation });
+            }
+            if (result.done) break;
+            count += result.value.length;
+            if (maxSize !== undefined && count > maxSize) throw tooLong();
+            digest.update(result.value);
+            try {
+              await temp.write(result.value);
+            } catch (error) {
+              throw tempFailure(error, dir);
+            }
+          }
+          const hash = digest.digest("hex");
+          const file = temp;
+          await file.close().catch((error) => {
+            throw tempFailure(error, dir);
+          });
+          // Sent under the stream's hash and size, so bytes that differ from them fail hash_mismatch;
+          // each call to the source reopens the file, so a backend can restart the write.
+          await send(
+            hash,
+            () => verified(file.read(), hash, count, wrapBackend, signal),
+            count,
+            signal,
+            refresh,
+          );
+          return hash;
+        } catch (error) {
+          // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
+          reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+          throwIfAborted(signal);
+          throw error;
+        } finally {
+          await temp?.close().catch(noop);
+          await temp?.remove().catch(noop);
+        }
+      }
+
+      throw new StoreError(
+        "invalid_input",
+        "put takes a string, Uint8Array, ArrayBuffer, Blob or ReadableStream",
+        { details: { operation } },
+      );
     },
     async putStream(hash, stream, options) {
       const signal = options?.signal;
@@ -1324,6 +1554,48 @@ function wrapBackendAsStore(
       }
       return bytes;
     },
+    blob(hash) {
+      checkHash(hash);
+      const decode = async (options?: CallOptions): Promise<string> => {
+        const bytes = await store.get(hash, options);
+        try {
+          return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch (cause) {
+          throw new StoreError("invalid_input", "The blob is not valid UTF-8 text", {
+            details: { operation: "get", hash, reason: "not_utf8" },
+            cause,
+          });
+        }
+      };
+      const handle: BlobHandle = {
+        hash,
+        bytes: (options) => store.get(hash, options),
+        text: decode,
+        async json<T = unknown>(options?: CallOptions): Promise<T> {
+          const text = await decode(options);
+          try {
+            return JSON.parse(text) as T;
+          } catch (cause) {
+            throw new StoreError("invalid_input", "The blob is not valid JSON", {
+              details: { operation: "get", hash, reason: "not_json" },
+              cause,
+            });
+          }
+        },
+        async blob(options) {
+          return new Blob([(await store.get(hash, options)) as Uint8Array<ArrayBuffer>]);
+        },
+        stream: (options) => store.getStream(hash, options),
+        file: (path, options) => store.getFile(hash, path, options),
+        stat: (options) => store.stat(hash, options),
+        exists: (options) => store.has(hash, options),
+      };
+      const share = store.share;
+      if (share) handle.share = (options) => share.call(store, hash, options);
+      const remove = store.remove;
+      if (remove) handle.remove = (options) => remove.call(store, hash, options);
+      return handle;
+    },
     async has(hash, options) {
       const signal = options?.signal;
       throwIfAborted(signal);
@@ -1360,6 +1632,40 @@ function wrapBackendAsStore(
       return modifiedAt === undefined
         ? { size: size as number }
         : { size: size as number, modifiedAt };
+    },
+    readonly() {
+      const view: Record<string, unknown> = {
+        uri: shown,
+        async describe(options?: CallOptions) {
+          const full = await store.describe(options);
+          const none: OperationReport = { state: "unsupported", learnedBy: "adapter" };
+          return {
+            ...full,
+            readonly: true,
+            operations: { ...full.operations, put: none, remove: none, share: none, upload: none },
+          };
+        },
+        get: (hash: string, options?: CallOptions) => store.get(hash, options),
+        has: (hash: string, options?: CallOptions) => store.has(hash, options),
+        stat: (hash: string, options?: CallOptions) => store.stat(hash, options),
+        getStream: (hash: string, options?: CallOptions) => store.getStream(hash, options),
+        getFile: (hash: string, path: string, options?: CallOptions) =>
+          store.getFile(hash, path, options),
+        blob(hash: string): ReadonlyBlobHandle {
+          const { share: _share, remove: _remove, ...reads } = store.blob(hash);
+          return Object.freeze(reads);
+        },
+      };
+      const { getRangeUnverified, list, listEntries } = store;
+      if (getRangeUnverified)
+        view.getRangeUnverified = (hash: string, range: ByteRange, options?: CallOptions) =>
+          getRangeUnverified.call(store, hash, range, options);
+      if (list) view.list = (options?: ListOptions) => list.call(store, options);
+      if (listEntries)
+        view.listEntries = (options?: ListOptions) => listEntries.call(store, options);
+      view.readonly = () => frozen;
+      const frozen = Object.freeze(view) as unknown as ReadonlyBlobStore;
+      return frozen;
     },
   };
 
