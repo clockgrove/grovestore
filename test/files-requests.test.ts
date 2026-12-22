@@ -94,13 +94,21 @@ describe("files requests", () => {
     assert.deepEqual(small.get, ["records.get"]);
     assert.deepEqual(small.latest, ["records.list", "records.get"]);
     assert.deepEqual(small.withHash, ["records.list"]);
-    assert.deepEqual(small.remove, ["records.get", "records.remove", "records.remove"]);
+    assert.deepEqual(small.remove, [
+      "records.get",
+      "records.put",
+      "records.remove",
+      "records.remove",
+      "records.remove",
+    ]);
     assert.deepEqual(small.erase, [
       "records.get",
+      "records.put",
       "records.remove",
       "records.remove",
       "records.list",
       "removeIf",
+      "records.remove",
     ]);
   });
 

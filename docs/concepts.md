@@ -142,7 +142,8 @@ Several writers may save under one name at once, and "latest" is by write time t
 Files add records under `metadata/`, beside the blobs under `sha256/`:
 
 - `metadata/names/<encoded name>/@/<tid>`: one entry per save, each its own object, never rewritten. The `<tid>` sorts newest first.
-- `metadata/hashes/<hash>/<expiry>/<id>`: an empty marker per entry. It is written after the file and before the entry, so a crash between the two leaves at worst a marker with no entry and never an entry whose file is missing. A sweep reads listings only and counts a marker with no expiry as a live entry, so such a marker is never reported: it keeps its file from every sweep and from `erase`, and the file still shows in `withHash`, as after an interrupted `remove`. A marker with an expiry lets its file go once that expiry passes.
+- `metadata/hashes/<hash>/<expiry>/<id>`: an empty marker per entry. It is written after the file and before the entry, so a crash between the two leaves at worst a marker with no entry and never an entry whose file is missing. A `put` whose entry write fails or is aborted keeps its marker, because the write may still land. A default sweep reads listings only and counts a marker with no expiry as a live entry, so a marker with no entry is never reported: it keeps its file from every sweep and from `erase`, and the file still shows in `withHash`, until a sweep with `checkMarkers: true` removes it (see [Expiry and sweeping](#expiry-and-sweeping)). A marker with an expiry lets its file go once that expiry passes.
+- `metadata/removing/<entry key>`: a short record that `remove`, `erase`, `removeName` and `put` with `replaces` write before they delete the entry and its marker, and delete last. It outlives the marker, so a removal that stopped half way can be finished: call `remove`, `erase` or `removeName` again with the same id or name, and the marker goes and, for `erase`, the file goes where no other entry uses it.
 
 A store used only by hash is unchanged. A backend keeps records through its optional `records` member (see [Adapters](reference.md#files-with-names)); `memory`, `file`, `s3`, `az` and `gs` have it. Without it, `openFiles` calls fail `unsupported`.
 
@@ -160,16 +161,16 @@ On `s3`, `az` and `gs` a key is at most 1024 bytes, and the longest key a save w
 
 Requests per call, where a page is up to 1000 keys:
 
-| Call             | Requests                                                                                  |
-| ---------------- | ----------------------------------------------------------------------------------------- |
-| `get`            | 1                                                                                         |
-| `latest`         | 2: one listing, one read                                                                  |
-| `withHash`       | 1 listing per page                                                                        |
-| `byName`, `find` | 1 listing per page, plus 1 read per match                                                 |
-| `remove`         | 3: one read, two deletes                                                                  |
-| `erase`          | 3, plus 1 listing and 1 conditional delete (kept if written within `keepWrittenWithinMs`) |
-| `put`            | the blob put and 2 writes (and `remove`'s 3 with `replaces`)                              |
-| `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal  |
+| Call             | Requests                                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------------------------- |
+| `get`            | 1                                                                                                     |
+| `latest`         | 2: one listing, one read                                                                              |
+| `withHash`       | 1 listing per page                                                                                    |
+| `byName`, `find` | 1 listing per page, plus 1 read per match                                                             |
+| `remove`         | 5: one read, one write, three deletes                                                                 |
+| `erase`          | 5 as `remove`, plus 1 listing and 1 conditional delete (kept if written within `keepWrittenWithinMs`) |
+| `put`            | the blob put and 2 writes (and `remove`'s 5 with `replaces`)                                          |
+| `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal              |
 
 `find` by prefix or pattern lists everything under the literal prefix before the first wildcard, so give it a long one. A store of 10 million entries and files takes about 20,000 list requests per full sweep.
 
@@ -207,6 +208,8 @@ console.log((await Array.fromAsync(files.withHash(entry.hash))).length); // 0
 ```
 
 An expired entry's file is reported unused too once no live entry holds it and it is older than `keepWrittenWithinMs`.
+
+A `put` whose entry write failed can leave a marker with no entry, which keeps its file. Pass `checkMarkers: true` to find them: for each marker that has no expiry or an unexpired one, and whose id is older than `keepWrittenWithinMs`, the sweep reads its entry and, when there is none, reports `{ kind: "orphan" }` and with `delete: true` removes the marker. The file is then reported unused in the same pass if nothing else uses it. `checkMarkers` is off by default because it costs one entry read per unexpired marker older than `keepWrittenWithinMs`, about one read per entry in the store on a full sweep, on top of the listings. Only markers older than `keepWrittenWithinMs` are checked, so a write still landing is not mistaken for an orphan; do not use `keepWrittenWithinMs: 0` with it while writes may be in flight.
 
 To run a big sweep in parallel, give each worker a hash range with `from` and `before` (hex prefixes are fine). To resume one that stopped, pass `after`, the hash of the last finding you handled.
 

@@ -57,6 +57,8 @@ export interface SweepOptions extends CallOptions {
   keep?: ReadonlySet<string> | ((hash: string) => boolean | Promise<boolean>);
   /** A blob written within this many milliseconds is never reported unused; default 86_400_000. */
   keepWrittenWithinMs?: number;
+  /** Read the entry of each unexpired marker older than `keepWrittenWithinMs` and report markers with none; default false. Costs one read per such marker. */
+  checkMarkers?: boolean;
   /** Lowest hash to visit (a hex prefix is fine). */
   from?: string;
   /** First hash not visited (a hex prefix is fine). */
@@ -67,6 +69,7 @@ export interface SweepOptions extends CallOptions {
 
 export type SweepFinding =
   | { kind: "expired"; hash: string; entry: FileRef; deleted: boolean }
+  | { kind: "orphan"; hash: string; entry: FileRef; deleted: boolean }
   | { kind: "unused"; hash: string; size?: number; writtenAt: Date; deleted: boolean };
 
 export interface EraseResult {
@@ -131,6 +134,8 @@ function newTid(): string {
   for (const byte of random) tail += (byte & 31).toString(32);
   return `${(36 ** 9 - 1 - lastTick).toString(36).padStart(9, "0")}-${tail}`;
 }
+
+const tidTime = (id: string): number => 36 ** 9 - 1 - Number.parseInt(id.slice(0, 9), 36);
 
 const entryKey = ({ tid, encoded }: ParsedId): string =>
   encoded === undefined ? `unnamed/${tid}` : `names/${encoded}/@/${tid}`;
@@ -286,16 +291,42 @@ export function openFiles(store: BlobStore): FileStore {
     }
   }
 
+  interface Removal {
+    hash: string;
+    journal: string;
+  }
+
+  /** Removes the entry and its marker after journaling them; the caller removes the journal last. A journal left by an interrupted removal lets a repeat finish it. */
   async function removeEntry(
     parsed: ParsedId,
     options?: CallOptions,
-  ): Promise<FileEntry | undefined> {
+  ): Promise<Removal | undefined> {
     const key = entryKey(parsed);
+    const journal = `removing/${key}`;
     const entry = await readEntry(key, options);
-    if (!entry) return undefined;
+    let hash: string;
+    let expiresAt: Date | undefined;
+    if (entry) {
+      ({ hash, expiresAt } = entry);
+      const body = encoder.encode(
+        JSON.stringify({ id: entry.id, hash, expiresAt: expiresAt?.toISOString() }),
+      );
+      await records().put(journal, body, options);
+    } else {
+      const bytes = await records().get(journal, options);
+      if (bytes === undefined) return undefined;
+      const raw = JSON.parse(decoder.decode(bytes)) as {
+        id: string;
+        hash: string;
+        expiresAt?: string;
+      };
+      if (raw.id !== parsed.id) return undefined;
+      hash = raw.hash;
+      expiresAt = raw.expiresAt === undefined ? undefined : new Date(raw.expiresAt);
+    }
     await records().remove(key, options);
-    await records().remove(markerKey(entry.hash, entry.expiresAt, entry.id), options);
-    return entry;
+    await records().remove(markerKey(hash, expiresAt, parsed.id), options);
+    return { hash, journal };
   }
 
   async function* markersOf(
@@ -381,22 +412,13 @@ export function openFiles(store: BlobStore): FileStore {
       const marker = markerKey(hash, entry.expiresAt, id);
       signal?.throwIfAborted();
       await records().put(marker, new Uint8Array(0), { signal });
-      try {
-        signal?.throwIfAborted();
-        await records().put(entryKey(parsed), body, { signal });
-      } catch (error) {
-        // The entry may have landed anyway; only without it is removing the marker safe.
-        const entryGone = await records()
-          .remove(entryKey(parsed))
-          .then(() => true)
-          .catch(() => false);
-        if (entryGone)
-          await records()
-            .remove(marker)
-            .catch(() => {});
-        throw error;
+      // A failed or aborted write may still land, so the marker stays and a checkMarkers sweep removes it.
+      signal?.throwIfAborted();
+      await records().put(entryKey(parsed), body, { signal });
+      if (old) {
+        const removal = await removeEntry(old, { signal });
+        if (removal) await records().remove(removal.journal, { signal });
       }
-      if (old) await removeEntry(old, { signal });
       return entry;
     },
 
@@ -460,16 +482,33 @@ export function openFiles(store: BlobStore): FileStore {
 
     async remove(id, options) {
       records();
-      return (await removeEntry(parseId(id), options)) !== undefined;
+      const removal = await removeEntry(parseId(id), options);
+      if (!removal) return false;
+      await records().remove(removal.journal, options);
+      return true;
     },
 
     async removeName(name, options) {
       let count = 0;
-      for await (const key of keysUnder(`names/${checkName(name)}/@/`, options)) {
+      const encoded = checkName(name);
+      for await (const key of keysUnder(`names/${encoded}/@/`, options)) {
         const match = NAME_KEY.exec(key);
         if (!match) continue;
-        const entry = await removeEntry(parseId(`${match[2]}/${match[1]}`), options);
-        if (entry) count++;
+        const removal = await removeEntry(parseId(`${match[2]}/${match[1]}`), options);
+        if (removal) {
+          await records().remove(removal.journal, options);
+          count++;
+        }
+      }
+      const journals = `removing/names/${encoded}/@/`;
+      for await (const key of keysUnder(journals, options)) {
+        const tid = key.slice(journals.length);
+        if (!TID.test(tid)) continue;
+        const removal = await removeEntry(parseId(`${tid}/${encoded}`), options);
+        if (removal) {
+          await records().remove(removal.journal, options);
+          count++;
+        }
       }
       return count;
     },
@@ -481,17 +520,23 @@ export function openFiles(store: BlobStore): FileStore {
       if (!Number.isFinite(keepMs) || keepMs < 0)
         throw invalid("keepWrittenWithinMs is a non-negative number", "invalid");
       const cutoff = Date.now() - keepMs;
-      const entry = await removeEntry(parsed, options);
-      if (!entry) return { removed: false, fileDeleted: false };
-      for await (const _ of keysUnder(`hashes/${entry.hash}/`, options)) {
-        return { removed: true, fileDeleted: false };
+      const removal = await removeEntry(parsed, options);
+      if (!removal) return { removed: false, fileDeleted: false };
+      let fileDeleted = false;
+      let shared = false;
+      for await (const _ of keysUnder(`hashes/${removal.hash}/`, options)) {
+        shared = true;
+        break;
       }
-      options?.signal?.throwIfAborted();
-      if (store.removeIf) {
-        const result = await store.removeIf(entry.hash, { notWrittenAfter: cutoff }, options);
-        return { removed: true, fileDeleted: result.status === "removed" };
+      if (!shared) {
+        options?.signal?.throwIfAborted();
+        if (store.removeIf) {
+          const result = await store.removeIf(removal.hash, { notWrittenAfter: cutoff }, options);
+          fileDeleted = result.status === "removed";
+        }
       }
-      return { removed: true, fileDeleted: false };
+      await records().remove(removal.journal, options);
+      return { removed: true, fileDeleted };
     },
 
     async *sweep(options = {}) {
@@ -557,7 +602,22 @@ export function openFiles(store: BlobStore): FileStore {
               entry: refOf(item),
               deleted: options.delete === true,
             };
-          } else live++;
+            continue;
+          }
+          if (options.checkMarkers && tidTime(item.id) <= cutoff) {
+            const parsed = parseId(item.id);
+            if ((await records().get(entryKey(parsed), { signal })) === undefined) {
+              if (options.delete) await records().remove(item.key, { signal });
+              yield {
+                kind: "orphan",
+                hash,
+                entry: refOf(item),
+                deleted: options.delete === true,
+              };
+              continue;
+            }
+          }
+          live++;
         }
         if (held && live === 0 && held.identity.modifiedAt <= cutoff && !(await kept(hash))) {
           let deleted = false;

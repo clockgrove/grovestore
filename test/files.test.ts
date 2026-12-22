@@ -294,7 +294,7 @@ describe("files replaces", () => {
 });
 
 describe("files put whose entry write fails after it landed", () => {
-  const landing = (failRemove: boolean): StoreAdapter => ({
+  const landing = (): StoreAdapter => ({
     scheme: "memory",
     async open(uri, context) {
       const backend = await memoryAdapter.open(uri, context);
@@ -308,31 +308,20 @@ describe("files put whose entry write fails after it landed", () => {
           await inner.put(key, body, options);
           if (!key.startsWith("hashes/")) throw new Error("timed out after the store took it");
         },
-        async remove(key: string, options?: { signal?: AbortSignal }) {
-          if (failRemove && !key.startsWith("hashes/")) throw new Error("remove failed");
-          return inner.remove(key, options);
-        },
+        remove: inner.remove.bind(inner),
       };
       return { ...backend, records } as StoreBackend;
     },
   });
 
-  for (const failRemove of [false, true]) {
-    it(`never leaves an entry without its marker (entry removal ${failRemove ? "fails" : "works"})`, async () => {
-      const store = await openBlobStore("memory:", { adapters: [landing(failRemove)] });
-      const files = openFiles(store);
-      await assert.rejects(files.put(bytes("late"), { name: "doc" }));
-      const keys = await allKeys(store);
-      const markers = keys.filter((key) => key.startsWith("hashes/"));
-      const entries = keys.filter((key) => !key.startsWith("hashes/"));
-      if (failRemove) {
-        assert.equal(entries.length, 1);
-        assert.equal(markers.length, 1);
-      } else {
-        assert.deepEqual(keys, []);
-      }
-    });
-  }
+  it("never leaves an entry without its marker", async () => {
+    const store = await openBlobStore("memory:", { adapters: [landing()] });
+    const files = openFiles(store);
+    await assert.rejects(files.put(bytes("late"), { name: "doc" }));
+    const keys = await allKeys(store);
+    assert.equal(keys.filter((key) => key.startsWith("hashes/")).length, 1);
+    assert.equal(keys.filter((key) => !key.startsWith("hashes/")).length, 1);
+  });
 });
 
 describe("files erase keeps a recent file", () => {
