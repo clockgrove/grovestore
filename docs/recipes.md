@@ -119,6 +119,48 @@ console.log(await store.has(forgedHash)); // false
 
 In a Node HTTP server, `Readable.toWeb(request)` from `node:stream` turns the request body into the web stream `putStream` takes. When the client does not send a hash, write the body to a temporary file and use `putFile`, which hashes the file first.
 
+## Store a stream whose hash is not known yet
+
+When the hash and size are not known up front, `putStreamUnhashed` writes the bytes to a temporary file while it hashes them, then stores them under their hash. It resolves `{ hash, size }`. Memory stays flat. `maxSize` stops a stream that runs past a cap, and `tempDir` names the folder for the temporary file.
+
+```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { openBlobStore } from "@clockgrove/grovestore";
+
+const dir = await mkdtemp(join(tmpdir(), "grovestore-"));
+const store = await openBlobStore(pathToFileURL(dir).href);
+
+const encoder = new TextEncoder();
+const body = new ReadableStream<Uint8Array>({
+  start(controller) {
+    for (const chunk of ["frame ", "0001", " ready"]) controller.enqueue(encoder.encode(chunk));
+    controller.close();
+  },
+});
+
+const { hash, size } = await store.putStreamUnhashed(body, {
+  maxSize: 1024,
+  tempDir: tmpdir(),
+});
+console.log(size); // 16
+console.log(await store.has(hash)); // true
+```
+
+A stream longer than `maxSize` fails `invalid_input` with `details.maxSize` as soon as it passes the cap, and the stream is cancelled. On failure or abort nothing appears under a key and the temporary file is removed.
+
+### Hosts with little local disk
+
+The stream needs up to its size free in `tempDir` until the call settles. A file store needs the same again in its own folder.
+
+- Set `maxSize` so a stream that is too large fails early instead of filling the disk.
+- Point `tempDir` at a volume with room.
+- A `tempDir` on tmpfs or another RAM-backed folder keeps the bytes in memory, so memory then grows with the stream.
+- A full disk fails `unavailable` with `details.code` `"ENOSPC"`.
+- When the hash and size are known up front, `putStream` needs no local disk at all.
+
 ## Read from a CDN
 
 Any static host that serves the `<base>/sha256/<hash>` layout is a read-only store. That includes a public bucket URL in front of a store you write through `s3://`. `describe()` tells your app that writes are not possible here before it tries.

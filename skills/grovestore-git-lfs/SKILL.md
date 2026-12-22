@@ -63,6 +63,8 @@ Never put a key or token in the URI. It is saved in Git config, so setup refuses
 
 A successful push is not proof. Make a second clone with the steps above, then run `git lfs fsck` and open a media file. To confirm which store a clone uses, run `git config --local --get-regexp '^lfs\.'`.
 
+After a Node upgrade or removal, `grovestore lfs repair` rewrites the settings for the Node that runs it. When setup or repair prints a note on stderr that Node or grovestore sits in an nvm, fnm or Volta version folder, relay it to the user: removing that version stops Git LFS in the clone, and the fix is to install the package under the Node they keep and run repair. Setup cannot write a path that outlives the version.
+
 Undo with `grovestore lfs remove`, which deletes only the three settings that setup printed. If the media has to go back to the host, do it in a bare clone: setup, `git lfs fetch --all`, `grovestore lfs remove`, then `git lfs push --all origin`.
 
 ## Credentials
@@ -94,6 +96,6 @@ Git LFS prints the store's error kind beside the object's hash.
 | `hash_mismatch`   | The stored object is damaged. Remove it from the store and push it again from a good clone. Do not work around the check.            |
 | `unsupported`     | A read-only store on push, or a missing SDK package: install the one named, with `--global`.                                         |
 
-Cannot start the agent? Setup saved the path of Node and of the command, so run it again after moving or upgrading either. If setup says another transfer agent is already configured, ask the user before unsetting it.
+Cannot start the agent? Setup saved the path of Node and of the command, and a removed Node version or a moved install leaves them pointing nowhere. Install `@clockgrove/grovestore` globally under the Node the user has now, with the store's SDK, then run `grovestore lfs repair` in each affected clone. It rewrites the three settings and keeps the saved store. It fails if the clone has no GroveStore settings (run setup with the URI) or if the saved command line is not one setup wrote. Windows is the same. If setup says another transfer agent is already configured, ask the user before unsetting it.
 
 `GIT_TRACE=1 git lfs pull` shows the agent's command line. The [Git LFS page](https://github.com/clockgrove/grovestore/blob/main/docs/git-lfs.md) has the full description.

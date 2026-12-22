@@ -8,8 +8,10 @@ import {
   readFile,
   rename,
   rm,
+  lstat,
   stat,
   unlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
@@ -32,6 +34,12 @@ import {
 } from "./blob-store.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
+const TEMP_NAME =
+  /^\.[0-9a-f]{64}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+
+/** Age in milliseconds after which a temporary file the store made is taken for the leavings of a
+ * killed write and removed by a later write. A running write touches its file every twelfth of this. */
+export const STALE_TEMP_MS = 60 * 60 * 1000;
 
 const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 
@@ -111,8 +119,39 @@ async function syncFolder(path: string): Promise<void> {
   }
 }
 
-function openRoot(root: string): StoreBackend {
+/** Opens a folder store with a chosen stale age, so tests can use a short one. Not part of the package entry. */
+export function openFileRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
+  return openRoot(root, options);
+}
+
+function openRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
   const dir = join(root, "sha256");
+  const staleTempMs = options?.staleTempMs ?? STALE_TEMP_MS;
+  const beat = staleTempMs / 12;
+  let lastSweep: number | undefined;
+
+  /** Removes the store's own temporary files older than the stale age. Failures are ignored. */
+  async function sweep(own: string, signal?: AbortSignal): Promise<void> {
+    const now = Date.now();
+    if (lastSweep !== undefined && now - lastSweep < beat) return;
+    lastSweep = now;
+    let names: string[];
+    try {
+      names = await readdir(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (!TEMP_NAME.test(name)) continue;
+      signal?.throwIfAborted();
+      const path = join(dir, name);
+      if (path === own) continue;
+      try {
+        const info = await lstat(path);
+        if (info.isFile() && info.mtimeMs < now - staleTempMs) await unlink(path);
+      } catch {}
+    }
+  }
 
   async function makeFolder(signal?: AbortSignal): Promise<void> {
     const first = await mkdir(dir, { recursive: true });
@@ -167,10 +206,20 @@ function openRoot(root: string): StoreBackend {
     try {
       signal?.throwIfAborted();
       await makeFolder(signal);
+      await sweep(temp, signal);
       if (await renew(hash, signal)) {
         await write();
       } else {
-        await write(temp);
+        const timer = setInterval(() => {
+          const now = new Date();
+          utimes(temp, now, now).catch(() => {});
+        }, beat);
+        timer.unref();
+        try {
+          await write(temp);
+        } finally {
+          clearInterval(timer);
+        }
         signal?.throwIfAborted();
         try {
           await rename(temp, target);

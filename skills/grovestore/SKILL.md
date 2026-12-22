@@ -1,6 +1,6 @@
 ---
 name: grovestore
-description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3 or R2 links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
+description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3 or R2 links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
 license: MIT
 ---
 
@@ -48,7 +48,7 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | a file on disk                         | `putFile(path)`                                  | flat           |
 | small bytes in memory                  | `put(bytes)`                                     | the whole blob |
 | a stream, with its hash and size known | `putStream(hash, stream, { size })`              | flat           |
-| a stream whose hash you do not know    | write a temporary file, `putFile`                | flat           |
+| a stream whose hash you do not know    | `putStreamUnhashed(stream, { maxSize?, tempDir? })`: `{ hash, size }` | flat; needs disk in `tempDir` |
 | a hash, and want a file                | `getFile(hash, path)`                            | flat           |
 | a hash, and want to pipe it            | `getStream(hash)`                                | flat           |
 | a hash, and want only part of it       | `getRangeUnverified?(hash, { offset, length? })` | flat           |
@@ -57,13 +57,15 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 
 `az`, `gs`, `s3` and `file` stores take writes. An `https` store is read only.
 
+A `file` store removes temporary files (`.<hash>.<uuid>.tmp` in `sha256`) more than 1 hour old on a write, which clears a killed writer's leftovers; a running write keeps its file fresh.
+
 Streams are web `ReadableStream`s. `pipeline` from `node:stream/promises` takes one directly as a source. For a Node stream going into `putStream`, use `Readable.toWeb` from `node:stream`. `Readable.fromWeb` may need a cast to the `ReadableStream` type of `node:stream/web` when the DOM types are loaded.
 
 `getRangeUnverified` is not checked against the hash (the name says so); only a whole read is verified. Check that the method exists before calling it. `getStream` can only tell that bytes are wrong at the end, so it errors there instead of closing. Anything written from it is good only after a clean end. Move bytes with `pipeline` from `node:stream/promises`, which passes the error on and destroys the destination, rather than reading chunks and ignoring the failure.
 
 ## Accept uploads and serve them over HTTP
 
-A request body has no known hash, so it goes through a temporary file:
+A request body has no known hash, so it goes through a temporary file (`putStreamUnhashed(Readable.toWeb(req), { maxSize })` does this for you):
 
 ```ts
 import { randomUUID } from "node:crypto";
@@ -133,11 +135,12 @@ server.close();
 | ------------------- | ---------------------------------------- | ------- |
 | `file`              | yes                                      | no      |
 | `s3` (S3, R2)       | yes                                      | yes     |
-| `az`, `gs`, `https` | no                                       | no      |
+| `az`                | yes                                      | yes     |
+| `gs`, `https`       | no                                       | no      |
 
 When an app must work on stores without `share`, stream the blob through its own route instead.
 
-`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. The longest life is 604800 seconds. Use the returned `expiresAt`: a temporary credential can shorten the link.
+`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. The longest life is 604800 seconds. Use the returned `expiresAt`: a temporary credential can shorten the link. On `az` a SAS token cannot share (`forbidden`); an account key or an identity can. See [references/cloud-stores.md](references/cloud-stores.md).
 
 ## Cloud stores
 
