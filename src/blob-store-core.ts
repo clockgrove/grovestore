@@ -962,7 +962,7 @@ export async function drain(stream: ReadableStream<Uint8Array>): Promise<void> {
 }
 
 /** A stream the caller gave broke: retrying the store cannot help. */
-function sourceFailure(error: unknown, details: Record<string, unknown>): StoreError {
+export function sourceFailure(error: unknown, details: Record<string, unknown>): StoreError {
   if (isStoreError(error)) return error;
   const message = error instanceof Error ? error.message : String(error);
   return new StoreError("invalid_input", `The source could not be read: ${message}`, {
@@ -983,7 +983,7 @@ const PATH_CODES = [
   "EROFS",
 ];
 
-function tempFailure(error: unknown, tempDir: string): StoreError {
+export function tempFailure(error: unknown, tempDir: string): StoreError {
   if (isStoreError(error)) return error;
   const code = (error as NodeJS.ErrnoException).code;
   return new StoreError(
@@ -1148,7 +1148,7 @@ function checkedStart(start: unknown, offset: number): number {
 const RESUMES = 3;
 
 /** Passes the chunks through while hashing, holding back the last one until the end checks out. */
-function verified(
+export function verified(
   source: ReadableStream<Uint8Array>,
   hash: string,
   size?: number,
@@ -1283,6 +1283,24 @@ function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
     );
   }
   return platform.files;
+}
+
+/** The temporary-file access a put of a stream spools into; unsupported where the runtime has no file system. */
+export function tempFiles(operation: string): {
+  dir(requested?: string): string;
+  create(dir: string): Promise<TempFile>;
+} {
+  const files = platform.files;
+  const create = files?.createTemp;
+  const dir = files?.tempDir;
+  if (!files || !create || !dir) {
+    throw new StoreError(
+      "unsupported",
+      "put of a stream needs a file system; pass bytes, a string, an ArrayBuffer or a Blob, or use putStream with the hash",
+      { details: { operation } },
+    );
+  }
+  return { dir: (requested) => dir.call(files, requested), create: (d) => create.call(files, d) };
 }
 
 type Learned = Partial<Record<StoreOperation, OperationReport>>;

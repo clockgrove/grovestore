@@ -4,11 +4,13 @@ import {
   parseHash,
   type PutSource,
   type PutSourceOptions,
+  type ReadOptions,
   type RecordStore,
   recordsOf,
   StoreError,
   type StoreEntry,
 } from "./blob-store-core.ts";
+import { putGzip, readGzip } from "./blob-store-gzip.ts";
 import { checkName, decode, globOf, invalid, listingPrefixes } from "./blob-store-files-names.ts";
 
 /** A stored file as its record tells it. */
@@ -22,6 +24,10 @@ export interface FileEntry {
   metadata?: Record<string, string>;
   expiresAt?: Date;
   storedAt: Date;
+  /** Set when the stored blob is gzip: `hash` and `size` are those of the gzip, the original's are below. */
+  encoding?: "gzip";
+  originalHash?: string;
+  originalSize?: number;
 }
 
 /** What a hash marker tells without reading the entry. */
@@ -41,6 +47,8 @@ export interface FilePutOptions extends Omit<PutSourceOptions, "refresh"> {
   expiresAt?: Date;
   /** The id of an entry to remove once the new one is stored. */
   replaces?: string;
+  /** Gzip the content and keep the gzip only when it is smaller than the content. */
+  compress?: boolean;
 }
 
 export type FileQuery = { prefix: string } | { pattern: string };
@@ -80,6 +88,8 @@ export interface EraseResult {
 export interface FileStore {
   put(source: PutSource, options?: FilePutOptions): Promise<FileEntry>;
   get(id: string, options?: CallOptions): Promise<FileEntry>;
+  /** The original bytes of a file, decompressed and checked against the hash of the original. */
+  read(id: string | FileEntry, options?: ReadOptions): Promise<ReadableStream<Uint8Array>>;
   latest(name: string, options?: CallOptions): Promise<FileEntry | undefined>;
   byName(name: string, options?: CallOptions): AsyncIterable<FileEntry>;
   find(query: FileQuery, options?: CallOptions): AsyncIterable<FileEntry>;
@@ -173,7 +183,9 @@ function refOf(marker: Marker): FileRef {
 }
 
 function checkPutOptions(options: FilePutOptions): void {
-  const { contentType, metadata, expiresAt } = options;
+  const { contentType, metadata, expiresAt, compress } = options;
+  if (compress !== undefined && typeof compress !== "boolean")
+    throw invalid("compress is a boolean", "invalid");
   if (contentType !== undefined && (typeof contentType !== "string" || contentType === ""))
     throw invalid("contentType is a non-empty string", "invalid");
   if (metadata !== undefined) {
@@ -211,6 +223,11 @@ function entryFrom(bytes: Uint8Array): FileEntry {
   if (raw.contentType !== undefined) entry.contentType = raw.contentType as string;
   if (raw.metadata !== undefined) entry.metadata = raw.metadata as Record<string, string>;
   if (raw.expiresAt !== undefined) entry.expiresAt = new Date(raw.expiresAt as string);
+  if (raw.encoding === "gzip") {
+    entry.encoding = "gzip";
+    entry.originalHash = raw.originalHash as string;
+    entry.originalSize = raw.originalSize as number;
+  }
   return entry;
 }
 
@@ -379,7 +396,8 @@ export function openFiles(store: BlobStore): FileStore {
 
   return {
     async put(source, options = {}) {
-      const { name, contentType, metadata, expiresAt, replaces, signal, ...rest } = options;
+      const { name, contentType, metadata, expiresAt, replaces, compress, signal, ...rest } =
+        options;
       records();
       const encoded = name === undefined ? undefined : checkName(name);
       checkPutOptions(options);
@@ -392,12 +410,26 @@ export function openFiles(store: BlobStore): FileStore {
       )
         throw invalid("The name is too long for this store's keys", "too_long");
       const old = replaces === undefined ? undefined : parseId(replaces);
-      const hash = await store.put(source, { ...rest, signal, refresh: true });
-      const size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
+      let hash: string;
+      let size: number;
+      let packed: Awaited<ReturnType<typeof putGzip>> | undefined;
+      if (compress) {
+        packed = await putGzip(store, source, { ...rest, signal });
+        hash = packed.hash;
+        size = packed.size;
+      } else {
+        hash = await store.put(source, { ...rest, signal, refresh: true });
+        size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
+      }
       const tid = newTid();
       const id = encoded === undefined ? tid : `${tid}/${encoded}`;
       const parsed: ParsedId = { id, tid, name, encoded };
       const entry: FileEntry = { id, hash, size, storedAt: new Date() };
+      if (packed?.encoding) {
+        entry.encoding = packed.encoding;
+        entry.originalHash = packed.originalHash;
+        entry.originalSize = packed.originalSize;
+      }
       if (name !== undefined) entry.name = name;
       if (contentType !== undefined) entry.contentType = contentType;
       if (metadata !== undefined) entry.metadata = { ...metadata };
@@ -428,6 +460,28 @@ export function openFiles(store: BlobStore): FileStore {
       const entry = await readEntry(entryKey(parsed), options);
       if (!entry) throw new StoreError("not_found", "No file has this id", { details: { id } });
       return entry;
+    },
+
+    async read(id, options) {
+      let entry: FileEntry;
+      if (typeof id === "string") {
+        records();
+        const found = await readEntry(entryKey(parseId(id)), options);
+        if (!found) throw new StoreError("not_found", "No file has this id", { details: { id } });
+        entry = found;
+      } else entry = id;
+      if (entry.encoding === undefined) return store.getStream(entry.hash, options);
+      if (
+        entry.encoding !== "gzip" ||
+        typeof entry.originalHash !== "string" ||
+        typeof entry.originalSize !== "number"
+      )
+        throw invalid("The entry names an encoding it cannot read", "invalid");
+      return readGzip(
+        store,
+        { hash: entry.hash, originalHash: entry.originalHash, originalSize: entry.originalSize },
+        options,
+      );
     },
 
     async latest(name, options) {
