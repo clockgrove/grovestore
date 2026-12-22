@@ -101,6 +101,7 @@ test("the https suite skips the checks that need seeding when nothing can place 
     "upload in progress",
     "broken upload",
     "get stream",
+    "range",
     "files",
   ]);
   t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
