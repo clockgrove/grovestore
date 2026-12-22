@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import v8 from "node:v8";
 import vm from "node:vm";
+import { pathToFileURL } from "node:url";
+import { fileAdapter } from "../src/blob-store-file.ts";
+import { cleanup, tempDir } from "./helpers/fixture.ts";
 import {
   memoryAdapter,
   openBlobStore,
@@ -227,5 +230,60 @@ describe("files paging", () => {
     const gets = fake.gets;
     for (let i = 0; i < 20; i++) await tick();
     assert.equal(fake.gets, gets);
+  });
+
+  it("pages a real file store, and stopping early stops the requests", async () => {
+    const root = await tempDir("files-paging");
+    try {
+      let lists = 0;
+      let gets = 0;
+      const counting: StoreAdapter = {
+        scheme: fileAdapter.scheme,
+        async open(uri, context) {
+          const backend = await fileAdapter.open(uri, context);
+          const records = new Proxy(backend.records, {
+            get(target, name, receiver) {
+              const member = Reflect.get(target, name, receiver);
+              if (typeof member !== "function") return member;
+              return (...args: unknown[]) => {
+                if (name === "list") {
+                  lists++;
+                  const options = (args[1] ?? {}) as { limit?: number };
+                  args[1] = { ...options, limit: Math.min(options.limit ?? 1000, 100) };
+                } else if (name === "get") gets++;
+                return member.apply(target, args);
+              };
+            },
+          });
+          return new Proxy(backend, {
+            get(target, name, receiver) {
+              if (name === "records") return records;
+              const member = Reflect.get(target, name, receiver);
+              return typeof member === "function" ? member.bind(target) : member;
+            },
+          }) as StoreBackend;
+        },
+      };
+      const store = await openBlobStore(pathToFileURL(root).href, { adapters: [counting] });
+      const files = openFiles(store);
+      const ids: string[] = [];
+      for (let i = 0; i < 250; i++)
+        ids.push((await files.put(new TextEncoder().encode(`v${i}`), { name: NAME })).id);
+
+      const seen: string[] = [];
+      for await (const entry of files.byName(NAME)) seen.push(entry.id);
+      assert.deepEqual(seen, ids.reverse());
+
+      [lists, gets] = [0, 0];
+      let n = 0;
+      for await (const _ of files.byName(NAME)) if (++n === 5) break;
+      assert.equal(lists, 1);
+      assert.ok(gets <= 13, `gets ${gets}`);
+      const [l, g] = [lists, gets];
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual([lists, gets], [l, g]);
+    } finally {
+      await cleanup(root);
+    }
   });
 });
