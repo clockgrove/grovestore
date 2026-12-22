@@ -7,7 +7,10 @@ import type * as core from "./blob-store-core.ts";
 import {
   type CallOptions,
   isStoreError,
+  type OpenBlobStoreOptions,
   StoreRegistry as CoreStoreRegistry,
+  type StoreAdapter,
+  type StoreBackend,
   StoreError,
   usePlatform,
 } from "./blob-store-core.ts";
@@ -47,38 +50,6 @@ export interface BlobStore extends core.BlobStore {
   ): Promise<StoredBlob>;
 }
 
-/** What an adapter returns from open(); the registry wraps it into a BlobStore. */
-export interface StoreBackend extends core.StoreBackend {
-  /** The registry verifies the hash at the end of the stream. */
-  getStream?(
-    hash: string,
-    options?: CallOptions & {
-      /** Set by a limited `get`: a backend that learns the size up front may fail `unsupported` instead of streaming. */
-      maxBytes?: number;
-    },
-  ): Promise<ReadableStream<Uint8Array>>;
-}
-
-export interface AdapterContext extends core.AdapterContext {
-  /** The largest blob `get` reads into memory; unset means no limit. */
-  maxGetBytes?: number;
-}
-
-export interface StoreAdapter {
-  readonly scheme: string;
-  open(uri: URL, context: AdapterContext): StoreBackend | Promise<StoreBackend>;
-}
-
-export interface StoreRegistryOptions extends core.StoreRegistryOptions {
-  /** The largest blob `get` reads into memory, a positive safe integer; default no limit. */
-  maxGetBytes?: number;
-}
-
-export interface OpenBlobStoreOptions extends core.OpenBlobStoreOptions {
-  adapters?: StoreAdapter[];
-  maxGetBytes?: number;
-}
-
 const noop = () => {};
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -104,16 +75,6 @@ function raceAbort<T>(signal: AbortSignal | undefined, run: () => Promise<T>): P
       },
     );
   });
-}
-
-function checkMaxGetBytes(n: unknown): number | undefined {
-  if (n === undefined) return undefined;
-  if (typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0) {
-    throw new StoreError("invalid_input", "maxGetBytes is a positive safe integer", {
-      details: { maxGetBytes: n },
-    });
-  }
-  return n;
 }
 
 /** A stream the caller gave broke: retrying the store cannot help. */
@@ -148,23 +109,8 @@ function tempFailure(error: unknown, tempDir: string): StoreError {
   );
 }
 
-export function tooLarge(hash: string, max: number): StoreError {
-  return new StoreError(
-    "unsupported",
-    `The blob is larger than maxGetBytes (${max}); read it with getStream or getFile`,
-    { details: { operation: "get", hash, maxGetBytes: max } },
-  );
-}
-
-/** The signals of limited `get` calls, with their limit, so the backend's getStream is told `maxBytes`. */
-const limited = new WeakMap<AbortSignal, number>();
-
-/** Adds putStreamUnhashed and, with `maxGetBytes`, the limited `get` to a store the core registry opened. */
-function extendStore(
-  base: core.BlobStore,
-  backend: StoreBackend | undefined,
-  maxGetBytes?: number,
-): BlobStore {
+/** Adds putStreamUnhashed, which needs a file system, to a store the core registry opened. */
+function extendStore(base: core.BlobStore, backend: StoreBackend | undefined): BlobStore {
   const store = base as BlobStore;
 
   function requireWrite(): void {
@@ -174,47 +120,6 @@ function extendStore(
         details: { operation: "put" },
       });
     }
-  }
-
-  async function openVerified(
-    hash: string,
-    signal: AbortSignal | undefined,
-    maxBytes: number,
-  ): Promise<ReadableStream<Uint8Array>> {
-    const marked = signal ? AbortSignal.any([signal]) : new AbortController().signal;
-    limited.set(marked, maxBytes);
-    return store.getStream(hash, { signal: marked });
-  }
-
-  async function readCapped(
-    hash: string,
-    signal: AbortSignal | undefined,
-    max: number,
-  ): Promise<Uint8Array> {
-    const reader = (await openVerified(hash, signal, max)).getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      total += next.value.byteLength;
-      if (total > max) {
-        reader.cancel().catch(noop);
-        throw tooLarge(hash, max);
-      }
-      chunks.push(next.value);
-    }
-    const out = new Uint8Array(total);
-    let at = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, at);
-      at += chunk.byteLength;
-    }
-    return out;
-  }
-
-  if (maxGetBytes !== undefined) {
-    store.get = async (hash, options) => readCapped(hash, options?.signal, maxGetBytes);
   }
 
   store.putStreamUnhashed = async (stream, options) => {
@@ -311,14 +216,7 @@ function extendStore(
 
 /** Opens stores by URI through registered adapters; credential sources are asked in registration order. */
 export class StoreRegistry extends CoreStoreRegistry {
-  readonly #maxGetBytes: number | undefined;
   #opening: { backend?: StoreBackend } | undefined;
-
-  constructor(options: StoreRegistryOptions = {}) {
-    const maxGetBytes = checkMaxGetBytes(options.maxGetBytes);
-    super(options);
-    this.#maxGetBytes = maxGetBytes;
-  }
 
   override registerAdapter(adapter: StoreAdapter): this {
     return super.registerAdapter({
@@ -326,22 +224,7 @@ export class StoreRegistry extends CoreStoreRegistry {
       open: async (uri, context) => {
         // Read before any await: the core registry calls open synchronously from its own open.
         const slot = this.#opening;
-        const max = this.#maxGetBytes;
-        const backend = await adapter.open(
-          uri,
-          max === undefined ? context : { ...context, maxGetBytes: max },
-        );
-        const { getStream } = backend;
-        if (max !== undefined && getStream) {
-          backend.getStream = function (this: StoreBackend, hash, options) {
-            const maxBytes = options?.signal ? limited.get(options.signal) : undefined;
-            return getStream.call(
-              this,
-              hash,
-              maxBytes === undefined ? options : { ...options, maxBytes },
-            );
-          };
-        }
+        const backend = await adapter.open(uri, context);
         if (slot) slot.backend = backend;
         return backend;
       },
@@ -357,7 +240,7 @@ export class StoreRegistry extends CoreStoreRegistry {
     } finally {
       this.#opening = undefined;
     }
-    return extendStore(await opening, slot.backend, this.#maxGetBytes);
+    return extendStore(await opening, slot.backend);
   }
 }
 
