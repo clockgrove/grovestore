@@ -49,6 +49,9 @@ export function withStoreFaults(
         ...(backend.shareMaxExpiresInS === undefined
           ? {}
           : { shareMaxExpiresInS: backend.shareMaxExpiresInS }),
+        ...(backend.uploadMaxExpiresInS === undefined
+          ? {}
+          : { uploadMaxExpiresInS: backend.uploadMaxExpiresInS }),
         async describe(options) {
           check({ operation: "describe" });
           return backend.describe(options);
@@ -75,6 +78,7 @@ export function withStoreFaults(
         remove,
         removeIf,
         share,
+        uploadLink,
       } = backend;
       if (stat) {
         wrapped.stat = async (hash, options) => {
@@ -146,6 +150,12 @@ export function withStoreFaults(
           return share.call(backend, hash, options);
         };
       }
+      if (uploadLink) {
+        wrapped.uploadLink = async (hash, options) => {
+          check({ operation: "upload", hash });
+          return uploadLink.call(backend, hash, options);
+        };
+      }
       return wrapped;
     },
   };
@@ -170,7 +180,7 @@ export interface StoreSuiteOptions {
   /** Writes raw bytes under a hash, bypassing the store: needed for read-only stores and to plant wrong bytes or rewrite a blob. */
   place?: (hash: string, bytes: Uint8Array) => Promise<void>;
   credentialSources?: CredentialSource[];
-  /** Reads the https adapter's requests and any shared link the suite follows. */
+  /** Reads the https adapter's requests and any shared or upload link the suite follows. */
   fetch?: typeof fetch;
 }
 
@@ -396,9 +406,16 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
             `share maxExpiresInS ${max} is not a positive integer`,
           );
         }
-        for (const op of ["list", "remove", "share"] as const) {
+        const uploadMax = description.operations.upload.maxExpiresInS;
+        if (uploadMax !== undefined) {
+          assert(
+            Number.isSafeInteger(uploadMax) && uploadMax > 0,
+            `upload maxExpiresInS ${uploadMax} is not a positive integer`,
+          );
+        }
+        for (const op of ["list", "remove", "share", "upload"] as const) {
           const offered =
-            typeof store[op] === "function" ||
+            typeof store[op === "upload" ? "uploadLink" : op] === "function" ||
             (op === "list" && !!store.listEntries) ||
             (op === "remove" && !!store.removeIf);
           const state = description.operations[op].state;
@@ -645,6 +662,80 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           );
           await rejectsWith("invalid_input", "share past the store's longest link", () =>
             share(hash, { expiresInS: max + 1 }),
+          );
+        }
+      },
+    ],
+    [
+      "upload link",
+      async () => {
+        const store = await open();
+        if (!store.uploadLink) throw new Skip("the store offers no uploadLink");
+        const uploadLink = store.uploadLink.bind(store);
+        const bytes = dataFor("upload link", 40);
+        const hash = sha256(bytes);
+        written.add(hash);
+        const before = Date.now();
+        const link = await uploadLink(hash, { size: bytes.length, expiresInS: 60 });
+        const protocol = new URL(link.url).protocol;
+        assert(protocol === "http:" || protocol === "https:", `link ${link.url} is not http(s)`);
+        assert(link.method === "PUT", `link method ${link.method} is not PUT`);
+        assert(
+          typeof link.headers === "object" &&
+            link.headers !== null &&
+            Object.getPrototypeOf(link.headers) === Object.prototype &&
+            Object.values(link.headers).every((v) => typeof v === "string"),
+          "link headers is not a plain object of strings",
+        );
+        assert(
+          Number.isInteger(link.expiresInS) && link.expiresInS >= 1 && link.expiresInS <= 60,
+          `link expiresInS ${link.expiresInS} is not an integer in 1..60`,
+        );
+        assert(link.expiresAt instanceof Date, "link expiresAt is not a Date");
+        assert(link.expiresAt.getTime() > Date.now(), "link expiresAt is not in the future");
+        assert(
+          link.expiresAt.getTime() <= before + 60_000 + 5_000,
+          "link expiresAt is later than 60 seconds ahead",
+        );
+        if (link.expiresInS < 60) {
+          assert(
+            link.limitedBy === "credential",
+            "a shorter link does not say limitedBy credential",
+          );
+        } else {
+          assert(
+            link.limitedBy === undefined,
+            `a full-length link says limitedBy ${link.limitedBy}`,
+          );
+        }
+        const send = (body: Uint8Array) =>
+          (options.fetch ?? fetch)(link.url, {
+            method: link.method,
+            headers: link.headers,
+            body: body as Uint8Array<ArrayBuffer>,
+          });
+        const short = await send(bytes.subarray(0, bytes.length - 1));
+        assert(!short.ok, `a body one byte short was accepted with status ${short.status}`);
+        await short.arrayBuffer();
+        assert((await store.has(hash)) === false, "a short upload left the blob visible");
+        const good = await send(bytes);
+        assert(good.ok, `uploading through the link gave status ${good.status}`);
+        await good.arrayBuffer();
+        assert(same(await store.get(hash), bytes), "the uploaded blob reads back different bytes");
+        const again = await send(bytes);
+        assert(!again.ok, `a second upload through the link gave status ${again.status}`);
+        await again.arrayBuffer();
+        assert(same(await store.get(hash), bytes), "a repeated upload changed the blob");
+        await rejectsWith("invalid_input", "uploadLink with expiresInS 0", () =>
+          uploadLink(hash, { size: bytes.length, expiresInS: 0 }),
+        );
+        await rejectsWith("invalid_input", "uploadLink with a negative size", () =>
+          uploadLink(hash, { size: -1, expiresInS: 60 }),
+        );
+        const max = (await store.describe()).operations.upload.maxExpiresInS;
+        if (typeof max === "number") {
+          await rejectsWith("invalid_input", "uploadLink past the store's longest link", () =>
+            uploadLink(hash, { size: bytes.length, expiresInS: max + 1 }),
           );
         }
       },
@@ -971,7 +1062,8 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
             ["putStreamUnhashed", () => store.putStreamUnhashed(streamOf(bytes), { signal })],
           );
         }
-        const { getRangeUnverified, list, listEntries, remove, removeIf, share } = store;
+        const { getRangeUnverified, list, listEntries, remove, removeIf, share, uploadLink } =
+          store;
         if (getRangeUnverified) {
           calls.push([
             "getRangeUnverified",
@@ -1002,6 +1094,12 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           ]);
         }
         if (share) calls.push(["share", () => share.call(store, hash, { expiresInS: 60, signal })]);
+        if (uploadLink) {
+          calls.push([
+            "uploadLink",
+            () => uploadLink.call(store, hash, { size: bytes.length, expiresInS: 60, signal }),
+          ]);
+        }
         for (const [name, run] of calls) {
           await rejectsWithReason(reason, `${name} with an aborted signal`, run);
         }

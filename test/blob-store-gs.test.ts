@@ -49,7 +49,7 @@ test("gs passes the store suite through the SDK and a stubbed transport", async 
     [],
   );
   assert.equal(report.passed, true);
-  assert.deepEqual(report.skipped, ["put unsupported"]);
+  assert.deepEqual(report.skipped, ["put unsupported", "upload link"]);
   assert.ok(stats.signed > 0);
 });
 
