@@ -77,10 +77,12 @@ function writeFailure(error: unknown, hash: string, path: string): StoreError {
 const REFUSED = ["EPERM", "EACCES", "EBUSY"];
 const REMOVE_RETRY_MS = [25, 50, 100];
 
-/** Whether a refused rename or delete means another program has the file open: the folder itself
- * still accepts writes. */
+/** Whether a refused rename or delete means another program has the file open. Only Windows
+ * refuses for that reason; elsewhere a refusal is a real one. The folder itself must still accept
+ * writes. */
 async function inUse(error: unknown, dir: string): Promise<boolean> {
   return (
+    process.platform === "win32" &&
     REFUSED.includes(codeOf(error) ?? "") &&
     (await probe(dir, constants.W_OK | constants.X_OK)) === "allowed"
   );
@@ -261,7 +263,7 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
           if (!REFUSED.includes(codeOf(error) ?? "")) throw error;
           if (!(await renew(hash, signal))) {
             // A holder that shares only reads refuses the renewal too, so read the file instead.
-            if (!(await intact(hash, signal))) {
+            if (!(process.platform === "win32" && (await intact(hash, signal)))) {
               if (!(await inUse(error, dir))) throw error;
               throw new StoreError("unavailable", "Another program has the blob open", {
                 details: { hash, path: dir, code: codeOf(error), inUse: true },

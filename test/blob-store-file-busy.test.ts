@@ -44,11 +44,12 @@ const noPermissions =
     ? "needs file permissions that are enforced (not Windows, not root)"
     : false;
 
-describe("a blob in use", () => {
+describe("a blob in use on simulated Windows", () => {
   for (const code of ["EPERM", "EACCES", "EBUSY"]) {
     it(`put of an intact blob held in use succeeds (${code})`, {
       skip: noPermissions,
     }, async (t) => {
+      t.mock.property(process, "platform", "win32");
       const dir = await fresh();
       const store = await open(dir);
       const bytes = enc("intact");
@@ -66,6 +67,7 @@ describe("a blob in use", () => {
     it(`put of a damaged blob held in use fails unavailable (${code})`, {
       skip: noPermissions,
     }, async (t) => {
+      t.mock.property(process, "platform", "win32");
       const dir = await fresh();
       const store = await open(dir);
       const bytes = enc("whole");
@@ -80,6 +82,7 @@ describe("a blob in use", () => {
     });
 
     it(`remove of a blob held in use fails unavailable (${code})`, async (t) => {
+      t.mock.property(process, "platform", "win32");
       const dir = await fresh();
       const store = await open(dir);
       const hash = await store.put(enc("held"));
@@ -96,6 +99,7 @@ describe("a blob in use", () => {
     });
 
     it(`remove succeeds after a short retry when the hold ends (${code})`, async (t) => {
+      t.mock.property(process, "platform", "win32");
       const dir = await fresh();
       const store = await open(dir);
       const hash = await store.put(enc("brief"));
@@ -108,6 +112,41 @@ describe("a blob in use", () => {
       assert.equal(await store.remove?.(hash), true);
       assert.equal(await store.has(hash), false);
       assert.equal(await state(store, "remove"), "allowed");
+    });
+  }
+});
+
+describe("a refusal without the Windows simulation", {
+  skip: process.platform === "win32" ? "Windows treats a refusal as a blob in use" : false,
+}, () => {
+  for (const code of ["EPERM", "EACCES"]) {
+    it(`put of a stored blob refused with ${code} is forbidden at once`, {
+      skip: noPermissions,
+    }, async (t) => {
+      const dir = await fresh();
+      const store = await open(dir);
+      const bytes = enc("intact");
+      const hash = await store.put(bytes);
+      await chmod(join(dir, "sha256", hash), 0o444);
+      const rename = t.mock.method(fsp, "rename", refused(code));
+      await assert.rejects(
+        store.put(bytes),
+        (e) => e instanceof StoreError && e.kind === "forbidden",
+      );
+      assert.equal(rename.mock.callCount(), 1);
+    });
+
+    it(`remove refused with ${code} is forbidden at once, without retry`, async (t) => {
+      const dir = await fresh();
+      const store = await open(dir);
+      const hash = await store.put(enc("kept"));
+      const unlink = t.mock.method(fsp, "unlink", refused(code));
+      await assert.rejects(
+        store.remove?.(hash) as Promise<boolean>,
+        (e) => e instanceof StoreError && e.kind === "forbidden",
+      );
+      assert.equal(unlink.mock.callCount(), 1);
+      assert.ok((await stat(join(dir, "sha256", hash))).isFile());
     });
   }
 });
