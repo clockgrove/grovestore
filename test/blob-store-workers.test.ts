@@ -104,13 +104,14 @@ export default {
       const absent = "0".repeat(64);
       const textHash = await store.put("put as text");
       const jsonHash = await store.put('{"k":[1,2]}');
-      const bodyHash = await store.put(new Blob(["from a stream"]).stream());
+      const bodyHash = await store.put(new Blob(["from a blob"]));
       const view = store.readonly();
       const described = await view.describe();
       const result = {
         textRead: await store.blob(textHash).text(),
         jsonRead: await store.blob(jsonHash).json(),
-        streamRead: await store.blob(bodyHash).text(),
+        blobRead: await store.blob(bodyHash).text(),
+        putStream: await failure(() => store.put(new Blob(["from a stream"]).stream())),
         viewRead: await view.blob(textHash).text(),
         viewHasPut: "put" in view,
         viewReadonly: described.readonly,
@@ -206,7 +207,8 @@ test("the Workers entry loads without Node's file modules and serves a custom ad
       errorClass: "function",
       textRead: "put as text",
       jsonRead: { k: [1, 2] },
-      streamRead: "from a stream",
+      blobRead: "from a blob",
+      putStream: { threw: true, isStoreError: true, kind: "unsupported", operation: "put" },
       viewRead: "put as text",
       viewHasPut: false,
       viewReadonly: true,

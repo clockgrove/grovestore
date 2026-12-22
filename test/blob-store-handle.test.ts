@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { httpsAdapter } from "../src/blob-store-https.ts";
 import { memoryAdapter } from "../src/blob-store-memory.ts";
-import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
+import { type BlobStore, StoreError, type StoreBackend, StoreRegistry } from "../src/blob-store.ts";
 import { sha256Hex } from "../src/sha256.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { type Spy, spyOn } from "./helpers/spy-adapter.ts";
@@ -121,9 +121,41 @@ describe("blob handle members follow the store", () => {
     assert.equal(handle.share, undefined);
   });
 
-  it("offers share where the store does", async () => {
-    const { store } = await open("file");
-    assert.equal(typeof store.blob(hash).share, store.share ? "function" : "undefined");
+  it("offers share where the store does, for the handle's hash", async () => {
+    const shared: { hash: string; expiresInS?: number }[] = [];
+    const store = await new StoreRegistry({ builtIns: false })
+      .registerAdapter({
+        scheme: "custom",
+        async open() {
+          return {
+            async describe() {
+              return { identity: "custom", auth: "none" };
+            },
+            async put() {},
+            async get() {
+              return undefined;
+            },
+            async has() {
+              return true;
+            },
+            async share(sharedHash: string, options: { expiresInS?: number }) {
+              shared.push({ hash: sharedHash, expiresInS: options.expiresInS });
+              return {
+                url: `https://share.example/${sharedHash}`,
+                expiresAt: new Date(Date.now() + 60_000),
+                expiresInS: 60,
+              };
+            },
+          } as unknown as StoreBackend;
+        },
+      })
+      .open("custom://bucket");
+    const handle = store.blob(hash);
+    assert.equal(typeof handle.share, "function");
+    assert.equal(shared.length, 0);
+    const link = await handle.share?.({ expiresInS: 60 });
+    assert.equal(link?.url, `https://share.example/${hash}`);
+    assert.deepEqual(shared, [{ hash, expiresInS: 60 }]);
   });
 });
 

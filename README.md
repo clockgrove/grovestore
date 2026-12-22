@@ -216,7 +216,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 - Node 24 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
 - No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store.
 - ESM only, with its own type declarations.
-- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`, and a stream given to `put` is held in memory. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
+- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`, and so does a stream given to `put`, which needs a file system to wait in; pass bytes or a `Blob`, or `putStream` when the hash and size are known. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
 
 Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whole test suite passes, so `engines` names `node >=24`.
 

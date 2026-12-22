@@ -159,7 +159,7 @@ When an app must work on stores without `share`, stream the blob through its own
 In Cloudflare Workers, turn on the `nodejs_compat` compatibility flag and import `@clockgrove/grovestore`; Wrangler resolves its `workerd` condition to the core. Other disk-free runtimes import `@clockgrove/grovestore/core`.
 
 - The core registers `https`, `memory` and `s3` (bundle the AWS SDK packages with the Worker for `s3`). Pass your own adapters with `adapters: [...]`. `file`, `az` and `gs` are not in it.
-- Use `put`, `putStream`, `blob(hash)`, `get` and `getStream`. A stream given to `put` is held in memory there, so set `maxSize`. `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
+- Use `put`, `putStream`, `blob(hash)`, `get` and `getStream`. `put` of a stream, `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
 - `withStoreFaults`, `runStoreSuite` and `SDK_PACKAGES` are not exported by the core.
 
 ## Cloud stores

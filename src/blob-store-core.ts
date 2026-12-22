@@ -226,7 +226,7 @@ export type PutSource = string | Uint8Array | ArrayBuffer | Blob | ReadableStrea
 export interface PutSourceOptions extends PutOptions {
   /** The most bytes the source may carry; a longer one fails invalid_input as soon as it passes the cap and nothing is stored. */
   maxSize?: number;
-  /** For a stream, the folder its bytes wait in until their hash is known; default os.tmpdir(). Where there is no file system a stream is held in memory instead, bounded by maxSize. */
+  /** For a stream, the folder its bytes wait in until their hash is known; default os.tmpdir(). Where there is no file system put refuses a stream with unsupported. */
   tempDir?: string;
 }
 
@@ -1301,21 +1301,28 @@ function wrapBackendAsStore(
           });
         }
         const files = platform.files;
-        const spoolsToDisk = files?.createTemp !== undefined && files.tempDir !== undefined;
+        const createTemp = files?.createTemp;
+        const tempDirOf = files?.tempDir;
+        if (!createTemp || !tempDirOf) {
+          // A stream of unknown size waits in a temporary file while it is hashed; with no file system,
+          // holding it would take memory as large as the stream, so put refuses it before reading.
+          throw new StoreError(
+            "unsupported",
+            "put of a stream needs a file system; pass bytes, a string, an ArrayBuffer or a Blob, or use putStream with the hash",
+            { details: { operation } },
+          );
+        }
         const reader = source.getReader();
         let temp: TempFile | undefined;
         let dir = "";
         try {
-          if (files?.createTemp && files.tempDir) {
-            dir = files.tempDir(tempDir);
-            try {
-              temp = await files.createTemp(dir);
-            } catch (error) {
-              throw tempFailure(error, dir);
-            }
+          dir = tempDirOf(tempDir);
+          try {
+            temp = await createTemp(dir);
+          } catch (error) {
+            throw tempFailure(error, dir);
           }
           const digest = createHash("sha256");
-          const held: Uint8Array[] = [];
           let count = 0;
           for (;;) {
             let result: Awaited<ReturnType<typeof reader.read>>;
@@ -1329,48 +1336,35 @@ function wrapBackendAsStore(
             count += result.value.length;
             if (maxSize !== undefined && count > maxSize) throw tooLong();
             digest.update(result.value);
-            if (temp) {
-              try {
-                await temp.write(result.value);
-              } catch (error) {
-                throw tempFailure(error, dir);
-              }
-            } else held.push(result.value);
+            try {
+              await temp.write(result.value);
+            } catch (error) {
+              throw tempFailure(error, dir);
+            }
           }
           const hash = digest.digest("hex");
-          if (temp) {
-            const file = temp;
-            await file.close().catch((error) => {
-              throw tempFailure(error, dir);
-            });
-            // Sent under the stream's hash and size, so bytes that differ from them fail hash_mismatch;
-            // each call to the source reopens the file, so a backend can restart the write.
-            await send(
-              hash,
-              () => verified(file.read(), hash, count, wrapBackend, signal),
-              count,
-              signal,
-              refresh,
-            );
-            return hash;
-          }
-          const bytes = new Uint8Array(count);
-          let at = 0;
-          for (const chunk of held) {
-            bytes.set(chunk, at);
-            at += chunk.length;
-          }
-          return await putBytes(bytes);
+          const file = temp;
+          await file.close().catch((error) => {
+            throw tempFailure(error, dir);
+          });
+          // Sent under the stream's hash and size, so bytes that differ from them fail hash_mismatch;
+          // each call to the source reopens the file, so a backend can restart the write.
+          await send(
+            hash,
+            () => verified(file.read(), hash, count, wrapBackend, signal),
+            count,
+            signal,
+            refresh,
+          );
+          return hash;
         } catch (error) {
           // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
           reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
           throwIfAborted(signal);
           throw error;
         } finally {
-          if (spoolsToDisk) {
-            await temp?.close().catch(noop);
-            await temp?.remove().catch(noop);
-          }
+          await temp?.close().catch(noop);
+          await temp?.remove().catch(noop);
         }
       }
 
