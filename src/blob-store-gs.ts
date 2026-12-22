@@ -96,17 +96,21 @@ function missing(peer: SdkPackage) {
   };
 }
 
+const CACHE_CONTROL_OPTION = "cacheControl=immutable";
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+
 function parsePrefix(uri: URL) {
   if (
     uri.username ||
     uri.password ||
     uri.port ||
-    /[?#]/.test(uri.href) ||
+    uri.href.includes("#") ||
+    (uri.href.includes("?") && !uri.href.endsWith(`?${CACHE_CONTROL_OPTION}`)) ||
     !/^[a-z0-9][a-z0-9._-]*[a-z0-9]$/.test(uri.host)
   ) {
     throw new StoreError(
       "invalid_input",
-      "A gs store takes gs://bucket/prefix without credentials, query or fragment",
+      "A gs store takes gs://bucket/prefix with the one option cacheControl=immutable, without credentials or fragment",
     );
   }
   try {
@@ -116,7 +120,12 @@ function parsePrefix(uri: URL) {
     while (start < end && path[start] === "/") start++;
     while (end > start && path[end - 1] === "/") end--;
     const prefix = decodeURIComponent(path.slice(start, end));
-    return prefix ? `${prefix}/sha256/` : "sha256/";
+    return {
+      prefix: prefix ? `${prefix}/sha256/` : "sha256/",
+      cacheControl: uri.href.endsWith(`?${CACHE_CONTROL_OPTION}`)
+        ? IMMUTABLE_CACHE_CONTROL
+        : undefined,
+    };
   } catch {
     throw new StoreError("invalid_input", "A gs store's prefix is not valid percent-encoding");
   }
@@ -182,7 +191,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
   return {
     scheme: "gs",
     async open(uri, context) {
-      const prefix = parsePrefix(uri);
+      const { prefix, cacheControl } = parsePrefix(uri);
       const store = uri.href;
       const { Storage } = await import("@google-cloud/storage").catch(
         missing(SDK_PACKAGES.gs.base[0]),
@@ -716,7 +725,10 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             const target = file(hash, "put").createWriteStream({
               resumable: true,
               preconditionOpts: { ifGenerationMatch: 0 },
-              metadata: { contentType: "application/octet-stream" },
+              metadata: {
+                contentType: "application/octet-stream",
+                ...(cacheControl ? { cacheControl } : {}),
+              },
               ...(sessionUri ? { uri: sessionUri, offset: sent, resumeCRC32C: crc } : {}),
               ...partial,
             });
