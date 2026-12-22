@@ -838,6 +838,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         return session.bucket.file(`${recordRoot}metadata/${key}`);
       }
       const records: RecordStore = {
+        maxKeyLength: 1024 - Buffer.byteLength(`${recordRoot}metadata/`),
         async put(key, bytes, { signal } = {}) {
           try {
             await retrying(signal, () =>

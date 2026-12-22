@@ -680,6 +680,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             return { status: "removed" };
           }),
         records: {
+          maxKeyLength: 1024 - new TextEncoder().encode(metadataRoot).byteLength,
           put: (key, bytes, { signal } = {}) =>
             run("put", signal, async () => {
               await recordBlob(key).upload(bytes as Uint8Array<ArrayBuffer>, bytes.byteLength, {

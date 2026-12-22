@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createAzAdapter } from "../src/blob-store-az.ts";
+import { recordsOf } from "../src/blob-store-core.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import {
@@ -167,3 +168,58 @@ for (const [label, open] of backends) {
     }
   });
 }
+
+test("s3: a name whose keys would pass 1024 bytes with the store's prefix is refused before the blob is stored", async (t) => {
+  const open = backends.find(([label]) => label === "s3")?.[1];
+  assert.ok(open);
+  const { store } = await open(t);
+  const files = openFiles(store);
+  // s3://bucket/pre/fix keeps records under "pre/fix/metadata/" (17 bytes); a marker key is 109 bytes plus the name.
+  const longest = `${"a/".repeat(449)}a`; // 899 characters: 17 + 109 + 899 = 1025
+  const content = bytes("too long for s3");
+  await assert.rejects(
+    files.put(content, { name: longest }),
+    (error: { kind?: string; details?: { reason?: string } }) => error.kind === "invalid_input",
+  );
+  const { createHash } = await import("node:crypto");
+  assert.equal(await store.has(createHash("sha256").update(content).digest("hex")), false);
+  const fits = `${"a/".repeat(448)}a`; // 897 characters: 1023 bytes
+  const entry = await files.put(content, { name: fits });
+  assert.equal((await files.get(entry.id)).name, fits);
+});
+
+test("file: markers fan out by hash so a listing page reads no folder that grows with the store", async (t) => {
+  const open = backends.find(([label]) => label === "file")?.[1];
+  assert.ok(open);
+  const { store, recordsRoot } = await open(t);
+  assert.ok(recordsRoot);
+  const files = openFiles(store);
+  const entries = await Promise.all(
+    Array.from({ length: 60 }, (_, i) => files.put(bytes(`file ${i}`), { name: "n" })),
+  );
+  const top = await readdir(join(recordsRoot, "hashes"));
+  assert.ok(top.length > 0 && top.every((name) => /^[0-9a-f]{2}$/.test(name)), top.join());
+  const records = recordsOf(store);
+  assert.ok(records);
+  const keys: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await records.list("hashes/", { limit: 7, ...(cursor ? { cursor } : {}) });
+    keys.push(...page.keys);
+    cursor = page.cursor;
+  } while (cursor);
+  assert.equal(keys.length, 60);
+  assert.deepEqual(keys, [...keys].sort());
+  assert.deepEqual(
+    new Set(keys.map((key) => key.split("/")[1])),
+    new Set(entries.map((entry) => entry.hash)),
+  );
+  const middle = keys[30] as string;
+  const after = await records.list("hashes/", { after: middle, limit: 1000 });
+  assert.deepEqual(after.keys, keys.slice(31));
+  const hash = (entries[0] as { hash: string }).hash;
+  assert.equal((await files.withHash(hash)).length, 1);
+  const findings = [];
+  for await (const finding of files.sweep()) findings.push(finding);
+  assert.deepEqual(findings, []);
+});

@@ -340,6 +340,8 @@ export interface RecordListOptions extends CallOptions {
 }
 /** Small objects an adapter keeps under `metadata/`, beside `sha256/`, for openFiles. Keys are relative, `/`-separated, made of [a-z0-9._~@/-], no empty, `.` or `..` part. Every method is one request (one page for list). */
 export interface RecordStore {
+  /** The longest key, in UTF-8 bytes, the backend keeps under its own prefix; absent when it sets no limit. */
+  maxKeyLength?: number;
   put(key: string, bytes: Uint8Array, options?: CallOptions): Promise<void>;
   /** undefined when the key is absent. */
   get(key: string, options?: CallOptions): Promise<Uint8Array | undefined>;
@@ -1939,6 +1941,7 @@ function wrapBackendAsStore(
   const records = backend.records;
   if (records) {
     recordStores.set(store, {
+      ...(records.maxKeyLength === undefined ? {} : { maxKeyLength: records.maxKeyLength }),
       async put(key, bytes, options) {
         throwIfAborted(options?.signal);
         checkRecordKey(key);

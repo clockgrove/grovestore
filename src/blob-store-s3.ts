@@ -1008,6 +1008,7 @@ async function openBackend(
 
   const metadataPrefix = prefix === "" ? "metadata/" : `${prefix}/metadata/`;
   const records: RecordStore = {
+    maxKeyLength: 1024 - new TextEncoder().encode(metadataPrefix).byteLength,
     async put(key, bytes, { signal } = {}) {
       try {
         await client.send(

@@ -355,7 +355,16 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
   }
 
   const metaDir = join(root, "metadata");
-  const pathOf = (key: string) => join(metaDir, ...key.split("/"));
+  /** Keys under hashes/ start with a 64-hex hash; on disk they fan out by its first four digits
+   * (hashes/ab/cd/abcd…/), so no folder a listing reads grows with the number of hashes. */
+  const pathOf = (key: string) => {
+    const parts = key.split("/");
+    if (parts[0] === "hashes" && (parts[1]?.length ?? 0) >= 4) {
+      const hash = parts[1] as string;
+      parts.splice(1, 0, hash.slice(0, 2), hash.slice(2, 4));
+    }
+    return join(metaDir, ...parts);
+  };
   const missing = (error: unknown) => codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR";
   const recordFailure = (error: unknown, key: string, signal?: AbortSignal) => {
     if (signal?.aborted) return signal.reason;
@@ -375,6 +384,7 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     match: { prefix: string; from: string | undefined; want: number },
     out: string[],
     signal?: AbortSignal,
+    fanned = "",
   ): Promise<void> {
     signal?.throwIfAborted();
     let entries;
@@ -389,6 +399,18 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
       .map((entry) => ({ entry, order: entry.isDirectory() ? `${entry.name}/` : entry.name }))
       .sort((x, y) => (x.order < y.order ? -1 : x.order > y.order ? 1 : 0));
     const { prefix, from } = match;
+    if (rel === "hashes/" && fanned.length < 4) {
+      // A fan-out folder: every key below starts with rel + fanned + its two digits.
+      for (const { entry } of ordered) {
+        if (out.length >= match.want) return;
+        if (!entry.isDirectory() || entry.name.length !== 2) continue;
+        const lead = rel + fanned + entry.name;
+        if (!lead.startsWith(prefix) && !prefix.startsWith(lead)) continue;
+        if (from !== undefined && from > lead && !from.startsWith(lead)) continue;
+        await walk(join(base, entry.name), rel, match, out, signal, fanned + entry.name);
+      }
+      return;
+    }
     for (const { entry, order } of ordered) {
       if (out.length >= match.want) return;
       const key = rel + order;
@@ -448,7 +470,7 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
       if (size > 0) {
         try {
           await walk(
-            head ? join(metaDir, ...head.split("/").slice(0, -1)) : metaDir,
+            head ? pathOf(head.slice(0, -1)) : metaDir,
             head,
             { prefix, from, want: size + 1 },
             found,

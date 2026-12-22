@@ -14,6 +14,7 @@ export { memoryAdapter } from "./blob-store-memory.ts";
 export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
 export { openFiles } from "./blob-store-files.ts";
 export type {
+  EraseOptions,
   EraseResult,
   FileEntry,
   FilePutOptions,

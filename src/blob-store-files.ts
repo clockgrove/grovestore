@@ -32,7 +32,7 @@ export interface FileRef {
 }
 
 export interface FilePutOptions extends Omit<PutSourceOptions, "refresh"> {
-  /** A name of up to 900 encoded characters; parts are separated by "/". Storing a name again adds an entry. */
+  /** A name of up to 900 encoded characters, fewer where the store's keys are short (s3, az and gs with a long prefix); parts are separated by "/". Storing a name again adds an entry. */
   name?: string;
   contentType?: string;
   metadata?: Record<string, string>;
@@ -392,6 +392,14 @@ export function openFiles(store: BlobStore): FileStore {
       records();
       const encoded = name === undefined ? undefined : checkName(name);
       checkPutOptions(options);
+      const room = records().maxKeyLength;
+      // Checked before the blob is stored: the marker is the longest key an entry writes.
+      if (
+        encoded !== undefined &&
+        room !== undefined &&
+        markerKey("0".repeat(64), expiresAt, `${"0".repeat(26)}/${encoded}`).length > room
+      )
+        throw invalid("The name is too long for this store's keys", "too_long");
       const old = replaces === undefined ? undefined : parseId(replaces);
       const hash = await store.put(source, { ...rest, signal, refresh: true });
       const size = knownSize(source) ?? (await store.stat(hash, { signal })).size;

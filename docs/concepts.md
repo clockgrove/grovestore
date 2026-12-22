@@ -142,7 +142,7 @@ Several writers may save under one name at once, and "latest" is by write time t
 Files add records under `metadata/`, beside the blobs under `sha256/`:
 
 - `metadata/names/<encoded name>/@/<tid>`: one entry per save, each its own object, never rewritten. The `<tid>` sorts newest first.
-- `metadata/hashes/<hash>/<expiry>/<id>`: an empty marker per entry. It is written after the file and before the entry, so a crash leaves at worst a marker that a sweep can report.
+- `metadata/hashes/<hash>/<expiry>/<id>`: an empty marker per entry. It is written after the file and before the entry, so a crash between the two leaves at worst a marker with no entry and never an entry whose file is missing. A sweep reads listings only and counts a marker with no expiry as a live entry, so such a marker is never reported: it keeps its file from every sweep and from `erase`, and the file still shows in `withHash`, as after an interrupted `remove`. A marker with an expiry lets its file go once that expiry passes.
 
 A store used only by hash is unchanged. A backend keeps records through its optional `records` member (see [Adapters](reference.md#files-with-names)); `memory`, `file`, `s3`, `az` and `gs` have it. Without it, `openFiles` calls fail `unsupported`.
 
@@ -151,6 +151,8 @@ A store used only by hash is unchanged. A backend keeps records through its opti
 Names are case-sensitive on every platform. A name is refused with `invalid_input` when it is empty, has an empty part (`a//b`, a leading or trailing `/`), has a `.` or `..` part (which would climb out), or holds a NUL or an unpaired surrogate.
 
 Length is counted in the encoded form: the lowercase ASCII letters, digits, `.`, `_` and `-` count one each, and every other byte of the UTF-8 form counts three. Each part between slashes may be up to 240 and the whole name up to 900.
+
+On `s3`, `az` and `gs` a key is at most 1024 bytes, and the longest key a save writes is its marker: the store's prefix, `metadata/`, then 109 characters plus the encoded name (110 or more with an expiry past the year 5188). So on those stores a name may be at most 1024 − 109 − the length of `<prefix>/metadata/` characters long: 898 on `s3://bucket/pre/fix`, while with no prefix or one of up to 5 characters the general 900 is the lower limit. `put` refuses a longer name with `invalid_input` before it stores the file. A store with a long prefix lowers the limit by as much, so keep prefixes short.
 
 ### What each call costs
 
@@ -168,6 +170,8 @@ Requests per call, where a page is up to 1000 keys:
 | `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal  |
 
 `find` by prefix or pattern lists everything under the literal prefix before the first wildcard, so give it a long one. A store of 10 million entries and files takes about 20,000 list requests per full sweep.
+
+On a `file` store a listing is a walk of folders, not a request: the markers fan out as `metadata/hashes/<2 hex>/<2 hex>/<hash>/`, so a page reads folders of at most 256 names plus one folder per hash it passes, and a sweep holds no more than one page and those folders in memory. Its time grows with the number of hashes, one folder read each: about 0.2 ms per hash on a local disk, so about 3 minutes per million. A name with many entries is one folder, read whole for each page of `byName` or `latest` on it.
 
 Use a database instead when you need queries other than by name, prefix, pattern and hash, transactions across entries, frequent sweeps of very large stores, or a name that must be unique.
 
