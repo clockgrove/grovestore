@@ -47,6 +47,36 @@ function missing(peer: SdkPackage) {
   };
 }
 
+const LOOPBACK_V4 = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+function checkEndpoint(endpoint: string) {
+  const bad = (message: string) => new StoreError("invalid_input", message);
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    throw bad("The endpoint option is an https URL, or an http URL for a loopback host");
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw bad("The endpoint option is an https URL, or an http URL for a loopback host");
+  }
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    endpoint.includes("?") ||
+    endpoint.includes("#")
+  ) {
+    throw bad("The endpoint option takes no username, password, query or fragment");
+  }
+  const host = url.hostname;
+  const loopback = host === "localhost" || host === "[::1]" || LOOPBACK_V4.test(host);
+  if (url.protocol === "http:" && !loopback) {
+    throw bad("Plain http is allowed for an endpoint only when its host is a loopback host");
+  }
+}
+
 function parseUri(uri: URL) {
   const account = uri.hostname;
   const path = uri.pathname;
@@ -61,13 +91,27 @@ function parseUri(uri: URL) {
     uri.port ||
     uri.username ||
     uri.password ||
-    uri.search ||
     uri.hash
   ) {
     throw new StoreError("invalid_input", "Expected az://account/container[/prefix]");
   }
+  for (const key of uri.searchParams.keys()) {
+    if (key !== "endpoint") {
+      throw new StoreError(
+        "invalid_input",
+        `An az store URI takes the option endpoint, not ${key}: az://account/container[/prefix]?endpoint=<url>`,
+      );
+    }
+  }
+  const endpoint = uri.searchParams.get("endpoint") ?? undefined;
+  if (endpoint !== undefined) checkEndpoint(endpoint);
   try {
-    return { account, container, prefix: [...prefix.map(decodeURIComponent), "sha256"].join("/") };
+    return {
+      account,
+      container,
+      endpoint,
+      prefix: [...prefix.map(decodeURIComponent), "sha256"].join("/"),
+    };
   } catch {
     throw new StoreError("invalid_input", "Invalid az prefix encoding");
   }
@@ -85,7 +129,9 @@ function idleCause(error: unknown): boolean {
 }
 
 /**
- * `endpoint` replaces https://account.blob.core.windows.net; tests point it at a local server.
+ * The account's Blob service URL is the `endpoint` query option of the store URI, else `endpoint`, else
+ * https://account.blob.core.windows.net. Only the URI option is checked (https, or http for a loopback host);
+ * this argument is trusted, and tests point it at a local server.
  * Without `httpClient` the SDK's own Node client runs on an agent whose sockets are destroyed after `idleTimeoutMs`
  * without a byte in either direction; the SDK's per-try timeout would instead cap a slow but live transfer.
  */
@@ -93,7 +139,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
   return {
     scheme: "az",
     async open(uri, context) {
-      const { account, container, prefix } = parseUri(uri);
+      const { account, container, prefix, endpoint: named } = parseUri(uri);
       const sdk = await import("@azure/storage-blob").catch(missing(SDK_PACKAGES.az.base[0]));
       const store = uri.href;
       const accepts: ("accountKey" | "sas" | "identity")[] = ["accountKey", "sas", "identity"];
@@ -123,7 +169,9 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             },
           },
         );
-      const url = new URL(`${endpoint ?? `https://${account}.blob.core.windows.net`}/${container}`);
+      const url = new URL(
+        `${(named ?? endpoint ?? `https://${account}.blob.core.windows.net`).replace(/\/+$/, "")}/${container}`,
+      );
       const idleTimeoutMs = context.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
       const agent =
         url.protocol === "http:"
@@ -466,6 +514,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
       });
       return {
         shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
+        shareResponseHeaders: true,
         async describe() {
           return {
             identity,
@@ -487,7 +536,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
                   : {},
           };
         },
-        async share(hash, { expiresInS, signal }) {
+        async share(hash, { expiresInS, contentType, contentDisposition, signal }) {
           if (answer.kind === "sas") {
             throw new StoreError(
               "forbidden",
@@ -525,6 +574,8 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             blobName: `${prefix}/${hash}`,
             permissions: sdk.BlobSASPermissions.parse("r"),
             expiresOn,
+            ...(contentType === undefined ? {} : { contentType }),
+            ...(contentDisposition === undefined ? {} : { contentDisposition }),
           };
           let sas: { toString(): string };
           if (federated) {

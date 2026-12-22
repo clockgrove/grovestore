@@ -252,7 +252,12 @@ export class S3Stub {
     );
     const object = this.objects.get(key);
     if (!object) return this.#xml(404, "NoSuchKey", "The specified key does not exist.");
-    return new Response(new Uint8Array(object.bytes), { status: 200 });
+    const headers: Record<string, string> = {};
+    const type = query.get("response-content-type");
+    const disposition = query.get("response-content-disposition");
+    if (type !== null) headers["content-type"] = type;
+    if (disposition !== null) headers["content-disposition"] = disposition;
+    return new Response(new Uint8Array(object.bytes), { status: 200, headers });
   };
 
   #xml(status: number, code: string, message: string): Response {

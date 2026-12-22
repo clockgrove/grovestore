@@ -12,6 +12,8 @@ A blob is a run of bytes. Its key is its hash: the lowercase SHA-256 hex of the 
 
 Every method that takes a hash refuses one that is not 64 lowercase hex characters with `invalid_input`, before any I/O.
 
+Other tools often write a hash as `sha256:<hex>`. [`parseHash`](reference.md#parsehash) reads those forms and returns the 64-character form the store takes.
+
 ## Stores and URIs
 
 A store is a place that holds blobs. You open one by URI, and the URI's scheme picks the adapter that serves it:
@@ -19,6 +21,7 @@ A store is a place that holds blobs. You open one by URI, and the URI's scheme p
 | URI                                                                        | Store                         |
 | -------------------------------------------------------------------------- | ----------------------------- |
 | `file:///srv/media`                                                        | a local folder                |
+| `memory:`                                                                  | the process's memory          |
 | `https://cdn.example.com/media`                                            | a web host, read only         |
 | `az://account/container/media`                                             | an Azure container and prefix |
 | `gs://my-bucket/media`                                                     | a GCS bucket and prefix       |
@@ -36,7 +39,7 @@ console.log(store.uri); // https://cdn.example.com/media
 try {
   await openBlobStore("nowhere://my-bucket/media");
 } catch (error) {
-  console.log((error as Error).message); // No store adapter serves "nowhere"; available schemes: az, file, gs, https, s3
+  console.log((error as Error).message); // No store adapter serves "nowhere"; available schemes: az, file, gs, https, memory, s3
 }
 ```
 
@@ -47,7 +50,7 @@ try {
 Every store has the same methods. Which of them work depends on the store.
 
 - **Always present:** `describe`, `put`, `get`, `has`, `stat`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
-- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3`, `az` and `gs` adapters offer `share`; `file` and `https` do not.
+- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3`, `az` and `gs` adapters offer `share`; `file`, `memory` and `https` do not.
 
 ## Integrity
 
@@ -65,6 +68,25 @@ Anyone who can reach a store and knows a hash can read that blob, and `has` tell
 
 When tenants must not learn about each other, give each one a prefix: `s3://my-bucket/tenants/a` and `s3://my-bucket/tenants/b` are separate stores. The same file is then stored once per tenant.
 
+## Blob references
+
+A blob reference is a small JSON object that lets one tool or agent hand a blob to another. For example: `{"hash":"sha256:<64 lowercase hex>","size":1234,"contentType":"image/png","store":"s3://my-bucket/media?region=us-east-1"}`.
+
+| Field         | Holds                                                                              |
+| ------------- | ---------------------------------------------------------------------------------- |
+| `hash`        | The blob's hash, written `sha256:<hex>` with 64 lowercase hex characters.          |
+| `size`        | The byte count, a non-negative safe integer.                                       |
+| `contentType` | A media type. The store keeps none, so the sender supplies it from its own record. |
+| `store`       | The URI of the store that holds the blob: the sender's `store.uri`.                |
+
+All four fields are required. A receiver ignores fields it does not know.
+
+A reference never carries a credential. GroveStore already drops a username and password from `store.uri`; do not put a key, token, signed query or share link in any field. Each side opens the store with its own [credential sources](#credential-sources).
+
+A reference grants nothing (see [A hash is not permission](#a-hash-is-not-permission)). The receiver decides which stores it may open and checks `store` against that list before opening it. It reads `hash` with [`parseHash`](reference.md#parsehash), and it checks the size it gets against `size`.
+
+For the steps on both sides, see [Pass a blob between tools](recipes.md#pass-a-blob-between-tools).
+
 ## Streaming and memory
 
 | Method               | Takes or gives                                          | Memory                     |
@@ -77,7 +99,7 @@ When tenants must not learn about each other, give each one a prefix: `s3://my-b
 | `getStream`          | a hash, returns a web `ReadableStream`                  | flat on all built-ins      |
 | `getRangeUnverified` | a hash and a byte range, returns a web `ReadableStream` | flat on all built-ins      |
 
-`file`, `az`, `gs` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
+`file`, `memory`, `az`, `gs` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
 
 `putStream` needs the hash before the bytes arrive. Use it when the hash is already known, such as a client that sends it with an upload. When it is not, use `putFile` (it hashes the file first) or `put`. A stream you pass to `putStream` is read once.
 
@@ -108,7 +130,7 @@ try {
 
 `share(hash, { expiresInS })` gives another party a link to read one blob until it expires. `expiresInS` is a positive integer, and the result is a `SharedLink`: `url`, `expiresAt`, `expiresInS` and, when the link is shorter than asked, `limitedBy`. The store refuses an `expiresInS` that is not a positive integer, or that exceeds the adapter's longest link (`maxExpiresInS` in `describe().operations.share`), with `invalid_input`.
 
-An `s3` store signs a `GetObject` URL (SigV4), after it finds the blob (`not_found` when absent). A plain GET with no headers reads it, from a browser or any HTTP client. The longest link is 604800 s (7 days). A credential that lapses sooner shortens the link to the credential's remaining whole seconds, and the link says so: `limitedBy` is `"credential"`, and `expiresInS` and `expiresAt` hold the shorter life. A credential with under 1 s left fails `expired`. Until a call or a credential answer says more, the `s3` store reports `share` as `unknown`.
+An `s3` store signs a `GetObject` URL (SigV4), after it finds the blob (`not_found` when absent). A plain GET with no headers reads it, from a browser or any HTTP client. The longest link is 604800 s (7 days). A credential that lapses sooner shortens the link to the credential's remaining whole seconds, and the link says so: `limitedBy` is `"credential"`, and `expiresInS` and `expiresAt` hold the shorter life. A credential with under 1 s left fails `expired`. Until a call or a credential answer says more, the `s3` store reports `share` as `unknown`. It signs the options as `response-content-type` and `response-content-disposition` query parameters.
 
 An `az` store, after it finds the blob (`not_found` when absent), returns a read-only (`sp=r`) SAS URL. The longest link is 604800 s (7 days). What signs it depends on the credential:
 
@@ -119,6 +141,10 @@ An `az` store, after it finds the blob (`not_found` when absent), returns a read
 The permissions each credential needs are in [Azure list, remove and share](adapters.md#azure-list-remove-and-share).
 
 A `gs` store signs a V4 URL in path style (`https://storage.googleapis.com/<bucket>/<object>?X-Goog-…`), after it finds the blob (`not_found` when absent). Only `host` is signed, so a plain GET reads it. With a `serviceAccount` credential it signs locally with the private key, needs no extra IAM permission, and the reader gets what the service account can read (`storage.objects.get`). The longest link is 604800 s, and a credential `expiresAt` that comes sooner shortens it as on `s3`. With an `identity` credential it signs through the IAM Credentials API `signBlob` as the identity's service account, which needs `iam.serviceAccounts.signBlob` on that account (`roles/iam.serviceAccountTokenCreator`) and `iamcredentials.googleapis.com` enabled; a refused `signBlob` fails `forbidden`. The longest link is then 43200 s (12 hours) and is never shortened, so `limitedBy` is absent. A credential that cannot sign, such as user credentials from `gcloud auth application-default login` or workload identity federation without service account impersonation, makes `share` fail `unsupported`. See [Azure Blob and Google Cloud Storage](adapters.md#azure-blob-and-google-cloud-storage).
+
+A shared link can also set what the browser is told about the file: `contentType` (a media type such as `image/png`), `fileName` and `disposition` (`"inline"` or `"attachment"`). The link then answers with that `Content-Type` and a `Content-Disposition` carrying the file name, and a reader cannot change them, because they are part of the signature. A `fileName` alone means `attachment`; a `disposition` alone sends a bare `inline` or `attachment`. With none of the three, the link serves the object's stored type. The store refuses any other option, and a malformed `contentType`, `fileName` (empty, not a string, or holding a lone surrogate) or `disposition`, with `invalid_input` and `details.option` naming it, before any request. A store that cannot set them fails `unsupported`. `az` signs them as SAS `rscd` and `rsct`, and `gs` as V4 `response-content-disposition` and `response-content-type`.
+
+**Untrusted uploads.** A browser that shows a file inline renders it from the bucket's origin. HTML or SVG can run script there, and a declared type that the bytes do not match can be sniffed into one that does. So serve an upload you do not control with `disposition: "attachment"` (the default whenever you give a `fileName`). Use `inline` only for content you trust or have checked, with a fixed safe type such as `image/png` rather than a type taken from the uploader, and never with `text/html` or `image/svg+xml` for user content.
 
 ## describe(): what this store lets you do
 
@@ -253,7 +279,7 @@ Sources are asked in the order you list them, and the first answer wins.
 - `operations` in an answer tells `describe()` which operations the credential permits (see [Scoped keys](recipes.md#show-what-a-scoped-key-permits)).
 - `expiresAt` gives the credential expiry. Reopen an `az` or `gs` store with a fresh credential when its `accountKey`, `serviceAccount` or `sas` answer expires. The `s3` adapter asks its sources for a fresh key once the held one lapses.
 
-What no answer means is up to the adapter. `az`, `gs` and `s3` fail `unauthenticated` when they open; `https` never asks and never sends a credential; `file` never asks.
+What no answer means is up to the adapter. `az`, `gs` and `s3` fail `unauthenticated` when they open; `https` never asks and never sends a credential; `file` and `memory` never ask.
 
 ### Profiles and platform identities
 

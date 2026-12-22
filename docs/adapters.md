@@ -1,10 +1,11 @@
 # Adapters
 
-An adapter serves one URI scheme. GroveStore has five built in, `az`, `file`, `gs`, `https` and `s3`, and you can register your own. This page gives each built-in adapter's exact behavior, then shows how to write an adapter and prove it.
+An adapter serves one URI scheme. GroveStore has six built in, `az`, `file`, `gs`, `https`, `memory` and `s3`, and you can register your own. This page gives each built-in adapter's exact behavior, then shows how to write an adapter and prove it.
 
 - [file://](#file-a-local-folder)
 - [https://](#https-a-web-host-read-only)
 - [Azure Blob and Google Cloud Storage](#azure-blob-and-google-cloud-storage)
+- [memory:](#memory-one-processs-memory)
 - [s3://](#s3-aws-s3-and-cloudflare-r2)
 - [Write your own adapter](#write-your-own-adapter)
 - [Prove an adapter](#prove-an-adapter)
@@ -70,7 +71,7 @@ What stays your job:
 
 ## Azure Blob and Google Cloud Storage
 
-Both adapters support `put`, `get`, `has` and `stat`, including streaming and file transfers, and `getRangeUnverified` (`az` asks with `download(offset, count)`, `gs` with `createReadStream({ start, end })`). `stat` reads the blob's properties (`az`: `contentLength`, `lastModified`; `gs`: `size`, `updated`) without downloading it. They publish at `<prefix>/sha256/<hash>` with a create-only condition, so even concurrent writes leave an existing object untouched. Omit the prefix to use `sha256/<hash>`. Leave credentials, query strings and fragments out of the URI.
+Both adapters support `put`, `get`, `has` and `stat`, including streaming and file transfers, and `getRangeUnverified` (`az` asks with `download(offset, count)`, `gs` with `createReadStream({ start, end })`). `stat` reads the blob's properties (`az`: `contentLength`, `lastModified`; `gs`: `size`, `updated`) without downloading it. They publish at `<prefix>/sha256/<hash>` with a create-only condition, so even concurrent writes leave an existing object untouched. Omit the prefix to use `sha256/<hash>`. Leave credentials and fragments out of the URI. `gs` takes no query string; `az` takes one option, `endpoint` (see Azure endpoints).
 
 | Store                          | Install                                    | Credential source answer                                                                                                                               |
 | ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -81,13 +82,13 @@ Both schemes also accept `{ kind: "identity" }`. See [Profiles and platform iden
 
 Both offer `list`, `remove` and `share` beside `put`, `get`, `has` and `stat`. On `gs` they behave as follows; `az` is in [Azure list, remove and share](#azure-list-remove-and-share).
 
-| Aspect     | `gs` behavior                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list`     | Pages through the bucket listing under `<prefix>/sha256/` and follows every page (GCS returns at most 1000 names per page). `listEntries` gives `{ hash, identity: { modifiedAt, generation }, size }`: `modifiedAt` is the object's `updated` in milliseconds and `generation` is its generation. There is no `etag`.                                                                                    |
-| `remove`   | Deletes the object. It answers `false` when the blob was absent.                                                                                                                                                                                                                                                                                                                                          |
-| `refresh`  | `put({ refresh: true })` of a held blob patches its metadata, setting custom metadata `grovestore-refreshed` to the time, so `updated` (the write time) becomes current. Content type, storage class, encryption and generation stay. There is no new generation, so a versioned bucket keeps no extra version. A blob that is gone meanwhile is uploaded again.                                          |
-| `removeIf` | Reads the object's metadata, checks the condition, then deletes with `ifGenerationMatch` set to the generation it checked. A write between the check and the delete makes a new generation, so the blob stays and the answer is `{ status: "kept", reason: "changed" }`. An absent blob is kept with reason `missing`.                                                                                    |
-| `share`    | Answers `not_found` when the blob is absent, then returns a V4 signed URL in path style (`https://storage.googleapis.com/<bucket>/<object>?X-Goog-…`). Only `host` is signed, so a plain GET with no headers reads it. How it is signed depends on the credential, as the next table shows. `describe()` reports `list`, `remove` and `share` as `unknown` until a call or a credential answer says more. |
+| Aspect     | `gs` behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list`     | Pages through the bucket listing under `<prefix>/sha256/` and follows every page (GCS returns at most 1000 names per page). `listEntries` gives `{ hash, identity: { modifiedAt, generation }, size }`: `modifiedAt` is the object's `updated` in milliseconds and `generation` is its generation. There is no `etag`.                                                                                                                                                                                                          |
+| `remove`   | Deletes the object. It answers `false` when the blob was absent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `refresh`  | `put({ refresh: true })` of a held blob patches its metadata, setting custom metadata `grovestore-refreshed` to the time, so `updated` (the write time) becomes current. Content type, storage class, encryption and generation stay. There is no new generation, so a versioned bucket keeps no extra version. A blob that is gone meanwhile is uploaded again.                                                                                                                                                                |
+| `removeIf` | Reads the object's metadata, checks the condition, then deletes with `ifGenerationMatch` set to the generation it checked. A write between the check and the delete makes a new generation, so the blob stays and the answer is `{ status: "kept", reason: "changed" }`. An absent blob is kept with reason `missing`.                                                                                                                                                                                                          |
+| `share`    | Answers `not_found` when the blob is absent, then returns a V4 signed URL in path style (`https://storage.googleapis.com/<bucket>/<object>?X-Goog-…`). Only `host` is signed, so a plain GET with no headers reads it. `contentType`, `fileName` and `disposition` are signed as `response-content-type` and `response-content-disposition`. How it is signed depends on the credential, as the next table shows. `describe()` reports `list`, `remove` and `share` as `unknown` until a call or a credential answer says more. |
 
 | Credential                   | Signing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Longest link                                                                                                                                                                                                                               |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -100,12 +101,37 @@ Opening the store loads only its SDKs. A missing SDK fails `unsupported` with `d
 
 For `accountKey`, `sas` and `serviceAccount`, `describe()` reports the supplied identity, defaulting to the Azure account name, `sas` or the service account email. It includes `expiresAt` as a Date when known. For SAS this is the earlier of the token's `se` and the source's `expiresAt` when both are given. Reopen with a fresh credential after expiry.
 
+### Azure endpoints
+
+`az://account/container[/prefix]?endpoint=<url>` sets the account's Blob service URL; the container is appended to it. The default is `https://<account>.blob.core.windows.net`. The account stays the URI host, because it names the account for account-key and SAS signing. `endpoint` is the only option: any other, or an endpoint with a username, password, query or fragment, fails `invalid_input`. A trailing `/` is trimmed, and the endpoint may carry a port and a path. Percent-encoding the value is optional.
+
+| Service                             | URI                                                                                      |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| Azure Government                    | `az://account/container/media?endpoint=https://account.blob.core.usgovcloudapi.net`      |
+| Azure China                         | `az://account/container/media?endpoint=https://account.blob.core.chinacloudapi.cn`       |
+| Custom domain                       | `az://account/container/media?endpoint=https://files.example.com`                        |
+| Azurite (emulator, account in path) | `az://devstoreaccount1/container/media?endpoint=http://127.0.0.1:10000/devstoreaccount1` |
+
+The endpoint must be `https`. Plain `http` is accepted only for a loopback host (`localhost`, an IPv4 address in `127.0.0.0/8`, or `[::1]`); any other `http` host fails `invalid_input`. For Azurite use `{ kind: "accountKey", accountKey }` with the emulator's well-known `devstoreaccount1` key. `share` links are built on the endpoint. For `{ kind: "identity" }` in a sovereign cloud, `@azure/identity` takes its authority host from `AZURE_AUTHORITY_HOST`.
+
+### Retries
+
+`az` passes no retry options, so the Azure Storage SDK's default exponential retry policy applies: up to 4 tries per request, waiting longer each time (from 4 s, at most 120 s), on 500, 503 and network errors. 429 and other statuses are not retried. `putStream` and `putFile` upload through `uploadStream`, which buffers each block, so a retried request resends the same bytes. The adapter adds no retry loop.
+
+On `gs` the SDK's own retries stay off, so upload memory stays flat. The adapter retries a request Google Cloud answers with 408, 429 or 5xx, at most 3 tries per call, waiting about 200 ms then 1 s (jittered), and stops at once when the call's `signal` aborts. This covers:
+
+- `has`, `stat`, and `get`, `getStream` and `getRangeUnverified` up to the first byte. A failure mid-stream reaches the caller.
+- Each page of `list` and `listEntries`, and the existence check of `share`.
+- Create-only writes. A retry starts a new create-only upload session and reads the bytes again. `put` and `putFile` can, but a `putStream` body cannot be read again, so a failed `putStream` fails with the first error (`unavailable` with `details.status`) and stores nothing. To retry it, open a new stream. If an earlier try had already stored the blob, the retry finds it held and succeeds.
+
+`remove` and `removeIf` are not retried, because a refused delete may have been applied. Network errors and the idle timeout are not retried. After the last try the call fails `unavailable` with `details.status`.
+
 ### Azure list, remove and share
 
 - `list` and `listEntries` stream List Blobs pages (continuation markers) under `<prefix>/sha256/`. `listEntries` gives each blob's `hash`, `identity: { modifiedAt, etag }` and `size`.
 - `remove` deletes the blob if it exists and returns `true`, or `false` when it was absent. `removeIf` reads the blob's properties, checks the condition, then deletes with `If-Match: <etag>`, so a write between the check and the delete keeps the blob (`kept`, `changed`). Deletes include the blob's snapshots.
 - `put({ refresh: true })` of a held blob calls Set Blob Metadata with the blob's own metadata: `Last-Modified` and the ETag change, while content type and other properties, access tier and encryption stay. With blob versioning on it adds a version. A blob that is gone meanwhile is uploaded again.
-- `share(hash, { expiresInS })` finds the blob (`not_found` when absent) and returns a read-only (`sp=r`) SAS URL. The longest link is 604800 s (7 days), reported as `describe().operations.share.maxExpiresInS`; longer fails `invalid_input`.
+- `share(hash, { expiresInS })` finds the blob (`not_found` when absent) and returns a read-only (`sp=r`) SAS URL. `contentType`, `fileName` and `disposition` are signed as `rsct` and `rscd`. The longest link is 604800 s (7 days), reported as `describe().operations.share.maxExpiresInS`; longer fails `invalid_input`.
 
 What each credential can do:
 
@@ -146,7 +172,7 @@ Any other option, a username or password, a fragment, a missing bucket or an inv
 | Credentials     | Accepts `key` (`id`, `secret`, optional `sessionToken` and `expiresAt`), [`profile` or `identity`](concepts.md#profiles-and-platform-identities). No answer, or a profile or identity for which the AWS SDK finds no credential, fails `unauthenticated`. An unsupported kind fails `credential_failed`. An already expired key fails `expired`. Once the held key's `expiresAt` passes, the adapter asks its sources again and signs the next request with the fresh key.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Writes          | `put`, `putStream` and `putFile` upload through `@aws-sdk/lib-storage`, which switches to a multipart upload above its part size.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | No overwrite    | By default every write sends `If-None-Match: *` on `PutObject` and `CompleteMultipartUpload`. A 412 means the key exists: the write counts as done once `HeadObject` confirms the expected size, and a different size is `hash_mismatch`, because the stored object is damaged. Above 5 MiB, a `HeadObject` first skips the upload when the object is there with the right size. A held object of the right size is not read, so storing a blob again does not repair one with wrong bytes: remove it first. A 409 (a conflicting delete) restarts the write once from the start of the stream; a second 409 is `unavailable`. With `conditionalWrites=false` none of this applies: see [Without conditional writes](#without-conditional-writes).                                                                                                                                                                      |
-| `share`         | Answers `not_found` when the blob is absent (a HEAD, with the ranged-GET fallback below), then signs a `GetObject` URL with `@aws-sdk/s3-request-presigner`. Only `host` is signed, so a plain GET with no headers reads it, from a browser or any HTTP client. The longest link is 604800 s (7 days), reported as `maxExpiresInS`. A credential whose `expiresAt` comes sooner shortens the link to its remaining whole seconds and sets `limitedBy: "credential"`; under 1 s left fails `expired`. `describe()` reports `share` as `unknown` until a call or a credential answer says more.                                                                                                                                                                                                                                                                                                                           |
+| `share`         | Answers `not_found` when the blob is absent (a HEAD, with the ranged-GET fallback below), then signs a `GetObject` URL with `@aws-sdk/s3-request-presigner`. Only `host` is signed, so a plain GET with no headers reads it, from a browser or any HTTP client. `contentType`, `fileName` and `disposition` are signed as `response-content-type` and `response-content-disposition` query parameters. The longest link is 604800 s (7 days), reported as `maxExpiresInS`. A credential whose `expiresAt` comes sooner shortens the link to its remaining whole seconds and sets `limitedBy: "credential"`; under 1 s left fails `expired`. `describe()` reports `share` as `unknown` until a call or a credential answer says more.                                                                                                                                                                                    |
 | Reads           | `getStream` streams the object; `get` collects it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `refresh`       | `put({ refresh: true })` of a held blob copies the object onto itself (`CopyObject` with `MetadataDirective: REPLACE`), re-sending what a HEAD reports: content type, Cache-Control, Content-Disposition, Content-Encoding, Content-Language, user metadata, storage class and server-side encryption (SSE-S3, or SSE-KMS with its key). `LastModified` becomes current; a single-part object keeps its ETag and a multipart one gets a new one. The object's ACL resets to the bucket default. It needs `s3:GetObject` and `s3:PutObject`. A versioned bucket keeps the previous version. An object over 5 GiB, the `CopyObject` limit, fails `unsupported`; one in an archive storage class (Glacier Flexible Retrieval, Deep Archive) fails with the store's error until restored. An object that disappeared between the check and the copy is uploaded again; if it disappears again, the put fails `unavailable`. |
 | Range reads     | `getRangeUnverified` sends `GetObject` with `Range`; a 416 is an empty range.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -207,11 +233,34 @@ Errors mapped from an S3 answer carry `store`, `operation`, `identity`, `status`
 
 The repository's tests run this adapter offline against a scripted stub that answers as AWS and as R2 do, and against a pinned Versity Gateway binary that serves a real S3 API. The release suite also runs it against a live Cloudflare R2 bucket.
 
+## memory: one process's memory
+
+Every `memory:` URI opens a new, empty store held in the process's memory. The rest of the URI is ignored (`memory:` and `memory://x` behave alike). Two opened stores share nothing, even from the same URI, and nothing outlives the store object.
+
+| Aspect     | Behavior                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Operations | `put`, `get`, `has`, `list`, `remove`, with `stat`, streams, range reads, `listEntries` and `removeIf`. `share` is absent.            |
+| Auth       | `local`, identity `process`. It needs no credential.                                                                                  |
+| Copies     | It copies bytes on `put` and on every read, so changing a buffer after `put`, or one `get` returned, does not change the stored blob. |
+| Writes     | Storing a blob the store already holds makes its write time current, as `file` does.                                                  |
+| Runtimes   | It needs no file system, so it works in Cloudflare Workers. An adapter you register with scheme `memory` replaces it.                 |
+
+```ts
+import { openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const hash = await store.put(new TextEncoder().encode("hello"));
+console.log(await store.has(hash)); // true
+
+const other = await openBlobStore("memory:");
+console.log(await other.has(hash)); // false
+```
+
 ## Write your own adapter
 
 An adapter is a `scheme` and an `open(uri, context)` that returns a `StoreBackend`. The backend offers an operation by having its method: `describe`, `get` and `has` are required, the rest optional.
 
-This in-memory adapter is complete. Register it with the `adapters` option:
+This adapter keeps blobs in a `Map` and is complete. It copies what it is given and what it returns, because a caller may change its buffer after `put`, or the one `get` returned, and the stored blob must not change. Register it with the `adapters` option:
 
 ```ts
 import { openBlobStore, StoreError } from "@clockgrove/grovestore";
@@ -219,18 +268,18 @@ import type { StoreAdapter } from "@clockgrove/grovestore";
 
 const blobs = new Map<string, Uint8Array>();
 
-const memoryAdapter: StoreAdapter = {
-  scheme: "memory",
+const mapAdapter: StoreAdapter = {
+  scheme: "map",
   open: () => ({
     describe: async () => ({ identity: "process", auth: "local" }),
     get: async (hash) => {
       const bytes = blobs.get(hash);
       if (!bytes) throw new StoreError("not_found", `No blob ${hash}`);
-      return bytes;
+      return bytes.slice();
     },
     has: async (hash) => blobs.has(hash),
     put: async (hash, bytes) => {
-      blobs.set(hash, bytes);
+      blobs.set(hash, bytes.slice());
     },
     list: async function* () {
       yield* blobs.keys();
@@ -239,9 +288,13 @@ const memoryAdapter: StoreAdapter = {
   }),
 };
 
-const store = await openBlobStore("memory://scratch", { adapters: [memoryAdapter] });
-const hash = await store.put(new TextEncoder().encode("hello"));
+const store = await openBlobStore("map://scratch", { adapters: [mapAdapter] });
+const bytes = new TextEncoder().encode("hello");
+const hash = await store.put(bytes);
 console.log(hash); // 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+bytes[0] = 0;
+(await store.get(hash))[0] = 0;
+console.log(new TextDecoder().decode(await store.get(hash))); // hello
 console.log(await store.remove?.(hash)); // true
 console.log((await store.describe()).operations.share.state); // unsupported
 ```
@@ -259,7 +312,7 @@ import type {
   RemoveCondition,
   RemoveResult,
   StoreEntry,
-  ShareOptions,
+  BackendShareOptions,
   SharedLink,
   StoreOperation,
 } from "@clockgrove/grovestore";
@@ -305,13 +358,14 @@ interface StoreBackend {
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
   remove?(hash: string, options?: CallOptions): Promise<boolean>;
   shareMaxExpiresInS?: number; // the longest link `share` can make; the store refuses more
-  share?(hash: string, options: ShareOptions): Promise<SharedLink>;
+  shareResponseHeaders?: boolean; // set when `share` signs contentType and contentDisposition into its links
+  share?(hash: string, options: BackendShareOptions): Promise<SharedLink>;
 }
 ```
 
 ### In Workers
 
-An adapter that needs no disk also works in Cloudflare Workers and other runtimes with no file system. Open it through the core entry (`@clockgrove/grovestore/core`, or `@clockgrove/grovestore` under the `workerd` condition) and pass it in `adapters`. The adapter must not import Node's file modules. The core registers `https` and `s3`. See [Runtimes without a file system](reference.md#runtimes-without-a-file-system).
+An adapter that needs no disk also works in Cloudflare Workers and other runtimes with no file system. Open it through the core entry (`@clockgrove/grovestore/core`, or `@clockgrove/grovestore` under the `workerd` condition) and pass it in `adapters`. The adapter must not import Node's file modules. The core registers `https`, `memory` and `s3`. See [Runtimes without a file system](reference.md#runtimes-without-a-file-system).
 
 ### What the store does for you
 
@@ -325,7 +379,7 @@ The store wraps your backend, so every adapter behaves the same:
 - `getRange(hash, { offset, length? })` returns `{ stream, start }`, where `start` is the byte the stream actually begins at: at most `offset`, and `0` when the server sent the whole blob. An `offset` at or past the end gives an empty stream with `start` equal to `offset`. An absent blob throws `not_found`. The store skips and trims to the range and does not verify it; a `start` past `offset` fails `unavailable`. With it, the store offers `getRangeUnverified` and `getFile` resumes a broken body.
 - A backend without `stat` still serves `stat`: the store reads the blob through the verified stream (`getStream`, or `get`) and counts its bytes, with no `modifiedAt`, so it costs a full read. Add `stat` to answer from metadata. The store rejects an answer whose `size` is not a non-negative integer or whose `modifiedAt` is not finite as `unavailable`. A call to `stat` counts as `has` for what the store learns.
 - A backend with neither `put` nor `putStream` makes every write fail `unsupported`.
-- Every method gets the caller's `{ signal }` as its last argument (`putStream` gets `{ size, signal }`, `share` gets `{ expiresInS, signal }`). A backend that ignores it still behaves: the store rejects an aborted call with the signal's reason itself, and errors the stream `source()` hands to `putStream`, so a conforming backend never commits an aborted write. Read `options.signal` to stop work early, for example to pass it to a client. Adapters written before `signal` existed keep working unchanged.
+- Every method gets the caller's `{ signal }` as its last argument (`putStream` gets `{ size, signal }`, `share` gets `{ expiresInS, signal }`, plus `contentType` and `contentDisposition` when asked). A backend that ignores it still behaves: the store rejects an aborted call with the signal's reason itself, and errors the stream `source()` hands to `putStream`, so a conforming backend never commits an aborted write. Read `options.signal` to stop work early, for example to pass it to a client. Adapters written before `signal` existed keep working unchanged.
 - Anything your backend or `open` throws that is not a `StoreError` becomes `unavailable` with the original as `cause`. A `StoreError` passes through unchanged.
 - `describe()` reports a method you lack as `unsupported` by `adapter`, and an operation you have but did not report as `unknown` by `adapter`.
 - `uri` and `describe().uri` have the username and password removed.
@@ -360,32 +414,32 @@ console.log(report.skipped.join(", ")); // put unsupported, share
 
 The suite needs a `uri` it may write to when the adapter takes writes. Give `place` for a read-only store (the suite cannot seed it otherwise) and to let the suite check `hash_mismatch` with planted bytes. The suite checks `listEntries` and `removeIf` even when `list` and `remove` are absent. With `removeIf` alone it checks both cutoff outcomes. For [guarded removal](reference.md#guarded-removal), `place` must overwrite an existing blob even when the bytes match; without `place` the suite removes the blob and stores it again. The suite stores about 1,000 small blobs and one of 12 MiB. At the end it removes what it stored, if the store can remove. A check that needs something the store lacks is `skipped`, with the reason in its `error`. The checks:
 
-| Check                   | Proves                                                                                                                                                                                                                              |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `describe`              | identity, auth and every operation's state are valid; optional methods match their reported states                                                                                                                                  |
-| `absent`                | `has` is `false` and `get` fails `not_found` for an absent hash                                                                                                                                                                     |
-| `round trip`            | 0 B, 1 B and 1 MiB blobs read back the same; `put` is idempotent                                                                                                                                                                    |
-| `invalid hash`          | a malformed hash fails `invalid_input`                                                                                                                                                                                              |
-| `put unsupported`       | a store without writes fails `put` with `unsupported` (skipped when it takes writes)                                                                                                                                                |
-| `wrong bytes`           | planted wrong bytes fail `get` with `hash_mismatch` (needs `place`)                                                                                                                                                                 |
-| `stat`                  | `stat` gives each stored blob's size, and fails `not_found` for an absent blob. Where `listEntries` gives a `size`, it is right                                                                                                     |
-| `list`                  | `list` yields what was stored, as 64-character hashes. When available, `listEntries` gives each a modification time                                                                                                                 |
-| `long list`             | `list` and `listEntries` yield all of 1,001 blobs, so more than one page                                                                                                                                                            |
-| `remove`                | `remove` answers `true`, then `false`, and the blob is gone. When available, `removeIf` respects a cutoff, keeps a rewrite (needs `listEntries`) and deletes an unchanged blob                                                      |
-| `put stream`            | `putStream` stores 0 B, 1 B and 1 MiB blobs                                                                                                                                                                                         |
-| `stream mismatch`       | wrong bytes or a wrong size fail `hash_mismatch` and leave the key empty or unchanged                                                                                                                                               |
-| `upload in progress`    | a 12 MiB blob is absent until its upload ends, then reads back the same                                                                                                                                                             |
-| `broken upload`         | a source that breaks part-way fails `invalid_input` and leaves nothing under the key                                                                                                                                                |
-| `put unhashed`          | `putStreamUnhashed` stores 0 B and 1 MiB streams and returns their hash and size; a stream that breaks, passes `maxSize` or is aborted leaves nothing under the key and no temporary file                                           |
-| `share`                 | a shared link reads back the exact bytes; an absent hash fails `not_found`; an `expiresInS` of 0, or above `maxExpiresInS`, fails `invalid_input` (skipped when the store offers no `share`)                                        |
-| `get stream`            | `getStream` returns the bytes, fails `not_found` when absent, and errors on planted wrong bytes                                                                                                                                     |
-| `range`                 | `getRangeUnverified` returns slices, to-end, past-end and empty ranges, fails `not_found` when absent and `invalid_input` for a bad range, and returns planted wrong bytes unverified (skipped when the store offers no range read) |
-| `files`                 | `putFile` and `getFile` round-trip; a mismatch leaves no file and no temporary file                                                                                                                                                 |
-| `abort before the call` | every method called with an already aborted signal rejects with its reason                                                                                                                                                          |
-| `abort put stream`      | an aborted `putStream` rejects with the reason and leaves nothing under the key                                                                                                                                                     |
-| `abort get stream`      | an aborted `getStream` errors its stream with the reason                                                                                                                                                                            |
-| `abort list`            | an aborted `list` or `listEntries` ends with the reason                                                                                                                                                                             |
-| `abort get file`        | an aborted `getFile` rejects with the reason and leaves the target path and its folder untouched                                                                                                                                    |
-| `every error kind`      | with `withStoreFaults`, every error kind injected on `open`, `describe`, `get`, `has` and `put` reaches the caller as that kind                                                                                                     |
+| Check                   | Proves                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `describe`              | identity, auth and every operation's state are valid; optional methods match their reported states                                                                                                                                                                                                                                                                                              |
+| `absent`                | `has` is `false` and `get` fails `not_found` for an absent hash                                                                                                                                                                                                                                                                                                                                 |
+| `round trip`            | 0 B, 1 B and 1 MiB blobs read back the same; `put` is idempotent                                                                                                                                                                                                                                                                                                                                |
+| `invalid hash`          | a malformed hash fails `invalid_input`                                                                                                                                                                                                                                                                                                                                                          |
+| `put unsupported`       | a store without writes fails `put` with `unsupported` (skipped when it takes writes)                                                                                                                                                                                                                                                                                                            |
+| `wrong bytes`           | planted wrong bytes fail `get` with `hash_mismatch` (needs `place`)                                                                                                                                                                                                                                                                                                                             |
+| `stat`                  | `stat` gives each stored blob's size, and fails `not_found` for an absent blob. Where `listEntries` gives a `size`, it is right                                                                                                                                                                                                                                                                 |
+| `list`                  | `list` yields what was stored, as 64-character hashes. When available, `listEntries` gives each a modification time                                                                                                                                                                                                                                                                             |
+| `long list`             | `list` and `listEntries` yield all of 1,001 blobs, so more than one page                                                                                                                                                                                                                                                                                                                        |
+| `remove`                | `remove` answers `true`, then `false`, and the blob is gone. When available, `removeIf` respects a cutoff, keeps a rewrite (needs `listEntries`) and deletes an unchanged blob                                                                                                                                                                                                                  |
+| `put stream`            | `putStream` stores 0 B, 1 B and 1 MiB blobs                                                                                                                                                                                                                                                                                                                                                     |
+| `stream mismatch`       | wrong bytes or a wrong size fail `hash_mismatch` and leave the key empty or unchanged                                                                                                                                                                                                                                                                                                           |
+| `upload in progress`    | a 12 MiB blob is absent until its upload ends, then reads back the same                                                                                                                                                                                                                                                                                                                         |
+| `broken upload`         | a source that breaks part-way fails `invalid_input` and leaves nothing under the key                                                                                                                                                                                                                                                                                                            |
+| `put unhashed`          | `putStreamUnhashed` stores 0 B and 1 MiB streams and returns their hash and size; a stream that breaks, passes `maxSize` or is aborted leaves nothing under the key and no temporary file                                                                                                                                                                                                       |
+| `share`                 | a shared link reads back the exact bytes; an absent hash fails `not_found`; an `expiresInS` of 0, or above `maxExpiresInS`, fails `invalid_input` ; an unknown option and `disposition: "download"` fail `invalid_input`; when the store takes the options, a link made with a content type, a file name and `attachment` answers with those headers (skipped when the store offers no `share`) |
+| `get stream`            | `getStream` returns the bytes, fails `not_found` when absent, and errors on planted wrong bytes                                                                                                                                                                                                                                                                                                 |
+| `range`                 | `getRangeUnverified` returns slices, to-end, past-end and empty ranges, fails `not_found` when absent and `invalid_input` for a bad range, and returns planted wrong bytes unverified (skipped when the store offers no range read)                                                                                                                                                             |
+| `files`                 | `putFile` and `getFile` round-trip; a mismatch leaves no file and no temporary file                                                                                                                                                                                                                                                                                                             |
+| `abort before the call` | every method called with an already aborted signal rejects with its reason                                                                                                                                                                                                                                                                                                                      |
+| `abort put stream`      | an aborted `putStream` rejects with the reason and leaves nothing under the key                                                                                                                                                                                                                                                                                                                 |
+| `abort get stream`      | an aborted `getStream` errors its stream with the reason                                                                                                                                                                                                                                                                                                                                        |
+| `abort list`            | an aborted `list` or `listEntries` ends with the reason                                                                                                                                                                                                                                                                                                                                         |
+| `abort get file`        | an aborted `getFile` rejects with the reason and leaves the target path and its folder untouched                                                                                                                                                                                                                                                                                                |
+| `every error kind`      | with `withStoreFaults`, every error kind injected on `open`, `describe`, `get`, `has` and `put` reaches the caller as that kind                                                                                                                                                                                                                                                                 |
 
 To test how your app handles failures, see [Test your error handling](recipes.md#test-your-error-handling), which uses `withStoreFaults`.

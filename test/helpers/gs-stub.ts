@@ -15,6 +15,13 @@ import { CRC32C } from "@google-cloud/storage";
 import { createGsAdapter } from "../../src/blob-store-gs.ts";
 import { cleanup, tempDir } from "./fixture.ts";
 
+function strictEncode(value: string) {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase(),
+  );
+}
+
 export async function gsStub(t: TestContext, prefix = "pre") {
   const dir = await tempDir("gs");
   const objects = new Set<string>();
@@ -49,6 +56,8 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     publicKeys: new Map<string, string>(),
     signBlobCalls: 0,
     refuseSignBlob: false,
+    requests: 0,
+    failNext: [] as number[],
     onBeforePatch: undefined as ((hash: string) => void) | undefined,
     onBeforeDelete: undefined as ((hash: string) => void | Promise<void>) | undefined,
   };
@@ -108,7 +117,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       const query = [...searchParams].filter(([key]) => key !== "X-Goog-Signature");
       const canonicalQuery = query
         .sort(([a], [b]) => (a < b ? -1 : 1))
-        .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+        .map(([key, value]) => `${strictEncode(key)}=${strictEncode(value)}`)
         .join("&");
       const date = searchParams.get("X-Goog-Date") ?? "";
       const credential = searchParams.get("X-Goog-Credential") ?? "";
@@ -145,7 +154,12 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       const hash = pathname.match(/^\/my-bucket\/pre\/sha256\/([a-f0-9]{64})$/)?.[1];
       if (!hash || !objects.has(hash)) return fail(404);
       stats.shared++;
-      res.writeHead(200);
+      const type = searchParams.get("response-content-type");
+      const disposition = searchParams.get("response-content-disposition");
+      res.writeHead(200, {
+        ...(type === null ? {} : { "Content-Type": type }),
+        ...(disposition === null ? {} : { "Content-Disposition": disposition }),
+      });
       return res.end(await readFile(join(dir, hash)));
     }
     const session = sessions.get(pathname);
@@ -177,6 +191,12 @@ export async function gsStub(t: TestContext, prefix = "pre") {
           signedBlob: createSign("RSA-SHA256").update(payload).sign(iamKey.privateKey, "base64"),
         }),
       );
+    }
+    knobs.requests++;
+    const scripted = knobs.failNext.shift();
+    if (scripted) {
+      req.resume();
+      return fail(scripted);
     }
     if (stats.status) return fail(stats.status);
     if (req.method === "POST" && pathname === "/upload/storage/v1/b/my-bucket/o") {
