@@ -28,7 +28,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { SDK_PACKAGES } from "../src/index.ts";
-import { AGENT_SDK_PACKAGES, installCommand } from "../src/sdk.ts";
+import { AGENT_SDK_PACKAGES, installCommand, UI_PACKAGES } from "../src/sdk.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball } from "./helpers/pack.ts";
 import {
@@ -88,11 +88,15 @@ const sdkCommands = {
   "openai-agents.base": installCommand(AGENT_SDK_PACKAGES["openai-agents"]),
   "claude-agent-sdk.base": installCommand(AGENT_SDK_PACKAGES["claude-agent-sdk"]),
   "mcp.base": installCommand(AGENT_SDK_PACKAGES.mcp),
+  "react.base": installCommand(UI_PACKAGES.react),
+  "vue.base": installCommand(UI_PACKAGES.vue),
+  "svelte.base": installCommand(UI_PACKAGES.svelte),
 };
 
-/** Each agent entry point's specifier and the source file behind its built file. */
+/** Each agent and browser entry point's specifier and the source file behind its built file. */
 const entrySources = Object.entries(pkg.exports).flatMap(([subpath, target]) =>
-  typeof target === "object" && /^\.\/(ai-sdk|openai-agents|claude-agent-sdk)$/.test(subpath)
+  typeof target === "object" &&
+  /^\.\/(ai-sdk|openai-agents|claude-agent-sdk|browser|react|vue|svelte)$/.test(subpath)
     ? [
         [
           `${pkg.name}${subpath.slice(1)}`,

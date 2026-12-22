@@ -150,6 +150,10 @@ Set an app's rules once with `withRules(store, { maxSize, types, matchType, name
 
 Direct browser uploads through `serveStore` (`POST <name>?upload`, then `?complete`) over a `withRules` store, or `openFiles` over one, follow the same rules: the claim is checked before a link is signed, and the bytes and checks before the file entry is written. See [Direct uploads under rules](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md#direct-uploads-under-rules).
 
+### Upload from a browser
+
+`createFileClient({ baseUrl: "/files" })` from `@clockgrove/grovestore/browser` uploads, downloads, lists and removes through a `serveStore` handler. `upload(file, { onProgress, signal })` hashes in a worker, sends no bytes when the server already holds them (only with `serveStore(..., { reuseStored: true })`; otherwise it sends the file) and resolves `{ entry, hash, size, skipped }`. `download(name)` is checked against the ETag hash and fails `hash_mismatch`. Failures are `StoreError`s of the server's kind with `details.status` and `details.reason`. `/react` (`useFileTransfer`, `useFileListing`), `/vue` (the same) and `/svelte` (`fileTransfer`, `fileListing`) wrap it; their peers are `react@^19.3.1`, `vue@^3.5.48` and `svelte@^5.63.0`. Runnable programs: [Upload and show files from a browser](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#upload-and-show-files-from-a-browser).
+
 ## Check for optional methods
 
 `stat` answers from metadata on the built-in stores, without reading the blob (an `https` host that sends no `Content-Length` fails `unsupported`; a custom adapter without `stat` costs a full read). To copy store to store, `stat` the source for the size and pipe `putStream(hash, await source.getStream(hash), { size })`.

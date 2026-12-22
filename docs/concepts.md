@@ -458,6 +458,8 @@ A cache folder holds only some blobs, so a cache store always lists from its ori
 - **Nothing sensitive in errors.** An error answer carries the error kind and a short reason. A credential, a bucket name and a local path stay in your `onError` log.
 - **The bucket gets large files.** Where the store supports it, a browser sends a large file straight to the bucket, and the server adds the entry only after it has checked the stored size and hash.
 
+A browser upload can skip the bytes. With `reuseStored: true`, the client of `@clockgrove/grovestore/browser` hashes the file, names the hash in `POST <name>?stored` and, when the store already holds those bytes at that size, the server records the name and no bytes travel. The option is off by default because naming a hash is enough to link those bytes: a caller who learns a hash can give it a name of their own, so turn it on only where `authorize` already lets that caller write, and see [Upload and show files from a browser](recipes.md#upload-and-show-files-from-a-browser).
+
 A download answers `Range`, `ETag` (the hash) and `If-None-Match`. The recipes run it on each host: [Serve files over HTTP](recipes.md#serve-files-over-http). Every option and status: [serveStore](reference.md#servestore).
 
 ## Rules

@@ -39,6 +39,13 @@ export const AGENT_SDK_PACKAGES = {
   ],
 } as const;
 
+/** Optional peers for each UI framework entry point. */
+export const UI_PACKAGES = {
+  react: [{ name: "react", version: "^19.3.1" }],
+  vue: [{ name: "vue", version: "^3.5.48" }],
+  svelte: [{ name: "svelte", version: "^5.63.0" }],
+} as const;
+
 export interface SdkPackage {
   name: string;
   version: string;

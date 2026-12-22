@@ -157,6 +157,10 @@ try {
 }
 ```
 
+### Upload and show files from a browser
+
+`@clockgrove/grovestore/browser` is a client for that handler: it hashes a file in a Web Worker, skips bytes the server already holds (with `reuseStored`), reports upload progress, can be cancelled, and checks every download against its hash. `/react`, `/vue` and `/svelte` add a hook, a composable and stores over it. Runnable programs: [Upload and show files from a browser](docs/recipes.md#upload-and-show-files-from-a-browser).
+
 ### Keep secrets out of your code
 
 GroveStore asks your credential sources in order. The bucket example above supplies a key. To use a signed-in AWS profile, return `{ kind: "profile", profile: "development" }` from your source. For the platform identity on S3, Azure or Google Cloud, return `{ kind: "identity" }`. The vendor SDK resolves and renews the credential. See [Profiles and platform identities](docs/concepts.md#profiles-and-platform-identities) for the extra SDK package to install.
@@ -279,15 +283,16 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 
 Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whole test suite passes, so `engines` names `node >=24`.
 
-| Runtime                   | Status        | Notes                                                                                                                                                                                                       |
-| ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node 26                   | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
-| Node 24                   | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
-| Node 22                   | Not supported | An `s3` `getStream` aborted mid-body raises an uncaught `ERR_INVALID_STATE` error.                                                                                                                          |
-| Deno 2.9                  | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
-| Bun 1.5                   | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
-| AWS Lambda                | Untested      | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried.                                                         |
-| Browsers and edge workers | Not supported | The package imports `node:` modules such as `node:fs`. No Node compatibility layer has been tried.                                                                                                          |
+| Runtime      | Status        | Notes                                                                                                                                                                                                       |
+| ------------ | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node 26      | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 24      | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 22      | Not supported | An `s3` `getStream` aborted mid-body raises an uncaught `ERR_INVALID_STATE` error.                                                                                                                          |
+| Deno 2.9     | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
+| Bun 1.5      | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
+| AWS Lambda   | Untested      | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried.                                                         |
+| Browsers     | Tested        | The `browser`, `react`, `vue` and `svelte` entry points, in headless Firefox by `test/browser.test.ts`. The main entry does not run in a browser.                                                           |
+| Edge workers | Not supported | The package imports `node:` modules such as `node:fs`. No Node compatibility layer has been tried.                                                                                                          |
 
 ## Documentation
 

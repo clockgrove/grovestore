@@ -33,6 +33,22 @@
       "types": "./dist/agent-tools-claude.d.ts",
       "default": "./dist/agent-tools-claude.js"
     },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    },
+    "./vue": {
+      "types": "./dist/vue.d.ts",
+      "default": "./dist/vue.js"
+    },
+    "./svelte": {
+      "types": "./dist/svelte.d.ts",
+      "default": "./dist/svelte.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -73,6 +89,9 @@
     "@openai/agents": "^0.24.0",
     "ai": "^7.1.16",
     "google-auth-library": "^11.4.1",
+    "react": "^19.3.1",
+    "svelte": "^5.63.0",
+    "vue": "^3.5.48",
     "zod": "^4.6.7"
   },
   "peerDependenciesMeta": {
@@ -115,6 +134,15 @@
     "google-auth-library": {
       "optional": true
     },
+    "react": {
+      "optional": true
+    },
+    "svelte": {
+      "optional": true
+    },
+    "vue": {
+      "optional": true
+    },
     "zod": {
       "optional": true
     }
@@ -131,18 +159,25 @@
     "@azure/storage-blob": "12.34.0",
     "@biomejs/biome": "2.6.11",
     "@google-cloud/storage": "9.1.0",
-    "@opentelemetry/api": "1.10.0",
-    "@opentelemetry/sdk-trace": "3.2.0",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@openai/agents": "0.24.0",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/sdk-trace": "3.2.0",
     "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
     "ai": "7.1.16",
     "azurite": "3.38.0",
+    "esbuild": "0.28.2",
     "express": "5.3.0",
     "google-auth-library": "11.4.1",
     "hono": "4.13.27",
     "miniflare": "5.20261216.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "svelte": "5.63.0",
     "typescript": "7.0.2",
+    "vue": "3.5.48",
     "zod": "4.6.7"
   }
 }
