@@ -368,7 +368,14 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     });
   };
 
-  async function walk(base: string, rel: string, out: string[], signal?: AbortSignal) {
+  /** Visits keys under `base` in ascending key order, pushing those that match until `want` are held. */
+  async function walk(
+    base: string,
+    rel: string,
+    match: { prefix: string; from: string | undefined; want: number },
+    out: string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
     signal?.throwIfAborted();
     let entries;
     try {
@@ -377,11 +384,21 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
       if (missing(error)) return;
       throw error;
     }
-    for (const entry of entries) {
-      if (entry.name.startsWith(".")) continue;
-      if (entry.isDirectory())
-        await walk(join(base, entry.name), `${rel}${entry.name}/`, out, signal);
-      else if (entry.isFile()) out.push(rel + entry.name);
+    const ordered = entries
+      .filter((entry) => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isFile()))
+      .map((entry) => ({ entry, order: entry.isDirectory() ? `${entry.name}/` : entry.name }))
+      .sort((x, y) => (x.order < y.order ? -1 : x.order > y.order ? 1 : 0));
+    const { prefix, from } = match;
+    for (const { entry, order } of ordered) {
+      if (out.length >= match.want) return;
+      const key = rel + order;
+      if (entry.isDirectory()) {
+        if (!key.startsWith(prefix) && !prefix.startsWith(key)) continue;
+        if (from !== undefined && from >= key && !from.startsWith(key)) continue;
+        await walk(join(base, entry.name), key, match, out, signal);
+      } else if (key.startsWith(prefix) && (from === undefined || key > from)) {
+        out.push(key);
+      }
     }
   }
 
@@ -426,22 +443,23 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
       const from = options?.cursor ?? options?.after;
       const slash = prefix.lastIndexOf("/");
       const head = prefix.slice(0, slash + 1);
-      const keys: string[] = [];
-      try {
-        await walk(
-          head ? join(metaDir, ...head.split("/").slice(0, -1)) : metaDir,
-          head,
-          keys,
-          signal,
-        );
-      } catch (error) {
-        throw recordFailure(error, prefix, signal);
+      const size = Math.max(limit, 0);
+      const found: string[] = [];
+      if (size > 0) {
+        try {
+          await walk(
+            head ? join(metaDir, ...head.split("/").slice(0, -1)) : metaDir,
+            head,
+            { prefix, from, want: size + 1 },
+            found,
+            signal,
+          );
+        } catch (error) {
+          throw recordFailure(error, prefix, signal);
+        }
       }
-      const found = keys
-        .filter((key) => key.startsWith(prefix) && (from === undefined || key > from))
-        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      const page = found.slice(0, Math.max(limit, 0));
-      return found.length > page.length && page.length > 0
+      const page = found.slice(0, size);
+      return found.length > page.length
         ? { keys: page, cursor: page[page.length - 1] }
         : { keys: page };
     },
