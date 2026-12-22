@@ -764,11 +764,15 @@ export const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
     },
   });
 
-export async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+export async function collect(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let length = 0;
   const reader = stream.getReader();
   for (;;) {
+    signal?.throwIfAborted();
     const { done, value } = await reader.read();
     if (done) break;
     parts.push(value);

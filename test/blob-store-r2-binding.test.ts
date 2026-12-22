@@ -123,7 +123,7 @@ test("r2 binding: removeIf keeps a blob rewritten after its check", async () => 
   assert.equal(await bucket.head(key), null);
 });
 
-test("r2 binding: a removal in progress holds writers off, and a stale one gives way", async () => {
+test("r2 binding: a removal in progress holds writers off, and no write replaces a marker", async () => {
   const store = await open(bucket, "r2://label/marked");
   const bytes = text("written after a removal");
   const hash = sha(bytes);
@@ -131,6 +131,7 @@ test("r2 binding: a removal in progress holds writers off, and a stale one gives
 
   await bucket.put(key, new Uint8Array(16), { customMetadata: MARKER });
   assert.equal(await store.has(hash), false);
+  assert.equal(await store.remove?.(hash), false);
   const listed: string[] = [];
   for await (const entry of store.list?.() ?? []) listed.push(entry);
   assert.deepEqual(listed, []);
@@ -142,22 +143,72 @@ test("r2 binding: a removal in progress holds writers off, and a stale one gives
   assert.ok(Date.now() - started >= 200);
   assert.deepEqual(await store.get(hash), bytes);
 
-  const other = text("replaces a stale marker");
+  const other = text("finds an old marker");
   const otherHash = sha(other);
   const otherKey = `marked/sha256/${otherHash}`;
   await bucket.put(otherKey, new Uint8Array(16), { customMetadata: MARKER });
   const realNow = Date.now.bind(Date);
-  const clock = mock.method(Date, "now", () => realNow() + 20_000);
+  let offset = 20_000;
+  const clock = mock.method(Date, "now", () => realNow() + (offset += 5_000));
   try {
-    await store.put(other);
+    await assert.rejects(store.put(other), { kind: "unavailable" });
   } finally {
     clock.mock.restore();
   }
-  assert.deepEqual(await store.get(otherHash), other);
-  assert.equal((await bucket.head(otherKey))?.customMetadata?.["grovestore-removing"], undefined);
+  assert.equal((await bucket.head(otherKey))?.customMetadata?.["grovestore-removing"], "1");
+  await bucket.delete(otherKey);
+  assert.equal(await store.put(other), otherHash);
   const all: string[] = [];
   for await (const entry of store.list?.() ?? []) all.push(entry);
   assert.deepEqual(all, [hash, otherHash].sort());
+});
+
+test("r2 binding: a stalled removeIf delete never takes a blob written after its check", async () => {
+  const bytes = text("stored while a removal stalled");
+  const hash = sha(bytes);
+  let reach!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    reach = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const wrapped: R2BucketBinding = {
+    head: (k) => bucket.head(k),
+    get: (k, options) => bucket.get(k, options),
+    delete: async (k) => {
+      reach();
+      await released;
+      await bucket.delete(k);
+    },
+    list: (options) => bucket.list(options),
+    put: (k, value, options) => bucket.put(k, value, options),
+  };
+  const store = await open(wrapped, "r2://label/stall");
+  assert.ok(store.removeIf);
+  await store.put(bytes);
+  const removing = store.removeIf(hash, { notWrittenAfter: Date.now() + 10_000 });
+  await reached;
+  // The delete stalls while the clock runs well past any marker age; a write must not take the key meanwhile.
+  const realNow = Date.now.bind(Date);
+  let offset = 20_000;
+  const clock = mock.method(Date, "now", () => realNow() + (offset += 5_000));
+  let stored = false;
+  try {
+    await store.put(bytes);
+    stored = true;
+  } catch (error) {
+    assert.equal((error as { kind?: string }).kind, "unavailable");
+  } finally {
+    clock.mock.restore();
+  }
+  release();
+  assert.deepEqual(await removing, { status: "removed" });
+  assert.equal(stored, false, "no write stored its blob over the removal marker");
+  assert.equal(await store.has(hash), false);
+  assert.equal(await store.put(bytes), hash);
+  assert.deepEqual(await store.get(hash), bytes);
 });
 
 const keySource: CredentialSource = {

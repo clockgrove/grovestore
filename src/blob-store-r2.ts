@@ -1,8 +1,10 @@
 import {
   type BlobStat,
   type ByteRange,
+  bytesStream,
   type CallOptions,
   checkRemoveCondition,
+  collect,
   type ListOptions,
   type OperationReport,
   type PutOptions,
@@ -67,8 +69,6 @@ export interface R2BucketBinding {
 }
 
 const MARKER = "grovestore-removing";
-const MARKER_STALE_MS = 10_000;
-const MARKER_DELETE_WITHIN_MS = 5_000;
 const WRITE_BOUND_MS = 12_000;
 const MAX_WRITE_BYTES = 5 * 1024 ** 3;
 const HASH = /^[0-9a-f]{64}$/;
@@ -97,38 +97,6 @@ function parsePrefix(uri: URL): { prefix: string; shown: string } {
   } catch {
     throw bad("An r2 store URI's prefix is not valid percent-encoding");
   }
-}
-
-const streamOf = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
-  new ReadableStream({
-    start(controller) {
-      if (bytes.length > 0) controller.enqueue(bytes);
-      controller.close();
-    },
-  });
-
-async function collect(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) {
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const reader = stream.getReader();
-  try {
-    for (;;) {
-      signal?.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      size += value.length;
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.length;
-  }
-  return bytes;
 }
 
 const identityOf = (object: R2ObjectInfo): WriteIdentity => ({
@@ -208,13 +176,7 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
         continue;
       }
       if (isMarker(held)) {
-        if (Date.now() - held.uploaded.getTime() > MARKER_STALE_MS) {
-          const replaced = await call("put", signal, () =>
-            bucket.put(key, body(), { onlyIf: { etagMatches: held.etag } }),
-          );
-          if (replaced) return;
-          continue;
-        }
+        // A removal owns its marker until it deletes it; no write replaces one, so that delete never takes a blob.
         if (Date.now() + wait > deadline) throw unavailable("put");
         await sleep(wait, signal);
         wait = Math.min(wait * 2, 1000);
@@ -240,9 +202,11 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
   }
 
   const unavailable = (operation: string) =>
-    new StoreError("unavailable", `A removal in progress holds back the write to ${shown}`, {
-      details: { store: shown, operation },
-    });
+    new StoreError(
+      "unavailable",
+      `A removal marker holds back the write to ${shown}; a marker no removal is running for stays until its key is deleted from the bucket`,
+      { details: { store: shown, operation } },
+    );
 
   async function open(hash: string, operation: string, options?: CallOptions, range?: ByteRange) {
     const object = await call(operation, options?.signal, () =>
@@ -277,6 +241,7 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
   }
 
   async function remove(hash: string, options?: CallOptions) {
+    // A marker reads as absent and is left to the removal that put it there.
     const object = await present(hash, "remove", options?.signal);
     if (!object) return false;
     await call("remove", options?.signal, () => bucket.delete(keyOf(hash)));
@@ -361,7 +326,7 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
       if (!object) throw notFound(hash);
       const end = length === undefined ? object.size : Math.min(object.size, offset + length);
       const from = Math.min(offset, end);
-      if (end <= from) return { stream: streamOf(new Uint8Array()), start: offset };
+      if (end <= from) return { stream: bytesStream(new Uint8Array()), start: offset };
       const slice = await open(hash, "get", options, { offset: from, length: end - from });
       return { stream: slice.body as ReadableStream<Uint8Array>, start: from };
     },
@@ -376,19 +341,7 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
       const kept = (reason: "missing" | "changed"): RemoveResult => ({ status: "kept", reason });
       const checked = await head(hash, "remove", signal);
       if (!checked) return kept("missing");
-      if (isMarker(checked)) {
-        if (Date.now() - checked.uploaded.getTime() > MARKER_STALE_MS) {
-          const fresh = await call("remove", signal, () =>
-            bucket.put(key, markerBody(), {
-              customMetadata: markerOptions,
-              onlyIf: { etagMatches: checked.etag },
-            }),
-          );
-          if (fresh && Date.now() - fresh.uploaded.getTime() < MARKER_DELETE_WITHIN_MS)
-            await call("remove", signal, () => bucket.delete(key));
-        }
-        return kept("missing");
-      }
+      if (isMarker(checked)) return kept("missing");
       const reason = checkRemoveCondition(identityOf(checked), condition);
       if (reason) return { status: "kept", reason };
       const t = checked.uploaded.getTime();
@@ -402,8 +355,15 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
         const again = await head(hash, "remove", signal);
         return !again || isMarker(again) ? kept("missing") : kept("changed");
       }
-      if (Date.now() - marker.uploaded.getTime() < MARKER_DELETE_WITHIN_MS) {
-        await call("remove", signal, () => bucket.delete(key));
+      // Only this call changes the key while its marker is there (writers wait; `remove` and `removeIf` read it
+      // as absent), so the delete takes the marker and nothing else. It ignores the signal, so an abort leaves none.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await call("remove", undefined, () => bucket.delete(key));
+          break;
+        } catch (error) {
+          if (attempt === 3) throw error;
+        }
       }
       return { status: "removed" };
     },
