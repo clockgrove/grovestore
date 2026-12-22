@@ -51,6 +51,12 @@ export interface ServeOptions {
   uploadSecret?: string | Uint8Array;
   /** How long an upload link lasts, in seconds; default 900. */
   uploadExpiresInS?: number;
+  /**
+   * Answers `POST <name>?stored`: an upload whose bytes the store already holds is recorded
+   * without sending them. Default false. Turn it on only when a caller allowed to upload may
+   * read any bytes whose hash it knows, since naming a hash is enough.
+   */
+  reuseStored?: boolean;
   /** Called with the original error of every store failure and every 5xx answer. */
   onError?: (error: unknown) => void;
 }
@@ -560,6 +566,39 @@ export function serveStore(
     });
   }
 
+  async function reuse(request: Request, key: string): Promise<Response> {
+    const name = keyName(key);
+    const body = await readJson(request);
+    let hash = name;
+    if (files) hash = parseHash(String(body.hash));
+    else if (body.hash !== undefined && body.hash !== name) throw bad("bad_body");
+    const size = body.size;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) throw bad("bad_size");
+    const contentType = body.contentType;
+    if (contentType !== undefined && (typeof contentType !== "string" || contentType === ""))
+      throw bad("bad_content_type");
+    const grant = await allow({ operation: "put", name, request, size, contentType });
+    checkType(grant, contentType);
+    if (files) await viaStore(async () => files.checkName(name));
+    if (!options.reuseStored)
+      throw new StoreError("unsupported", "Reusing stored bytes is not turned on", {
+        details: { reason: "no_reuse" },
+      });
+    const signal = request.signal;
+    if (!(await viaStore(() => store.has(hash, { signal })))) throw new Failure(404, "not_found");
+    const stat = await viaStore(() => store.stat(hash, { signal }));
+    if (stat.size !== size) throw new Failure(404, "not_found");
+    if (!files) return json(200, { hash, size });
+    const entry = await viaStore(() =>
+      files.record(hash, size, {
+        name,
+        ...(contentType === undefined ? {} : { contentType }),
+        signal,
+      }),
+    );
+    return json(201, entry);
+  }
+
   async function referenced(hash: string, signal: AbortSignal): Promise<boolean> {
     if (!files) return false;
     for await (const _ of fileStore.withHash(hash, { signal })) return true;
@@ -650,6 +689,7 @@ export function serveStore(
         return remove(request, key);
       case "POST":
         if (url.searchParams.has("upload")) return startUpload(request, key);
+        if (url.searchParams.has("stored")) return reuse(request, key);
         if (url.searchParams.has("complete")) return completeUpload(request, key);
         throw new Failure(405, "invalid_input", "method_not_allowed", { allow: allowed });
       default:
