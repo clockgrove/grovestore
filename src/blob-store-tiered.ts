@@ -1,5 +1,6 @@
 import {
   bestReport,
+  describeAll,
   firstThatAnswers,
   joinedIdentity,
   mergeAscending,
@@ -39,29 +40,6 @@ export interface TieredStoreOptions {
 }
 
 const NOT_FOUND: ReadonlySet<StoreErrorKind> = new Set(["not_found"]);
-const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share", "upload"];
-
-async function describeBoth(
-  stores: BlobStore[],
-  signal?: AbortSignal,
-): Promise<StoreDescription[]> {
-  return Promise.all(
-    stores.map(async (store) => {
-      try {
-        return await store.describe({ signal });
-      } catch {
-        signal?.throwIfAborted();
-        return {
-          uri: store.uri,
-          scheme: "",
-          identity: store.uri,
-          auth: "none",
-          operations: Object.fromEntries(OPERATIONS.map((op) => [op, UNKNOWN_REPORT])),
-        } as StoreDescription;
-      }
-    }),
-  );
-}
 
 /** An adapter that sends each written blob to one of two stores, by size or by a rule, and reads from either (the first store, then the second). Open it with `openBlobStore("tiered:", { adapters: [adapter] })`. */
 export function createTieredAdapter(options: TieredStoreOptions): StoreAdapter {
@@ -113,7 +91,7 @@ export function createTieredAdapter(options: TieredStoreOptions): StoreAdapter {
   return {
     scheme,
     async open(): Promise<StoreBackend> {
-      const described = await describeBoth(stores);
+      const described = await describeAll(stores);
       const resumesList = described.every((d) => d.operations.list.resumes === true);
 
       function listing<T>(entries: boolean, key: (item: T) => string) {
@@ -128,7 +106,7 @@ export function createTieredAdapter(options: TieredStoreOptions): StoreAdapter {
 
       const backend: StoreBackend = {
         async describe(callOptions) {
-          const all = await describeBoth(stores, callOptions?.signal);
+          const all = await describeAll(stores, callOptions?.signal);
           const report = (op: StoreOperation): OperationReport[] =>
             all.map((d) => d.operations[op]);
           const none: OperationReport = { state: "unsupported", learnedBy: "adapter" };

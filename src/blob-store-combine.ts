@@ -176,7 +176,11 @@ export interface FallbackStoreOptions {
   scheme?: string;
 }
 
-async function describeAll(stores: BlobStore[], signal?: AbortSignal): Promise<StoreDescription[]> {
+/** Each store's description; one that cannot describe itself reports every operation unknown. An abort is thrown. */
+export async function describeAll(
+  stores: BlobStore[],
+  signal?: AbortSignal,
+): Promise<StoreDescription[]> {
   return Promise.all(
     stores.map(async (store) => {
       try {
