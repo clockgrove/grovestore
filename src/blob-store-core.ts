@@ -1,44 +1,17 @@
 import { createHash } from "node:crypto";
 import { httpsAdapter } from "./blob-store-https.ts";
+import { HEAD_BYTES } from "./blob-store-sniff.ts";
+import { meterOf, observeStore } from "./blob-store-observe.ts";
 import { memoryAdapter } from "./blob-store-memory.ts";
 import { s3Adapter } from "./blob-store-s3.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
+import { StoreError, isStoreError } from "./blob-store-error.ts";
+import type { StoreErrorKind } from "./blob-store-error.ts";
+export { STORE_ERROR_KINDS, StoreError, isStoreError } from "./blob-store-error.ts";
+export type { StoreErrorKind } from "./blob-store-error.ts";
 
 export const STORE_OPERATIONS = ["put", "get", "has", "list", "remove", "share", "upload"] as const;
 export type StoreOperation = (typeof STORE_OPERATIONS)[number];
-
-export const STORE_ERROR_KINDS = [
-  "invalid_input",
-  "unknown_scheme",
-  "not_found",
-  "hash_mismatch",
-  "unauthenticated",
-  "forbidden",
-  "unsupported",
-  "unavailable",
-  "credential_failed",
-  "expired",
-] as const;
-export type StoreErrorKind = (typeof STORE_ERROR_KINDS)[number];
-
-/** Every failure of a store call is one of these, except an abort: a call whose `signal` aborted rejects with the signal's reason instead. */
-export class StoreError extends Error {
-  readonly kind: StoreErrorKind;
-  readonly details: Record<string, unknown>;
-
-  constructor(
-    kind: StoreErrorKind,
-    message: string,
-    options: { details?: Record<string, unknown>; cause?: unknown } = {},
-  ) {
-    super(message, options.cause === undefined ? undefined : { cause: options.cause });
-    this.name = "StoreError";
-    this.kind = kind;
-    this.details = options.details ?? {};
-  }
-}
-
-export const isStoreError = (e: unknown): e is StoreError => e instanceof StoreError;
 
 export type OperationState = "allowed" | "denied" | "unsupported" | "unknown";
 export type LearnedBy = "adapter" | "probe" | "credential";
@@ -52,8 +25,10 @@ export interface OperationReport {
   learnedBy: LearnedBy;
   /** Only on `share` and `upload`: the longest link, in seconds, the store can sign. */
   maxExpiresInS?: number;
-  /** Only on `list`: true when list and listEntries take `after`. */
+  /** Only on `list`: true when list and listEntries take `after`. Only on `put`: true when putFile resumes uploads from a token. */
   resumes?: boolean;
+  /** Only on `put` with resumes: whether abandonUpload removes stored parts. */
+  removesParts?: boolean;
 }
 export type CredentialKind = CredentialAnswer["kind"];
 export type AuthKind = "none" | "local" | CredentialKind;
@@ -75,6 +50,22 @@ export interface StoreDescription {
 /** Taken last by every store method; aborting `signal` rejects the call with its reason. */
 export interface CallOptions {
   signal?: AbortSignal;
+}
+
+/** How far a transfer has got. `total` is present where the size is known; `skipped` marks a put the store did not need because it already held the blob. */
+export interface TransferProgress {
+  bytes: number;
+  total?: number;
+  skipped?: true;
+}
+
+/** Called with the bytes moved so far; never receives a smaller count than an earlier call. An error it throws is ignored. */
+export type ProgressCallback = (progress: TransferProgress) => void;
+
+/** Options of a read that can report progress. */
+export interface ReadOptions extends CallOptions {
+  /** Called at most every 100 ms, plus a final call when the transfer succeeds; see the reference. */
+  onProgress?: ProgressCallback;
 }
 
 /** How long, in milliseconds, a request may send and receive no bytes before it fails when no `idleTimeoutMs` is given. */
@@ -131,6 +122,8 @@ export interface UploadLink {
 export interface PutOptions extends CallOptions {
   /** When the store already holds the blob, make its write time current so a sweep with removeIf({ notWrittenAfter }) keeps it; off by default (on a versioned bucket it adds a version). */
   refresh?: boolean;
+  /** Called at most every 100 ms, plus a final call when the transfer succeeds; see the reference. */
+  onProgress?: ProgressCallback;
 }
 
 export interface PutStreamOptions extends PutOptions {
@@ -243,9 +236,9 @@ export interface BlobHandle {
   /** The whole blob as a Blob, after the hash check. */
   blob(options?: CallOptions): Promise<Blob>;
   /** The blob as a stream that errors hash_mismatch at its end when the bytes differ from the hash. */
-  stream(options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  stream(options?: ReadOptions): Promise<ReadableStream<Uint8Array>>;
   /** Writes the blob to a file, as `store.getFile` does. */
-  file(path: string, options?: CallOptions): Promise<void>;
+  file(path: string, options?: ReadOptions): Promise<void>;
   /** The blob's size and write time where the store keeps it; an absent blob fails not_found. */
   stat(options?: CallOptions): Promise<BlobStat>;
   /** Whether the blob is in the store. */
@@ -278,6 +271,57 @@ export interface ReadonlyBlobStore
   readonly(): ReadonlyBlobStore;
 }
 
+/** Options of putFile. */
+export interface PutFileOptions extends PutOptions {
+  /** Makes the upload resumable (needs describe().operations.put.resumes): called once with the upload's token, a small JSON string with no credential in it, before any part is sent. A resumable call that is aborted or fails keeps the parts it stored. A callback that throws or rejects is ignored. */
+  onResumeToken?: (token: string) => void;
+  /** A token from onResumeToken: continues that upload of the same file. Parts already stored are checked against the file and only missing ones are sent. */
+  resume?: string;
+  /** Bytes per part of a new resumable upload, a positive safe integer; the store raises it to its smallest part and to fit its most parts. Default 8 MiB. */
+  partSize?: number;
+}
+
+/** A part of a resumable upload as the store holds it; numbers start at 1. Checksums are lowercase hex. */
+export interface StoredPart {
+  number: number;
+  size: number;
+  sha256?: string;
+  md5?: string;
+}
+
+/** A part to store: its bytes, already checked against the file, and their digests in lowercase hex. */
+export interface OutgoingPart {
+  number: number;
+  bytes: Uint8Array;
+  sha256: string;
+  md5: string;
+}
+
+/** A backend's resumable uploads: parts that outlive the call, joined under the hash only at the end. */
+export interface PartUpload {
+  /** The smallest part but the last. */
+  minPartBytes: number;
+  maxPartBytes: number;
+  maxParts: number;
+  /** False where abandon cannot remove stored parts (the store drops them on its own schedule). */
+  removesParts: boolean;
+  /** Begins an upload of `size` bytes for `hash`; resolves its id, which must carry no credential. */
+  begin(hash: string, size: number, options?: CallOptions): Promise<string>;
+  /** The parts held for the upload, in any order; throws not_found when the store knows the upload is gone. A store that cannot tell returns none, and every part is sent again. */
+  listParts(hash: string, id: string, options?: CallOptions): Promise<StoredPart[]>;
+  /** Stores one part, replacing any part of that number. */
+  sendPart(hash: string, id: string, part: OutgoingPart, options?: CallOptions): Promise<void>;
+  /** Joins parts 1..n in order into the blob under hash, which becomes visible only now, and removes the parts where they are kept apart. `parts` lists every part with its local size and digests. Resolves "held" when the store already held the blob. */
+  complete(
+    hash: string,
+    id: string,
+    parts: StoredPart[],
+    options?: PutOptions,
+  ): Promise<void | "held">;
+  /** Removes the upload's stored parts; resolves false where the store cannot. */
+  abandon(hash: string, id: string, options?: CallOptions): Promise<boolean>;
+}
+
 /** What callers use. */
 export interface BlobStore {
   /** A view of this store that only reads; see ReadonlyBlobStore. */
@@ -300,7 +344,7 @@ export interface BlobStore {
     options: PutStreamOptions,
   ): Promise<string>;
   /** The stream errors hash_mismatch at its end when the bytes differ from `hash`. */
-  getStream(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  getStream(hash: string, options?: ReadOptions): Promise<ReadableStream<Uint8Array>>;
   /** Reads only the bytes of the range; they are NOT checked against the hash (only a whole read can be).
    * A range running past the end yields the bytes up to the end; an offset at or past the end (any range of an
    * empty blob) yields an empty stream; an absent blob fails not_found before a stream is returned; a server
@@ -311,9 +355,11 @@ export interface BlobStore {
     options?: CallOptions,
   ): Promise<ReadableStream<Uint8Array>>;
   /** Reads the file, stores it and returns its hash. */
-  putFile(path: string, options?: PutOptions): Promise<string>;
+  putFile(path: string, options?: PutFileOptions): Promise<string>;
+  /** Removes the stored parts of the upload a token names; resolves true when parts were removed and false when the store keeps them. Present only on a store whose `describe()` reports `operations.put.resumes`. */
+  abandonUpload?(token: string, options?: CallOptions): Promise<boolean>;
   /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
-  getFile(hash: string, path: string, options?: CallOptions): Promise<void>;
+  getFile(hash: string, path: string, options?: ReadOptions): Promise<void>;
   list?(options?: ListOptions): AsyncIterable<string>;
   listEntries?(options?: ListOptions): AsyncIterable<StoreEntry>;
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
@@ -321,6 +367,73 @@ export interface BlobStore {
   share?(hash: string, options: ShareOptions): Promise<SharedLink>;
   /** Present only when the adapter offers it. The service, not this process, receives the bytes, so confirm them with a verified read before use. */
   uploadLink?(hash: string, options: UploadLinkOptions): Promise<UploadLink>;
+}
+
+/** One page of a record listing. */
+export interface RecordPage {
+  /** Keys that start with the prefix, ascending (UTF-16 code unit order = byte order for these keys), relative to `metadata/`. */
+  keys: string[];
+  /** Pass back as `cursor` for the next page; absent on the last page. */
+  cursor?: string;
+}
+export interface RecordListOptions extends CallOptions {
+  /** From the previous page. */
+  cursor?: string;
+  /** Only keys greater than this one; used with the first page only. */
+  after?: string;
+  /** At most this many keys on the page (the backend may return fewer); default and cap: the backend's own page, at most 1000. */
+  limit?: number;
+}
+/** An object already in the store's bucket, container or root folder, outside the store's own keys. */
+export interface Original {
+  /** Its key from the root of the bucket, container or folder, `/`-separated. */
+  key: string;
+  size: number;
+  identity: WriteIdentity;
+}
+export interface OriginalPage {
+  items: Original[];
+  /** Absent on the last page. */
+  cursor?: string;
+}
+export interface OriginalListOptions extends CallOptions {
+  cursor?: string;
+}
+/** An original opened for reading. */
+export interface OriginalRead {
+  stream: ReadableStream<Uint8Array>;
+  /** The write identity of the bytes the stream carries. */
+  identity: WriteIdentity;
+  size: number;
+  contentType?: string;
+  metadata?: Record<string, string>;
+}
+/** A backend's view of the objects beside its own, for openFiles' importOriginals. It never changes or removes them. */
+export interface OriginalStore {
+  /** One page of the objects whose key starts with `prefix`, ascending by key, leaving out the store's own keys (blobs, records, parts, temporary files). */
+  list(prefix: string, options?: OriginalListOptions): Promise<OriginalPage>;
+  /** Opens the object's bytes; an absent one fails not_found. */
+  read(key: string, options?: CallOptions): Promise<OriginalRead>;
+  /** Copies the object to the blob under `hash` inside the store, without its bytes passing through this process, only while it still has `identity`; "changed" when it no longer has it or is gone, and then no entry may name it (a store that can only check after copying may leave the blob, which then has no entry). Writes the blob even when the store holds it. */
+  copy(
+    key: string,
+    identity: WriteIdentity,
+    hash: string,
+    options?: CallOptions,
+  ): Promise<"copied" | "changed">;
+}
+/** Small objects an adapter keeps under `metadata/`, beside `sha256/`, for openFiles. Keys are relative, `/`-separated, made of [a-z0-9._~@/-], no empty, `.` or `..` part. Every method is one request (one page for list). */
+export interface RecordStore {
+  /** The longest key, in UTF-8 bytes, the backend keeps under its own prefix; absent when it sets no limit. */
+  maxKeyLength?: number;
+  /** When set, `put` first writes a temporary sibling whose last part is this many bytes, so a key whose last part is shorter needs that much more room under `maxKeyLength`. */
+  tempPartLength?: number;
+  put(key: string, bytes: Uint8Array, options?: CallOptions): Promise<void>;
+  /** undefined when the key is absent. */
+  get(key: string, options?: CallOptions): Promise<Uint8Array | undefined>;
+  list(prefix: string, options?: RecordListOptions): Promise<RecordPage>;
+  /** Absent is not an error. */
+  remove(key: string, options?: CallOptions): Promise<void>;
 }
 
 /** What an adapter returns from open(); the registry wraps it into a BlobStore. */
@@ -334,14 +447,17 @@ export interface StoreBackend {
   }>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
   has(hash: string, options?: CallOptions): Promise<boolean>;
-  put?(hash: string, bytes: Uint8Array, options?: PutOptions): Promise<void>;
+  /** Resolves "held" when the store already held the blob and this call sent and wrote none of its bytes (a write
+   * time refreshed in place still counts as held; a call that wrote the bytes again does not). An adapter that
+   * resolves nothing reports a plain transfer to `onProgress`. */
+  put?(hash: string, bytes: Uint8Array, options?: PutOptions): Promise<void | "held">;
   /** Answers from metadata, never reads the blob; throws not_found for an absent blob.
    * A backend without it gets stat from the registry, which reads the blob. */
   stat?(hash: string, options?: CallOptions): Promise<BlobStat>;
   /** The streams `source` returns are already verified by the registry: they error (hash_mismatch) at their end,
    * holding back their last chunk until the hash and size check out, so a write that ends cleanly is the right bytes.
    * The backend must make nothing visible under the key unless the stream ended cleanly. */
-  putStream?(hash: string, source: StreamSource, options: PutStreamOptions): Promise<void>;
+  putStream?(hash: string, source: StreamSource, options: PutStreamOptions): Promise<void | "held">;
   /** The registry verifies the hash at the end of the stream. */
   getStream?(
     hash: string,
@@ -367,6 +483,12 @@ export interface StoreBackend {
   uploadMaxExpiresInS?: number;
   /** Set when list and listEntries honour `after` and yield hashes in ascending order. */
   resumesList?: boolean;
+  /** Resumable uploads; without it putFile refuses onResumeToken and resume with unsupported. */
+  parts?: PartUpload;
+  /** Present when the adapter can keep records; openFiles needs it. */
+  records?: RecordStore;
+  /** Present when the adapter can read and copy objects beside its own; openFiles' importOriginals needs it. */
+  originals?: OriginalStore;
   /** Set when share signs contentType and contentDisposition into its links; without it the store refuses those options with unsupported. */
   shareResponseHeaders?: boolean;
 }
@@ -459,6 +581,53 @@ export interface StoreAdapter {
   open(uri: URL, context: AdapterContext): StoreBackend | Promise<StoreBackend>;
 }
 
+/** The store method a call came through. */
+export type StoreCallOperation =
+  | "describe"
+  | "put"
+  | "putStream"
+  | "putFile"
+  | "get"
+  | "getStream"
+  | "getRangeUnverified"
+  | "getFile"
+  | "has"
+  | "stat"
+  | "list"
+  | "listEntries"
+  | "remove"
+  | "removeIf"
+  | "share"
+  | "abandonUpload"
+  | "uploadLink";
+
+/** Told when a call starts; `id` pairs it with its end. `hash` is the call's hash argument, when it has one. */
+export interface StoreCallStart {
+  readonly phase: "start";
+  readonly id: number;
+  readonly operation: StoreCallOperation;
+  readonly scheme: string;
+  readonly hash?: string;
+}
+
+/** Told when a call ends. `bytes` is what moved (0 for a failed call that is not a stream); a stream ends when it ends, fails or is cancelled, a listing when it completes, fails or is returned early. `errorKind` is set when a StoreError failed the call. */
+export interface StoreCallEnd {
+  readonly phase: "end";
+  readonly id: number;
+  readonly operation: StoreCallOperation;
+  readonly scheme: string;
+  readonly hash?: string;
+  readonly bytes: number;
+  readonly durationMs: number;
+  readonly outcome: "ok" | "failed" | "cancelled";
+  readonly errorKind?: StoreErrorKind;
+}
+
+export type StoreCallEvent = StoreCallStart | StoreCallEnd;
+
+/** Called synchronously for each event; it never receives a URI, credential, error or bytes. What it throws or returns is ignored. */
+export type StoreObserver = (event: StoreCallEvent) => void;
+
 export interface StoreRegistryOptions {
   builtIns?: boolean;
   fetch?: typeof fetch;
@@ -466,6 +635,8 @@ export interface StoreRegistryOptions {
   idleTimeoutMs?: number;
   /** The largest blob `get` reads into memory, a positive safe integer; default no limit. */
   maxGetBytes?: number;
+  /** Told when each store call starts and ends; see StoreObserver. */
+  observer?: StoreObserver;
 }
 
 export interface OpenBlobStoreOptions {
@@ -474,6 +645,7 @@ export interface OpenBlobStoreOptions {
   fetch?: typeof fetch;
   idleTimeoutMs?: number;
   maxGetBytes?: number;
+  observer?: StoreObserver;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -577,10 +749,7 @@ export const ABORT_SETTLE_MS = 1000;
 /** Waits for a write to settle: one the store committed anyway succeeds, any other failure of an aborted call is the
  * abort. After the abort the write gets ABORT_SETTLE_MS more (and a little slack) before the call rejects with the
  * reason, so a server that stopped answering cannot hold an aborted call open. */
-async function settleWrite(
-  signal: AbortSignal | undefined,
-  run: () => Promise<void>,
-): Promise<void> {
+async function settleWrite<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
   throwIfAborted(signal);
   if (!signal) return run();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -595,7 +764,7 @@ async function settleWrite(
   const running = run();
   running.catch(noop);
   try {
-    await Promise.race([running, late]);
+    return await Promise.race([running, late]);
   } catch (error) {
     throw signal.aborted ? signal.reason : error;
   } finally {
@@ -612,6 +781,16 @@ function checkIdleTimeout(ms: unknown): number {
     });
   }
   return ms;
+}
+
+function checkObserver(observer: unknown): StoreObserver | undefined {
+  if (observer === undefined) return undefined;
+  if (typeof observer !== "function") {
+    throw new StoreError("invalid_input", "observer is a function", {
+      details: { observer: typeof observer },
+    });
+  }
+  return observer as StoreObserver;
 }
 
 function checkMaxGetBytes(n: unknown): number | undefined {
@@ -764,11 +943,15 @@ export const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
     },
   });
 
-export async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+export async function collect(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let length = 0;
   const reader = stream.getReader();
   for (;;) {
+    signal?.throwIfAborted();
     const { done, value } = await reader.read();
     if (done) break;
     parts.push(value);
@@ -783,14 +966,17 @@ export async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8
   return out;
 }
 
+const drained = new WeakSet<ReadableStream<Uint8Array>>();
+
 /** Reads a stream to its end, so a verified stream still reports bytes that differ. */
 export async function drain(stream: ReadableStream<Uint8Array>): Promise<void> {
+  drained.add(stream);
   const reader = stream.getReader();
   while (!(await reader.read()).done) {}
 }
 
 /** A stream the caller gave broke: retrying the store cannot help. */
-function sourceFailure(error: unknown, details: Record<string, unknown>): StoreError {
+export function sourceFailure(error: unknown, details: Record<string, unknown>): StoreError {
   if (isStoreError(error)) return error;
   const message = error instanceof Error ? error.message : String(error);
   return new StoreError("invalid_input", `The source could not be read: ${message}`, {
@@ -811,7 +997,7 @@ const PATH_CODES = [
   "EROFS",
 ];
 
-function tempFailure(error: unknown, tempDir: string): StoreError {
+export function tempFailure(error: unknown, tempDir: string): StoreError {
   if (isStoreError(error)) return error;
   const code = (error as NodeJS.ErrnoException).code;
   return new StoreError(
@@ -830,6 +1016,84 @@ function targetFailure(error: unknown, hash: string, path: string): StoreError {
     "The file cannot be written",
     { details: { operation: "getFile", hash, path, code }, cause: error },
   );
+}
+
+const PROGRESS_INTERVAL_MS = 100;
+
+interface Reporter {
+  update(bytes: number): void;
+  finish(bytes: number, total: number, skipped?: boolean): void;
+}
+
+/** Reports to `callback` at most every PROGRESS_INTERVAL_MS, never backwards, and stops after the callback fails. */
+function progressReporter(
+  callback: ProgressCallback | undefined,
+  total?: number,
+): Reporter | undefined {
+  if (callback === undefined) return undefined;
+  let alive = true;
+  let high = -1;
+  let last = 0;
+  const call = (bytes: number, known: number | undefined, skipped?: boolean) => {
+    if (!alive) return;
+    const progress: TransferProgress = { bytes };
+    if (known !== undefined) progress.total = known;
+    if (skipped) progress.skipped = true;
+    try {
+      const result: unknown = callback(progress);
+      if (result !== null && typeof result === "object" && "then" in result) {
+        Promise.resolve(result).catch(() => {
+          alive = false;
+        });
+      }
+    } catch {
+      alive = false;
+    }
+  };
+  return {
+    update(bytes) {
+      const now = Date.now();
+      const shown = total === undefined ? bytes : Math.min(bytes, total);
+      if (shown <= high || (high >= 0 && now - last < PROGRESS_INTERVAL_MS)) return;
+      high = shown;
+      last = now;
+      call(shown, total);
+    },
+    finish(bytes, known, skipped) {
+      high = Math.max(high, bytes);
+      call(bytes, known, skipped);
+    },
+  };
+}
+
+/** Passes the stream through unchanged, telling `onChunk` the bytes so far and `onDone` when it ends. */
+function countingStream(
+  source: ReadableStream<Uint8Array>,
+  onChunk: (bytes: number) => void,
+  onDone: (bytes: number) => void,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  let count = 0;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let result: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        result = await reader.read();
+      } catch (error) {
+        controller.error(error);
+        return;
+      }
+      if (result.done) {
+        onDone(count);
+        controller.close();
+        return;
+      }
+      count += result.value.length;
+      onChunk(count);
+      controller.enqueue(result.value);
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
 }
 
 /** Drops the first `skip` bytes, stops after `length` more (then cancels the source), and wraps read errors. */
@@ -898,7 +1162,7 @@ function checkedStart(start: unknown, offset: number): number {
 const RESUMES = 3;
 
 /** Passes the chunks through while hashing, holding back the last one until the end checks out. */
-function verified(
+export function verified(
   source: ReadableStream<Uint8Array>,
   hash: string,
   size?: number,
@@ -985,6 +1249,84 @@ export interface LocalFiles {
   tempDir?(requested?: string): string;
   /** Opens a new temporary file in `dir` for put to spool a stream into. */
   createTemp?(dir: string): Promise<TempFile>;
+  /** Reads the file once, resolving its whole sha256 and the size, sha256 and md5 of each part of `partSize` bytes (an empty file is one empty part). */
+  hashParts?(
+    path: string,
+    partSize: number,
+    signal?: AbortSignal,
+  ): Promise<{ sha256: string; parts: Required<StoredPart>[] }>;
+  /** Reads `length` bytes from `offset`, fewer at the end of the file. */
+  readRange?(
+    path: string,
+    offset: number,
+    length: number,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array>;
+}
+
+/** Internal: what put and putFile tell an inspector before sending any byte. */
+export interface InspectedContent {
+  hash: string;
+  size: number;
+  /** The first HEAD_BYTES bytes, or fewer when the content is shorter. */
+  head: Uint8Array;
+  /** The whole content from its start; may be called many times. */
+  open(): ReadableStream<Uint8Array>;
+  signal?: AbortSignal;
+}
+
+/** Internal: a hook that sees content before it is stored and refuses it by throwing. */
+export interface Inspector {
+  maxSize?: number;
+  /** The error thrown when content passes `maxSize`. */
+  tooLong?(): Error;
+  inspect(content: InspectedContent): Promise<void> | void;
+}
+
+export const INSPECT: unique symbol = Symbol("grovestore.inspect");
+
+/** The inspector set on a call's options, possibly inherited through the prototype. */
+export function inspectorOf(options: unknown): Inspector | undefined {
+  const found = (options as { [INSPECT]?: unknown } | null | undefined)?.[INSPECT];
+  return found !== null &&
+    typeof found === "object" &&
+    typeof (found as Inspector).inspect === "function"
+    ? (found as Inspector)
+    : undefined;
+}
+
+async function fileHead(
+  files: LocalFiles,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  if (files.readRange) return files.readRange(path, 0, HEAD_BYTES, signal);
+  return streamHead(files.read(path));
+}
+
+/** Internal: the first HEAD_BYTES bytes of a stream, which is cancelled after them. */
+export async function streamHead(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let have = 0;
+  try {
+    while (have < HEAD_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      have += value.length;
+    }
+  } finally {
+    reader.cancel().catch(noop);
+  }
+  const head = new Uint8Array(Math.min(have, HEAD_BYTES));
+  let at = 0;
+  for (const chunk of chunks) {
+    if (at >= head.length) break;
+    head.set(chunk.subarray(0, head.length - at), at);
+    at += chunk.length;
+  }
+  return head;
 }
 
 /** A temporary file holding a stream's bytes until their hash is known. */
@@ -1006,6 +1348,11 @@ export function usePlatform(next: { adapters: () => StoreAdapter[]; files?: Loca
   platform = next;
 }
 
+/** Whether this runtime has a file system for putFile, getFile and a put of a stream; the suite skips their checks without one. */
+export function hasLocalFiles(): boolean {
+  return platform.files !== undefined;
+}
+
 function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
   if (!platform.files) {
     throw new StoreError(
@@ -1015,6 +1362,115 @@ function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
     );
   }
   return platform.files;
+}
+
+/** A stream of unknown size spooled into a temporary file, hashed on the way. */
+export interface Spooled {
+  temp: TempFile;
+  hash: string;
+  size: number;
+  dir: string;
+  /** The first `headBytes` bytes, or fewer when the stream is shorter. */
+  head: Uint8Array;
+}
+
+/**
+ * Reads a stream into a temporary file, hashing it and refusing it past maxSize; the caller removes the file.
+ * Unsupported where the runtime has no file system: holding the stream would take memory as large as it is.
+ * On failure the stream is cancelled and the file removed.
+ */
+export async function spoolStream(
+  source: ReadableStream<Uint8Array>,
+  options: {
+    operation: string;
+    tempDir?: string;
+    maxSize?: number;
+    signal?: AbortSignal;
+    onChunk?: (count: number) => void;
+    /** The error thrown when the stream passes maxSize. */
+    tooLong?: () => Error;
+    /** How many leading bytes to keep in `head`; none by default. */
+    headBytes?: number;
+  },
+): Promise<Spooled> {
+  const { operation, tempDir, maxSize, signal, onChunk, tooLong } = options;
+  if (source.locked) {
+    throw new StoreError("invalid_input", "put takes a stream that is not locked", {
+      details: { operation },
+    });
+  }
+  const files = platform.files;
+  const createTemp = files?.createTemp;
+  const tempDirOf = files?.tempDir;
+  if (!files || !createTemp || !tempDirOf) {
+    throw new StoreError(
+      "unsupported",
+      "put of a stream needs a file system; pass bytes, a string, an ArrayBuffer or a Blob, or use putStream with the hash",
+      { details: { operation } },
+    );
+  }
+  const reader = source.getReader();
+  let temp: TempFile | undefined;
+  let dir = "";
+  try {
+    dir = tempDirOf.call(files, tempDir);
+    try {
+      temp = await createTemp.call(files, dir);
+    } catch (error) {
+      throw tempFailure(error, dir);
+    }
+    const digest = createHash("sha256");
+    let count = 0;
+    const head = new Uint8Array(options.headBytes ?? 0);
+    let headLength = 0;
+    for (;;) {
+      let result: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        result = await raceAbort(signal, () => reader.read());
+      } catch (error) {
+        throwIfAborted(signal);
+        throw sourceFailure(error, { operation });
+      }
+      if (result.done) break;
+      count += result.value.length;
+      if (maxSize !== undefined && count > maxSize) {
+        if (tooLong) throw tooLong();
+        throw new StoreError("invalid_input", "The source is longer than maxSize", {
+          details: { operation, maxSize },
+        });
+      }
+      onChunk?.(count);
+      digest.update(result.value);
+      if (headLength < head.length) {
+        const take = result.value.subarray(0, head.length - headLength);
+        head.set(take, headLength);
+        headLength += take.length;
+      }
+      try {
+        await temp.write(result.value);
+      } catch (error) {
+        throw tempFailure(error, dir);
+      }
+    }
+    const file = temp;
+    await file.close().catch((error) => {
+      throw tempFailure(error, dir);
+    });
+    return {
+      temp: file,
+      hash: digest.digest("hex"),
+      size: count,
+      dir,
+      head: head.subarray(0, headLength),
+    };
+  } catch (error) {
+    // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
+    reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+    await temp?.close().catch(noop);
+    await temp?.remove().catch(noop);
+    throwIfAborted(signal);
+    throw error;
+  }
 }
 
 type Learned = Partial<Record<StoreOperation, OperationReport>>;
@@ -1028,6 +1484,46 @@ type Sender = (
 ) => Promise<void>;
 
 const senders = new WeakMap<object, Sender>();
+const recordStores = new WeakMap<object, RecordStore>();
+const originalStores = new WeakMap<object, OriginalStore>();
+
+/** Internal, not exported by the package: the originals a store's backend can read and copy, when it can. */
+export function originalsOf(store: object): OriginalStore | undefined {
+  return originalStores.get(store);
+}
+
+function checkOriginalKey(key: unknown, what: string, allowEmpty: boolean): void {
+  if (typeof key !== "string" || (!allowEmpty && key === "") || key.includes("\0")) {
+    throw new StoreError("invalid_input", `An original ${what} must be a string without NUL`, {
+      details: { [what]: key },
+    });
+  }
+}
+
+/** Internal, not exported by the package: the records a store's backend keeps, when it keeps any. */
+export function recordsOf(store: object): RecordStore | undefined {
+  return recordStores.get(store);
+}
+
+/** Internal, not exported by the package: lets a wrapper of a store reach the same records. */
+export function shareRecords(from: object, to: object): void {
+  const records = recordStores.get(from);
+  if (records) recordStores.set(to, records);
+}
+
+const RECORD_KEY = /^[a-z0-9._~@-]+(?:\/[a-z0-9._~@-]+)*$/;
+
+function checkRecordKey(key: unknown, what = "key"): void {
+  const ok =
+    typeof key === "string" &&
+    RECORD_KEY.test(key) &&
+    key.split("/").every((part) => part !== "." && part !== "..");
+  if (!ok) {
+    throw new StoreError("invalid_input", `The record ${what} is not valid`, {
+      details: { [what]: key },
+    });
+  }
+}
 
 /** Internal, not exported by the package: sends the bytes `open` reads, each time the backend asks for them, verified against hash and size. */
 export async function sendReopenable(
@@ -1051,11 +1547,23 @@ export function tooLarge(hash: string, max: number): StoreError {
   );
 }
 
+const DEFAULT_PART_BYTES = 8 * 1024 * 1024;
+
+interface UploadToken {
+  v: 1;
+  store: string;
+  hash: string;
+  size: number;
+  partSize: number;
+  id: string;
+}
+
 function wrapBackendAsStore(
   uri: URL,
   backend: StoreBackend,
   learned: Learned = {},
   maxGetBytes?: number,
+  observer?: StoreObserver,
 ): BlobStore {
   const scheme = uri.protocol.slice(0, -1);
   const shown = publicUri(uri);
@@ -1087,17 +1595,31 @@ function wrapBackendAsStore(
     size: number,
     signal: AbortSignal | undefined,
     refresh?: boolean,
+    progress?: Reporter,
+    spooled?: boolean,
   ): Promise<void> {
     const options = { size, signal, ...(refresh ? { refresh: true } : {}) };
-    await settleWrite(signal, async () => {
+    if (progress) {
+      const open = source;
+      source = () => {
+        const wrapper: ReadableStream<Uint8Array> = countingStream(
+          open(),
+          (bytes) => {
+            if (!spooled && !drained.has(wrapper)) progress.update(bytes);
+          },
+          () => {},
+        );
+        return wrapper;
+      };
+    }
+    const result = await settleWrite(signal, async (): Promise<void | "held"> => {
       if (backend.putStream) {
         const putStream = backend.putStream;
-        await learn("put", () => guarded(() => putStream.call(backend, hash, source, options)));
-        return;
+        return learn("put", () => guarded(() => putStream.call(backend, hash, source, options)));
       }
       const put = backend.put;
       if (!put) return;
-      await learn("put", () =>
+      return learn("put", () =>
         guarded(async () =>
           put.call(backend, hash, await collect(source()), {
             signal,
@@ -1106,6 +1628,7 @@ function wrapBackendAsStore(
         ),
       );
     });
+    progress?.finish(size, size, result === "held");
   }
 
   async function openVerified(
@@ -1157,6 +1680,283 @@ function wrapBackendAsStore(
     return out;
   }
 
+  function tokenError(message: string): StoreError {
+    return new StoreError("invalid_input", message, {
+      details: { operation: "putFile", reason: "token" },
+    });
+  }
+
+  function parseToken(token: unknown): UploadToken {
+    let value: unknown;
+    try {
+      value = JSON.parse(String(token));
+    } catch {
+      throw tokenError("The resume token is not valid");
+    }
+    const t = value as Partial<UploadToken> | null;
+    if (
+      typeof t !== "object" ||
+      t === null ||
+      t.v !== 1 ||
+      typeof t.store !== "string" ||
+      typeof t.hash !== "string" ||
+      !/^[0-9a-f]{64}$/.test(t.hash) ||
+      !Number.isSafeInteger(t.size) ||
+      (t.size as number) < 0 ||
+      !Number.isSafeInteger(t.partSize) ||
+      (t.partSize as number) < 1 ||
+      typeof t.id !== "string"
+    ) {
+      throw tokenError("The resume token is not valid");
+    }
+    if (t.store !== shown) throw tokenError("The resume token belongs to another store");
+    return t as UploadToken;
+  }
+
+  function requireParts(): PartUpload {
+    if (!backend.parts) {
+      throw new StoreError("unsupported", `The ${scheme} store does not resume uploads`, {
+        details: { operation: "putFile" },
+      });
+    }
+    return backend.parts;
+  }
+
+  async function inspectFile(
+    options: PutFileOptions | undefined,
+    files: LocalFiles,
+    path: string,
+    hash: string,
+    size: number,
+  ): Promise<void> {
+    const inspector = inspectorOf(options);
+    if (!inspector) return;
+    const signal = options?.signal;
+    if (inspector.maxSize !== undefined && size > inspector.maxSize) {
+      throw (
+        inspector.tooLong?.() ??
+        new StoreError("invalid_input", "The file is longer than maxSize", {
+          details: { operation: "putFile", path, maxSize: inspector.maxSize },
+        })
+      );
+    }
+    let head: Uint8Array;
+    try {
+      head = await fileHead(files, path, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      throw new StoreError("invalid_input", "The file cannot be read", {
+        details: { operation: "putFile", path },
+        cause: error,
+      });
+    }
+    await inspector.inspect({
+      hash,
+      size,
+      head,
+      open: () => files.read(path),
+      ...(signal ? { signal } : {}),
+    });
+    throwIfAborted(signal);
+  }
+
+  async function putResumable(
+    path: string,
+    options: PutFileOptions,
+    files: LocalFiles,
+    refresh: boolean,
+  ): Promise<string> {
+    const signal = options.signal;
+    const parts = requireParts();
+    const { hashParts, readRange } = files;
+    if (!hashParts || !readRange) {
+      throw new StoreError(
+        "unsupported",
+        "Resumable uploads need a file system with ranged reads",
+        {
+          details: { operation: "putFile" },
+        },
+      );
+    }
+    const { partSize: requested, resume, onResumeToken } = options;
+    if (
+      requested !== undefined &&
+      !(typeof requested === "number" && Number.isSafeInteger(requested) && requested > 0)
+    ) {
+      throw new StoreError("invalid_input", "putFile takes a partSize, a positive integer", {
+        details: { operation: "putFile", partSize: requested },
+      });
+    }
+    const token = resume === undefined ? undefined : parseToken(resume);
+    let statted: number;
+    try {
+      statted = await files.size(path);
+    } catch (error) {
+      throwIfAborted(signal);
+      throw new StoreError("invalid_input", "The file cannot be read", {
+        details: { operation: "putFile", path },
+        cause: error,
+      });
+    }
+    const partSize =
+      token?.partSize ??
+      Math.max(
+        requested ?? DEFAULT_PART_BYTES,
+        parts.minPartBytes,
+        Math.ceil(statted / parts.maxParts),
+      );
+    if (token === undefined && partSize > parts.maxPartBytes) {
+      throw new StoreError("invalid_input", "The file is too large for the store's parts", {
+        details: { operation: "putFile", path, partSize, maxPartBytes: parts.maxPartBytes },
+      });
+    }
+    let local: Awaited<ReturnType<NonNullable<LocalFiles["hashParts"]>>>;
+    try {
+      local = await hashParts.call(files, path, partSize, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      throw new StoreError("invalid_input", "The file cannot be read", {
+        details: { operation: "putFile", path },
+        cause: error,
+      });
+    }
+    const hash = local.sha256;
+    // The single read decides the size; the stat only sized the parts.
+    const size = local.parts.reduce((sum, part) => sum + part.size, 0);
+    const changed = (): StoreError =>
+      new StoreError("hash_mismatch", "The file changed since the upload began", {
+        details: {
+          operation: "putFile",
+          path,
+          hash: token?.hash ?? hash,
+          reason: "changed",
+        },
+      });
+    if (token && (token.hash !== hash || token.size !== size)) throw changed();
+    if (!token && local.parts.length > parts.maxParts) throw changed();
+    if (inspectorOf(options)) await inspectFile(options, files, path, hash, size);
+    const progress = progressReporter(options.onProgress, size);
+    const held = () =>
+      raceAbort(signal, () => learn("has", () => guarded(() => backend.has(hash, { signal }))));
+    const dropParts = async (id: string) => {
+      if (!parts.removesParts) return;
+      const settle = AbortSignal.timeout(ABORT_SETTLE_MS);
+      await raceAbort(settle, () =>
+        guarded(() => parts.abandon(hash, id, { signal: settle })),
+      ).catch(noop);
+    };
+    let id: string;
+    let stored: StoredPart[] = [];
+    if (token) {
+      if (await held()) {
+        if (refresh) {
+          await send(
+            hash,
+            () =>
+              verified(
+                files.read(path),
+                hash,
+                size,
+                (error) => sourceFailure(error, { operation: "putFile", hash, path }),
+                signal,
+              ),
+            size,
+            signal,
+            refresh,
+            progress,
+          );
+        } else progress?.finish(size, size, true);
+        await dropParts(token.id);
+        return hash;
+      }
+      id = token.id;
+      stored = await raceAbort(signal, () => guarded(() => parts.listParts(hash, id, { signal })));
+    } else {
+      if (!refresh && (await held())) {
+        progress?.finish(size, size, true);
+        return hash;
+      }
+      id = await raceAbort(
+        signal,
+        () => learn("put", () => guarded(() => parts.begin(hash, size, { signal }))),
+        (late) => void dropParts(late),
+      );
+      const issued: UploadToken = { v: 1, store: shown, hash, size, partSize, id };
+      try {
+        const result: unknown = onResumeToken?.(JSON.stringify(issued));
+        if (result !== null && typeof result === "object" && "then" in result) {
+          Promise.resolve(result).catch(noop);
+        }
+      } catch {
+        // A callback that fails does not stop the upload.
+      }
+    }
+    const have = new Set<number>();
+    for (const part of stored) {
+      const mine = Number.isSafeInteger(part.number) ? local.parts[part.number - 1] : undefined;
+      if (!mine) continue;
+      // The whole file matches the token, so a stored part that differs is a bad part to send again.
+      if (
+        part.size !== mine.size ||
+        (part.sha256 !== undefined && part.sha256 !== mine.sha256) ||
+        (part.md5 !== undefined && part.md5 !== mine.md5)
+      ) {
+        continue;
+      }
+      if (part.sha256 !== undefined || part.md5 !== undefined) have.add(part.number);
+    }
+    let done = 0;
+    for (const number of have) done += local.parts[number - 1]?.size ?? 0;
+    progress?.update(done);
+    let sent = 0;
+    for (const mine of local.parts) {
+      if (have.has(mine.number)) continue;
+      throwIfAborted(signal);
+      let bytes: Uint8Array;
+      try {
+        bytes = await readRange.call(files, path, (mine.number - 1) * partSize, mine.size, signal);
+      } catch (error) {
+        throwIfAborted(signal);
+        throw new StoreError("invalid_input", "The file cannot be read", {
+          details: { operation: "putFile", path },
+          cause: error,
+        });
+      }
+      if (
+        bytes.length !== mine.size ||
+        createHash("sha256").update(bytes).digest("hex") !== mine.sha256 ||
+        createHash("md5").update(bytes).digest("hex") !== mine.md5
+      ) {
+        throw changed();
+      }
+      await settleWrite(signal, () =>
+        learn("put", () =>
+          guarded(() =>
+            parts.sendPart(
+              hash,
+              id,
+              { number: mine.number, bytes, sha256: mine.sha256, md5: mine.md5 },
+              { signal },
+            ),
+          ),
+        ),
+      );
+      sent += mine.size;
+      done += mine.size;
+      progress?.update(done);
+    }
+    await settleWrite(signal, () =>
+      learn("put", () =>
+        guarded(() =>
+          parts.complete(hash, id, local.parts, { signal, ...(refresh ? { refresh: true } : {}) }),
+        ),
+      ),
+    );
+    progress?.finish(size, size);
+    meterOf(options)?.(sent);
+    return hash;
+  }
+
   const store: BlobStore = {
     uri: shown,
     async describe(options) {
@@ -1189,6 +1989,13 @@ function wrapBackendAsStore(
         if (op === "list" && implemented[op] && backend.resumesList === true) {
           operations[op] = { ...operations[op], resumes: true };
         }
+        if (op === "put" && implemented[op] && backend.parts) {
+          operations[op] = {
+            ...operations[op],
+            resumes: true,
+            removesParts: backend.parts.removesParts,
+          };
+        }
       }
       return {
         uri: shown,
@@ -1206,12 +2013,17 @@ function wrapBackendAsStore(
       const refresh = wantsRefresh(options);
       requireWrite();
       const operation = "put";
-      const maxSize = options?.maxSize;
-      if (maxSize !== undefined && !(Number.isSafeInteger(maxSize) && maxSize >= 0)) {
+      const givenMax = options?.maxSize;
+      if (givenMax !== undefined && !(Number.isSafeInteger(givenMax) && givenMax >= 0)) {
         throw new StoreError("invalid_input", "put takes a maxSize, a non-negative integer", {
-          details: { operation, maxSize },
+          details: { operation, maxSize: givenMax },
         });
       }
+      const inspector = inspectorOf(options);
+      const inspectorCaps =
+        inspector?.maxSize !== undefined &&
+        (givenMax === undefined || inspector.maxSize < givenMax);
+      const maxSize = inspectorCaps ? inspector?.maxSize : givenMax;
       const tempDir = options?.tempDir;
       if (tempDir !== undefined && (typeof tempDir !== "string" || tempDir === "")) {
         throw new StoreError("invalid_input", "put takes a tempDir, a folder path", {
@@ -1219,22 +2031,35 @@ function wrapBackendAsStore(
         });
       }
       const tooLong = () =>
+        (inspectorCaps ? inspector?.tooLong?.() : undefined) ??
         new StoreError("invalid_input", "The source is longer than maxSize", {
           details: { operation, maxSize },
         });
 
       async function putBytes(bytes: Uint8Array): Promise<string> {
+        const progress = progressReporter(options?.onProgress, bytes.length);
         if (maxSize !== undefined && bytes.length > maxSize) throw tooLong();
         const hash = sha256(bytes);
+        if (inspector) {
+          await inspector.inspect({
+            hash,
+            size: bytes.length,
+            head: bytes.subarray(0, HEAD_BYTES),
+            open: () => bytesStream(bytes),
+            ...(signal ? { signal } : {}),
+          });
+          throwIfAborted(signal);
+        }
         if (backend.put) {
           const put = backend.put;
-          await settleWrite(signal, () =>
+          const result = await settleWrite(signal, () =>
             learn("put", () =>
               guarded(() =>
                 put.call(backend, hash, bytes, { signal, ...(refresh ? { refresh: true } : {}) }),
               ),
             ),
           );
+          progress?.finish(bytes.length, bytes.length, result === "held");
         } else {
           await send(
             hash,
@@ -1245,6 +2070,7 @@ function wrapBackendAsStore(
             bytes.length,
             signal,
             refresh,
+            progress,
           );
         }
         return hash;
@@ -1277,6 +2103,17 @@ function wrapBackendAsStore(
           throw error;
         }
         const hash = digest.digest("hex");
+        if (inspector) {
+          const head = new Uint8Array(await blob.slice(0, HEAD_BYTES).arrayBuffer());
+          await inspector.inspect({
+            hash,
+            size,
+            head,
+            open: () => blob.stream(),
+            ...(signal ? { signal } : {}),
+          });
+          throwIfAborted(signal);
+        }
         await send(
           hash,
           () =>
@@ -1290,63 +2127,38 @@ function wrapBackendAsStore(
           size,
           signal,
           refresh,
+          progressReporter(options?.onProgress, size),
         );
         return hash;
       }
 
       if (source instanceof ReadableStream) {
-        if (source.locked) {
-          throw new StoreError("invalid_input", "put takes a stream that is not locked", {
-            details: { operation },
-          });
-        }
-        const files = platform.files;
-        const createTemp = files?.createTemp;
-        const tempDirOf = files?.tempDir;
-        if (!createTemp || !tempDirOf) {
-          // A stream of unknown size waits in a temporary file while it is hashed; with no file system,
-          // holding it would take memory as large as the stream, so put refuses it before reading.
-          throw new StoreError(
-            "unsupported",
-            "put of a stream needs a file system; pass bytes, a string, an ArrayBuffer or a Blob, or use putStream with the hash",
-            { details: { operation } },
-          );
-        }
-        const reader = source.getReader();
-        let temp: TempFile | undefined;
-        let dir = "";
+        const progress = progressReporter(options?.onProgress);
+        const {
+          temp: file,
+          hash,
+          size: count,
+          head,
+        } = await spoolStream(source, {
+          operation,
+          tempDir,
+          maxSize,
+          signal,
+          onChunk: (count) => progress?.update(count),
+          tooLong,
+          headBytes: inspector ? HEAD_BYTES : 0,
+        });
         try {
-          dir = tempDirOf(tempDir);
-          try {
-            temp = await createTemp(dir);
-          } catch (error) {
-            throw tempFailure(error, dir);
+          if (inspector) {
+            await inspector.inspect({
+              hash,
+              size: count,
+              head,
+              open: () => file.read(),
+              ...(signal ? { signal } : {}),
+            });
+            throwIfAborted(signal);
           }
-          const digest = createHash("sha256");
-          let count = 0;
-          for (;;) {
-            let result: Awaited<ReturnType<typeof reader.read>>;
-            try {
-              result = await raceAbort(signal, () => reader.read());
-            } catch (error) {
-              throwIfAborted(signal);
-              throw sourceFailure(error, { operation });
-            }
-            if (result.done) break;
-            count += result.value.length;
-            if (maxSize !== undefined && count > maxSize) throw tooLong();
-            digest.update(result.value);
-            try {
-              await temp.write(result.value);
-            } catch (error) {
-              throw tempFailure(error, dir);
-            }
-          }
-          const hash = digest.digest("hex");
-          const file = temp;
-          await file.close().catch((error) => {
-            throw tempFailure(error, dir);
-          });
           // Sent under the stream's hash and size, so bytes that differ from them fail hash_mismatch;
           // each call to the source reopens the file, so a backend can restart the write.
           await send(
@@ -1355,16 +2167,16 @@ function wrapBackendAsStore(
             count,
             signal,
             refresh,
+            progress,
+            true,
           );
           return hash;
         } catch (error) {
-          // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
-          reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
           throwIfAborted(signal);
           throw error;
         } finally {
-          await temp?.close().catch(noop);
-          await temp?.remove().catch(noop);
+          await file.close().catch(noop);
+          await file.remove().catch(noop);
         }
       }
 
@@ -1412,16 +2224,29 @@ function wrapBackendAsStore(
         size,
         signal,
         refresh,
+        progressReporter(options?.onProgress, size),
       );
       return hash;
     },
-    getStream: (hash, options) => openVerified(hash, options?.signal),
+    async getStream(hash, options) {
+      const stream = await openVerified(hash, options?.signal);
+      const progress = progressReporter(options?.onProgress);
+      if (!progress) return stream;
+      return countingStream(
+        stream,
+        (bytes) => progress.update(bytes),
+        (bytes) => progress.finish(bytes, bytes),
+      );
+    },
     async putFile(path, options) {
       const signal = options?.signal;
       throwIfAborted(signal);
       const files = requireFiles("putFile");
       const refresh = wantsRefresh(options);
       requireWrite();
+      if (options?.onResumeToken !== undefined || options?.resume !== undefined) {
+        return putResumable(path, options, files, refresh);
+      }
       let size: number;
       let hash: string;
       try {
@@ -1434,6 +2259,7 @@ function wrapBackendAsStore(
           cause: error,
         });
       }
+      if (inspectorOf(options)) await inspectFile(options, files, path, hash, size);
       await send(
         hash,
         () =>
@@ -1447,7 +2273,9 @@ function wrapBackendAsStore(
         size,
         signal,
         refresh,
+        progressReporter(options?.onProgress, size),
       );
+      meterOf(options)?.(size);
       return hash;
     },
     async getFile(hash, path, options) {
@@ -1473,6 +2301,7 @@ function wrapBackendAsStore(
         (late) => late.cancel().catch(noop),
       );
       const resume = backend.getRange;
+      const progress = progressReporter(options?.onProgress);
       let reader = raw.getReader();
       let target: TargetFile | undefined;
       try {
@@ -1521,6 +2350,7 @@ function wrapBackendAsStore(
           digest.update(result.value);
           count += result.value.length;
           await target.write(result.value);
+          progress?.update(count);
         }
         const actual = digest.digest("hex");
         if (actual !== hash) {
@@ -1531,6 +2361,8 @@ function wrapBackendAsStore(
         await target.close();
         throwIfAborted(signal);
         await target.commit();
+        progress?.finish(count, count);
+        meterOf(options)?.(count);
       } catch (error) {
         await reader.cancel(signal?.aborted ? signal.reason : undefined).catch(noop);
         await target?.discard().catch(noop);
@@ -1609,7 +2441,7 @@ function wrapBackendAsStore(
       throwIfAborted(signal);
       checkHash(hash);
       if (!backend.stat) {
-        const reader = (await store.getStream(hash, { signal })).getReader();
+        const reader = (await openVerified(hash, signal)).getReader();
         let size = 0;
         for (let next = await reader.read(); !next.done; next = await reader.read())
           size += next.value.byteLength;
@@ -1648,8 +2480,8 @@ function wrapBackendAsStore(
         get: (hash: string, options?: CallOptions) => store.get(hash, options),
         has: (hash: string, options?: CallOptions) => store.has(hash, options),
         stat: (hash: string, options?: CallOptions) => store.stat(hash, options),
-        getStream: (hash: string, options?: CallOptions) => store.getStream(hash, options),
-        getFile: (hash: string, path: string, options?: CallOptions) =>
+        getStream: (hash: string, options?: ReadOptions) => store.getStream(hash, options),
+        getFile: (hash: string, path: string, options?: ReadOptions) =>
           store.getFile(hash, path, options),
         blob(hash: string): ReadonlyBlobHandle {
           const { share: _share, remove: _remove, ...reads } = store.blob(hash);
@@ -1700,6 +2532,19 @@ function wrapBackendAsStore(
         (late) => late.stream.cancel().catch(noop),
       );
       return sliceStream(read.stream, offset - checkedStart(read.start, offset), length);
+    };
+  }
+
+  const abandonParts = backend.parts;
+  if (abandonParts) {
+    store.abandonUpload = async (token, options) => {
+      const signal = options?.signal;
+      throwIfAborted(signal);
+      const { hash, id } = parseToken(token);
+      if (!abandonParts.removesParts) return false;
+      return raceAbort(signal, () =>
+        learn("put", () => guarded(() => abandonParts.abandon(hash, id, { signal }))),
+      );
     };
   }
 
@@ -1889,6 +2734,68 @@ function wrapBackendAsStore(
       );
     };
   }
+  const records = backend.records;
+  if (records) {
+    recordStores.set(store, {
+      ...(records.maxKeyLength === undefined ? {} : { maxKeyLength: records.maxKeyLength }),
+      ...(records.tempPartLength === undefined ? {} : { tempPartLength: records.tempPartLength }),
+      async put(key, bytes, options) {
+        throwIfAborted(options?.signal);
+        checkRecordKey(key);
+        requireWrite();
+        await raceAbort(options?.signal, () => guarded(() => records.put(key, bytes, options)));
+      },
+      async get(key, options) {
+        throwIfAborted(options?.signal);
+        checkRecordKey(key);
+        return raceAbort(options?.signal, () => guarded(() => records.get(key, options)));
+      },
+      async list(prefix, options) {
+        throwIfAborted(options?.signal);
+        if (prefix !== "")
+          checkRecordKey(prefix.endsWith("/") ? prefix.slice(0, -1) : prefix, "prefix");
+        if (options?.after !== undefined) checkRecordKey(options.after, "after");
+        return raceAbort(options?.signal, () => guarded(() => records.list(prefix, options)));
+      },
+      async remove(key, options) {
+        throwIfAborted(options?.signal);
+        checkRecordKey(key);
+        requireWrite();
+        await raceAbort(options?.signal, () => guarded(() => records.remove(key, options)));
+      },
+    });
+  }
+  const originals = backend.originals;
+  if (originals) {
+    originalStores.set(store, {
+      async list(prefix, options) {
+        throwIfAborted(options?.signal);
+        checkOriginalKey(prefix, "prefix", true);
+        return raceAbort(options?.signal, () => guarded(() => originals.list(prefix, options)));
+      },
+      async read(key, options) {
+        throwIfAborted(options?.signal);
+        checkOriginalKey(key, "key", false);
+        return raceAbort(options?.signal, () => guarded(() => originals.read(key, options)));
+      },
+      async copy(key, identity, hash, options) {
+        throwIfAborted(options?.signal);
+        requireWrite();
+        checkOriginalKey(key, "key", false);
+        if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) {
+          throw new StoreError("invalid_input", "A hash is 64 lowercase hex characters", {
+            details: { hash },
+          });
+        }
+        return raceAbort(options?.signal, () =>
+          guarded(() => originals.copy(key, identity, hash, options)),
+        );
+      },
+    });
+  }
+  if (observer) {
+    observeStore(store, scheme, observer);
+  }
   senders.set(store, (hash, open, size, signal, refresh) =>
     send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal, refresh),
   );
@@ -1979,8 +2886,10 @@ export class StoreRegistry {
   readonly #fetch: typeof fetch;
   readonly #idleTimeoutMs: number;
   readonly #maxGetBytes: number | undefined;
+  readonly #observer: StoreObserver | undefined;
 
   constructor(options: StoreRegistryOptions = {}) {
+    this.#observer = checkObserver(options.observer);
     this.#maxGetBytes = checkMaxGetBytes(options.maxGetBytes);
     this.#idleTimeoutMs = checkIdleTimeout(options.idleTimeoutMs);
     this.#fetch = withIdleTimeout(
@@ -2049,7 +2958,7 @@ export class StoreRegistry {
     } catch (error) {
       throw wrapBackend(error);
     }
-    return wrapBackendAsStore(url, backend, learned, this.#maxGetBytes);
+    return wrapBackendAsStore(url, backend, learned, this.#maxGetBytes, this.#observer);
   }
 
   async #credential(request: CredentialRequest): Promise<CredentialAnswer | undefined> {
@@ -2093,6 +3002,7 @@ export async function openBlobStore(
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
     ...(options.maxGetBytes === undefined ? {} : { maxGetBytes: options.maxGetBytes }),
+    ...(options.observer === undefined ? {} : { observer: options.observer }),
   });
   for (const adapter of options.adapters ?? []) registry.registerAdapter(adapter);
   for (const source of options.credentialSources ?? []) registry.registerCredentialSource(source);

@@ -1,26 +1,27 @@
 #!/usr/bin/env node
 import { resolve } from "node:path";
 import { isStoreError } from "./blob-store.ts";
+import { LFS_USAGE, USAGE } from "./cli-common.ts";
+import { FILE_COMMANDS, runFiles } from "./cli-files.ts";
 import { runLfsAgent } from "./lfs-agent.ts";
 import { removeLfs, repairLfs, setUpLfs, versionManagerOf } from "./lfs-setup.ts";
-
-const USAGE = `usage:
-  grovestore lfs setup <store-uri>   keep this clone's Git LFS objects in the store
-  grovestore lfs repair              point this clone at the Node and grovestore running now
-  grovestore lfs remove              undo setup in this clone
-  grovestore lfs agent <store-uri>   the transfer agent Git LFS runs`;
 
 const [group, command, uri, ...rest] = process.argv.slice(2);
 const takesUri = command === "setup" || command === "agent";
 try {
   if (group === "--help" || group === "-h") {
     console.log(USAGE);
+  } else if ((FILE_COMMANDS as readonly string[]).includes(group ?? "")) {
+    process.exitCode = await runFiles(group as string, process.argv.slice(3));
+  } else if (group === "mcp") {
+    const { runMcp } = await import("./cli-mcp.ts");
+    process.exitCode = await runMcp(process.argv.slice(3));
   } else if (
     group !== "lfs" ||
     rest.length > 0 ||
     (takesUri ? !uri : (command !== "remove" && command !== "repair") || uri !== undefined)
   ) {
-    console.error(USAGE);
+    console.error(group === "lfs" ? LFS_USAGE : USAGE);
     process.exitCode = 2;
   } else if (command === "agent" && uri) {
     await runLfsAgent(uri);

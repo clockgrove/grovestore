@@ -2,16 +2,21 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type {
   AdapterContext,
+  Original,
+  OriginalStore,
   CredentialAnswer,
   CredentialKind,
   ByteRange,
   RangeRead,
+  RecordStore,
   StoreAdapter,
   StoreBackend,
   StoreErrorKind,
   StoreOperation,
   StreamSource,
   UploadLink,
+  PartUpload,
+  StoredPart,
   Versioning,
 } from "./blob-store-core.ts";
 import {
@@ -29,7 +34,18 @@ const HASH = /^[0-9a-f]{64}$/;
 const PART_BYTES = 5 * 1024 * 1024;
 // The most CopyObject takes.
 const COPY_MAX_BYTES = 5 * 1024 ** 3;
-const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle", "conditionalWrites"]);
+/** The part size of a multipart copy: 5 TiB, the largest object, fits in 5,120 parts. */
+const COPY_PART_BYTES = 1024 ** 3;
+const COPY_MAX_PARTS = 10000;
+const ALLOWED_PARAMS = new Set([
+  "endpoint",
+  "region",
+  "forcePathStyle",
+  "conditionalWrites",
+  "cacheControl",
+]);
+
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share", "upload"];
 // SigV4's longest presigned URL: 7 days.
 const LINK_MAX_EXPIRES_IN_S = 604800;
@@ -119,6 +135,7 @@ interface Config {
   region: string;
   forcePathStyle: boolean | undefined;
   conditionalWrites: boolean;
+  cacheControl: string | undefined;
   shown: string;
 }
 
@@ -137,7 +154,7 @@ function parseUri(uri: URL): Config {
   for (const key of uri.searchParams.keys()) {
     if (!ALLOWED_PARAMS.has(key)) {
       throw bad(
-        `An s3 store URI takes the options endpoint, region, forcePathStyle and conditionalWrites, not ${key}`,
+        `An s3 store URI takes the options endpoint, region, forcePathStyle, conditionalWrites and cacheControl, not ${key}`,
       );
     }
   }
@@ -161,6 +178,10 @@ function parseUri(uri: URL): Config {
   if (conditional !== null && conditional !== "true" && conditional !== "false") {
     throw bad("The conditionalWrites option is true or false");
   }
+  const cache = uri.searchParams.get("cacheControl");
+  if (cache !== null && cache !== "immutable") {
+    throw bad("The cacheControl option is immutable");
+  }
   const region = uri.searchParams.get("region") || (endpoint ? "auto" : "us-east-1");
   // The URL keeps its path percent-encoded; object keys take the decoded segments.
   const segments = uri.pathname.split("/");
@@ -181,6 +202,7 @@ function parseUri(uri: URL): Config {
     region,
     forcePathStyle: style === null ? undefined : style === "true",
     conditionalWrites: conditional !== "false",
+    cacheControl: cache === null ? undefined : IMMUTABLE_CACHE_CONTROL,
     shown,
   };
 }
@@ -271,13 +293,24 @@ async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> 
 }
 
 /** Serves `s3://<bucket>/<prefix>` on AWS's SDK; an `endpoint` option reaches Cloudflare R2. */
-export function createS3Adapter(options: { requestHandler?: unknown } = {}): StoreAdapter {
+export function createS3Adapter(
+  options: {
+    requestHandler?: unknown;
+    /** @internal For tests: the largest original copied by one CopyObject; larger ones copy in parts. */
+    copyMaxBytes?: number;
+    /** @internal For tests: the size of each part of a multipart copy. */
+    copyPartBytes?: number;
+  } = {},
+): StoreAdapter {
   return {
     scheme: "s3",
     async open(uri: URL, context: AdapterContext): Promise<StoreBackend> {
       const config = parseUri(uri);
       const sdk = await loadSdk();
-      return openBackend(config, sdk, context, options.requestHandler);
+      return openBackend(config, sdk, context, options.requestHandler, {
+        maxBytes: options.copyMaxBytes ?? COPY_MAX_BYTES,
+        partBytes: options.copyPartBytes ?? COPY_PART_BYTES,
+      });
     },
   };
 }
@@ -287,6 +320,10 @@ async function openBackend(
   sdk: Sdk,
   context: AdapterContext,
   requestHandler: unknown,
+  copyLimits: { maxBytes: number; partBytes: number } = {
+    maxBytes: COPY_MAX_BYTES,
+    partBytes: COPY_PART_BYTES,
+  },
 ): Promise<StoreBackend> {
   const { bucket, prefix, shown } = config;
   const accepts: CredentialKind[] = ["key", "profile", "identity"];
@@ -564,7 +601,13 @@ async function openBackend(
       const { settle, dispose } = settleAfter(signal);
       const up = new sdk.storage.Upload({
         client: uploadClient(signal, settle),
-        params: { Bucket: bucket, Key: key, Body: body, ContentLength: size },
+        params: {
+          Bucket: bucket,
+          Key: key,
+          Body: body,
+          ContentLength: size,
+          ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+        },
         leavePartsOnError: false,
       });
       try {
@@ -666,11 +709,12 @@ async function openBackend(
     size: number,
     signal?: AbortSignal,
     refresh?: boolean,
-  ): Promise<void> {
+  ): Promise<"held" | undefined> {
     // A sweep can delete the object between the finding and the copy: write it again, once.
     for (let round = 0; ; round++) {
       const held = await place(hash, source, size, signal);
-      if (!refresh || !held || (await touch(hash, size, signal))) return;
+      if (!held) return;
+      if (!refresh || (await touch(hash, size, signal))) return "held";
       if (round === 1) {
         throw new StoreError(
           "unavailable",
@@ -973,14 +1017,447 @@ async function openBackend(
     return {
       url,
       method: "PUT",
-      headers: { "if-none-match": "*", "x-amz-checksum-sha256": checksum },
+      headers: {
+        "if-none-match": "*",
+        "x-amz-checksum-sha256": checksum,
+        // SigV4 never signs cache-control, so the link asks the page to send it but cannot bind it.
+        ...(config.cacheControl === undefined ? {} : { "cache-control": config.cacheControl }),
+      },
       expiresAt: new Date(grant.now + grant.granted * 1000),
       expiresInS: grant.granted,
       ...(grant.limited ? { limitedBy: "credential" as const } : {}),
     };
   }
 
+  // Parts carry a SHA-256 where the SDK sends flexible checksums; on a custom endpoint (which avoids checksum
+  // headers) they carry Content-MD5, and ListParts reports the part's ETag as its MD5. A bucket whose default
+  // encryption is SSE-KMS makes ETags opaque, so there a part would read as changed.
+  const partChecksums = !hasEndpoint;
+  const base64 = (hex: string) => Buffer.from(hex, "hex").toString("base64");
+  const noSuchUpload = (error: unknown) =>
+    (error as { name?: string; Code?: string } | null)?.name === "NoSuchUpload" ||
+    (error as { Code?: string } | null)?.Code === "NoSuchUpload";
+  const partsFail = (error: unknown, signal?: AbortSignal) =>
+    noSuchUpload(error)
+      ? new StoreError("not_found", "The upload is not in the store", {
+          details: { store: shown, operation: "put", identity: current.id, code: "NoSuchUpload" },
+          cause: error,
+        })
+      : fail(error, "put", false, signal);
+
+  async function listAll(hash: string, id: string, signal?: AbortSignal) {
+    const out: {
+      number: number;
+      size: number;
+      etag?: string;
+      sha256?: string;
+    }[] = [];
+    let marker: string | undefined;
+    for (;;) {
+      signal?.throwIfAborted();
+      let page: import("@aws-sdk/client-s3").ListPartsCommandOutput;
+      try {
+        page = await client.send(
+          new sdk.s3.ListPartsCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            UploadId: id,
+            ...(marker === undefined ? {} : { PartNumberMarker: marker }),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw partsFail(error, signal);
+      }
+      for (const part of page.Parts ?? []) {
+        if (part.PartNumber === undefined) continue;
+        out.push({
+          number: part.PartNumber,
+          size: part.Size ?? 0,
+          ...(part.ETag === undefined ? {} : { etag: part.ETag }),
+          ...(part.ChecksumSHA256 === undefined
+            ? {}
+            : { sha256: Buffer.from(part.ChecksumSHA256, "base64").toString("hex") }),
+        });
+      }
+      if (!page.IsTruncated || page.NextPartNumberMarker === undefined) return out;
+      marker = String(page.NextPartNumberMarker);
+    }
+  }
+
+  async function abortUpload(hash: string, id: string, signal?: AbortSignal): Promise<boolean> {
+    const { settle, dispose } = settleAfter(signal);
+    try {
+      await client.send(
+        new sdk.s3.AbortMultipartUploadCommand({ Bucket: bucket, Key: keyOf(hash), UploadId: id }),
+        { abortSignal: settle },
+      );
+      return true;
+    } catch (error) {
+      if (noSuchUpload(error)) return true;
+      throw partsFail(error, signal);
+    } finally {
+      dispose();
+    }
+  }
+
+  const parts: PartUpload = {
+    minPartBytes: PART_BYTES,
+    maxPartBytes: COPY_MAX_BYTES,
+    maxParts: 10000,
+    removesParts: true,
+    async begin(hash, _size, { signal } = {}) {
+      signal?.throwIfAborted();
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        const answer = await client.send(
+          new sdk.s3.CreateMultipartUploadCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+            ...(partChecksums ? { ChecksumAlgorithm: "SHA256" as const } : {}),
+          }),
+          { abortSignal: settle },
+        );
+        if (!answer.UploadId) {
+          throw new StoreError("unavailable", `The store did not answer with an upload id`, {
+            details: { store: shown, operation: "put", identity: current.id },
+          });
+        }
+        return answer.UploadId;
+      } catch (error) {
+        throw partsFail(error, signal);
+      } finally {
+        dispose();
+      }
+    },
+    async listParts(hash, id, { signal } = {}) {
+      const listed = await listAll(hash, id, signal);
+      return listed.map((part): StoredPart => {
+        const md5 = /^"([0-9a-f]{32})"$/.exec(part.etag ?? "")?.[1];
+        return {
+          number: part.number,
+          size: part.size,
+          ...(part.sha256 !== undefined ? { sha256: part.sha256 } : md5 ? { md5 } : {}),
+        };
+      });
+    },
+    async sendPart(hash, id, part, { signal } = {}) {
+      signal?.throwIfAborted();
+      try {
+        await client.send(
+          new sdk.s3.UploadPartCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            UploadId: id,
+            PartNumber: part.number,
+            Body: part.bytes,
+            ContentLength: part.bytes.length,
+            ...(partChecksums
+              ? { ChecksumSHA256: base64(part.sha256) }
+              : { ContentMD5: base64(part.md5) }),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw partsFail(error, signal);
+      }
+    },
+    async complete(hash, id, all, { signal, refresh } = {}) {
+      signal?.throwIfAborted();
+      const key = keyOf(hash);
+      const size = all.reduce((sum, part) => sum + part.size, 0);
+      const finishHeld = async (): Promise<"held"> => {
+        await abortUpload(hash, id, signal).catch(() => false);
+        if (refresh && !(await touch(hash, size, signal))) {
+          throw new StoreError(
+            "unavailable",
+            `The object ${key} in ${shown} was deleted while it was refreshed`,
+            { details: { store: shown, operation: "put", identity: current.id } },
+          );
+        }
+        return "held";
+      };
+      if (!config.conditionalWrites) {
+        const held = await heldSize(key, signal);
+        if (held === size) return finishHeld();
+        if (held !== undefined) throw damaged(key, size, held);
+      }
+      const listed = await listAll(hash, id, signal);
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        await client.send(
+          new sdk.s3.CompleteMultipartUploadCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            MultipartUpload: {
+              Parts: all.map((part) => {
+                const stored = listed.find((item) => item.number === part.number);
+                return {
+                  PartNumber: part.number,
+                  ...(stored?.etag === undefined ? {} : { ETag: stored.etag }),
+                  ...(stored?.sha256 === undefined
+                    ? {}
+                    : { ChecksumSHA256: base64(stored.sha256) }),
+                };
+              }),
+            },
+          }),
+          { abortSignal: settle },
+        );
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        if (statusOf(error) === 412) {
+          const length = await heldSize(key, signal);
+          if (length !== size) throw damaged(key, size, length, 412);
+          return finishHeld();
+        }
+        throw partsFail(error, signal);
+      } finally {
+        dispose();
+      }
+    },
+    abandon: (hash, id, { signal } = {}) => abortUpload(hash, id, signal),
+  };
+
+  const metadataPrefix = prefix === "" ? "metadata/" : `${prefix}/metadata/`;
+  const records: RecordStore = {
+    maxKeyLength: 1024 - new TextEncoder().encode(metadataPrefix).byteLength,
+    async put(key, bytes, { signal } = {}) {
+      try {
+        await client.send(
+          new sdk.s3.PutObjectCommand({ Bucket: bucket, Key: metadataPrefix + key, Body: bytes }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw fail(error, "put", false, signal);
+      }
+    },
+    async get(key, { signal } = {}) {
+      try {
+        const out = await client.send(
+          new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: metadataPrefix + key }),
+          { abortSignal: signal },
+        );
+        return out.Body === undefined
+          ? new Uint8Array()
+          : await collect(timedBody(out.Body, signal));
+      } catch (error) {
+        if (error instanceof StoreError || signal?.aborted) throw error;
+        if (statusOf(error) === 404 || (error as { name?: string } | null)?.name === "NoSuchKey")
+          return undefined;
+        throw fail(error, "get", false, signal);
+      }
+    },
+    async list(keyPrefix, { cursor, after, limit, signal } = {}) {
+      signal?.throwIfAborted();
+      let page: import("@aws-sdk/client-s3").ListObjectsV2CommandOutput;
+      try {
+        page = await client.send(
+          new sdk.s3.ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: metadataPrefix + keyPrefix,
+            MaxKeys: Math.min(limit ?? 1000, 1000),
+            ...(cursor !== undefined
+              ? { ContinuationToken: cursor }
+              : after !== undefined
+                ? { StartAfter: metadataPrefix + after }
+                : {}),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw fail(error, "list", false, signal);
+      }
+      const keys: string[] = [];
+      for (const item of page.Contents ?? []) {
+        const name = item.Key?.slice(metadataPrefix.length);
+        if (name === undefined) continue;
+        keys.push(name);
+      }
+      return {
+        keys,
+        ...(page.IsTruncated && page.NextContinuationToken !== undefined
+          ? { cursor: page.NextContinuationToken }
+          : {}),
+      };
+    },
+    async remove(key, { signal } = {}) {
+      try {
+        await client.send(
+          new sdk.s3.DeleteObjectCommand({ Bucket: bucket, Key: metadataPrefix + key }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw fail(error, "remove", false, signal);
+      }
+    },
+  };
+
+  const ownAreas = [listPrefix, metadataPrefix];
+  /**
+   * Copies an object over CopyObject's limit to the blob under `hash` with UploadPartCopy, each part
+   * only while the source still has `ifMatch`'s ETag; a failed part aborts the upload.
+   */
+  async function copyInParts(
+    source: string,
+    ifMatch: { CopySourceIfMatch?: string },
+    hash: string,
+    size: number,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const key = keyOf(hash);
+    const partBytes = Math.max(copyLimits.partBytes, Math.ceil(size / COPY_MAX_PARTS));
+    let id: string | undefined;
+    {
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        id = (
+          await client.send(
+            new sdk.s3.CreateMultipartUploadCommand({
+              Bucket: bucket,
+              Key: key,
+              ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+            }),
+            { abortSignal: settle },
+          )
+        ).UploadId;
+      } finally {
+        dispose();
+      }
+    }
+    if (!id) {
+      throw new StoreError("unavailable", `The store did not answer with an upload id`, {
+        details: { store: shown, operation: "put", identity: current.id },
+      });
+    }
+    try {
+      const done: { PartNumber: number; ETag?: string }[] = [];
+      for (let number = 1, start = 0; start < size; number++, start += partBytes) {
+        signal?.throwIfAborted();
+        const answer = await client.send(
+          new sdk.s3.UploadPartCopyCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            PartNumber: number,
+            CopySource: source,
+            CopySourceRange: `bytes=${start}-${Math.min(start + partBytes, size) - 1}`,
+            ...ifMatch,
+          }),
+          { abortSignal: signal },
+        );
+        const etag = answer.CopyPartResult?.ETag;
+        done.push({ PartNumber: number, ...(etag === undefined ? {} : { ETag: etag }) });
+      }
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        await client.send(
+          new sdk.s3.CompleteMultipartUploadCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            MultipartUpload: { Parts: done },
+          }),
+          { abortSignal: settle },
+        );
+      } finally {
+        dispose();
+      }
+    } catch (error) {
+      await abortUpload(hash, id, signal).catch(() => false);
+      throw error;
+    }
+  }
+  const originals: OriginalStore = {
+    async list(keyPrefix, { cursor, signal } = {}) {
+      signal?.throwIfAborted();
+      let page: import("@aws-sdk/client-s3").ListObjectsV2CommandOutput;
+      try {
+        page = await client.send(
+          new sdk.s3.ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: keyPrefix,
+            MaxKeys: 1000,
+            ...(cursor !== undefined ? { ContinuationToken: cursor } : {}),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw fail(error, "list", false, signal);
+      }
+      const items: Original[] = [];
+      for (const item of page.Contents ?? []) {
+        const key = item.Key;
+        if (key === undefined || ownAreas.some((area) => key.startsWith(area))) continue;
+        if (key.endsWith("/") && item.Size === 0) continue;
+        items.push({ key, size: item.Size ?? 0, identity: writeIdentity(item, "list") });
+      }
+      return {
+        items,
+        ...(page.IsTruncated && page.NextContinuationToken !== undefined
+          ? { cursor: page.NextContinuationToken }
+          : {}),
+      };
+    },
+    async read(key, { signal } = {}) {
+      let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;
+      try {
+        out = await client.send(new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: key }), {
+          abortSignal: signal,
+        });
+      } catch (error) {
+        throw fail(error, "get", false, signal);
+      }
+      if (!out.Body) throw fail(new Error("The store answered with no body"), "get");
+      return {
+        stream: timedBody(out.Body, signal),
+        identity: writeIdentity(out, "get"),
+        size: out.ContentLength ?? 0,
+        ...(out.ContentType !== undefined ? { contentType: out.ContentType } : {}),
+        ...(out.Metadata !== undefined && Object.keys(out.Metadata).length > 0
+          ? { metadata: out.Metadata }
+          : {}),
+      };
+    },
+    async copy(key, identity, hash, { signal } = {}) {
+      const source = `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`;
+      const ifMatch = identity.etag !== undefined ? { CopySourceIfMatch: identity.etag } : {};
+      try {
+        const head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
+          abortSignal: signal,
+        });
+        const size = head.ContentLength ?? 0;
+        if (size > copyLimits.maxBytes) {
+          await copyInParts(source, ifMatch, hash, size, signal);
+          return "copied";
+        }
+        await client.send(
+          new sdk.s3.CopyObjectCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            CopySource: source,
+            ...ifMatch,
+            MetadataDirective: "REPLACE",
+            ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+          }),
+          { abortSignal: signal },
+        );
+        return "copied";
+      } catch (error) {
+        if (error instanceof StoreError) throw error;
+        const status = statusOf(error);
+        if (!signal?.aborted && (status === 412 || status === 404)) return "changed";
+        throw fail(error, "put", false, signal);
+      }
+    },
+  };
+
   return {
+    parts,
+    // Directory buckets list keys out of order and take no StartAfter, so they keep no records or originals.
+    ...(directoryBucket ? {} : { records, originals }),
     shareMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     uploadMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     // Directory buckets list keys out of order and take no StartAfter, so `after` is unsupported there.
@@ -1037,7 +1514,7 @@ async function openBackend(
     async put(hash, bytes, { signal, refresh } = {}) {
       const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
       try {
-        await upload(hash, source, bytes.byteLength, signal, refresh);
+        return await upload(hash, source, bytes.byteLength, signal, refresh);
       } catch (error) {
         if (
           !provider ||
@@ -1053,7 +1530,7 @@ async function openBackend(
         } catch (cause) {
           throw fail(cause, "put", false, signal);
         }
-        await upload(hash, source, bytes.byteLength, signal, refresh);
+        return await upload(hash, source, bytes.byteLength, signal, refresh);
       }
     },
     putStream: (hash, source, { size, signal, refresh }) =>

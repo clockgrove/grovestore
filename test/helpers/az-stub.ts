@@ -12,6 +12,12 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { TestContext } from "node:test";
 
+/**
+ * An in-memory Blob service for the Azure SDK transport: block and single-request uploads, ranged downloads,
+ * paged listing of any name by prefix and marker, metadata and property updates, conditional deletes, and
+ * Copy Blob from any blob in the container (completing at once, honouring x-ms-source-if-match; requests are
+ * recorded in state.copies). `place` stores a store blob by hash; `placeAt` stores any named object.
+ */
 export async function azStub(
   t: TestContext,
   { accountKey = Buffer.alloc(32, 42).toString("base64") } = {},
@@ -39,6 +45,7 @@ export async function azStub(
     metadataCalls: 0,
     onMetadata: undefined as (() => void) | undefined,
     onDelete: undefined as ((key: string) => Promise<void> | void) | undefined,
+    copies: [] as { source: string; target: string; ifMatch: string }[],
   };
   const modified = new Map<string, Date>();
   const etags = new Map<string, string>();
@@ -74,7 +81,8 @@ export async function azStub(
   const transport: IHttpClient = {
     async sendRequest(request) {
       const url = new URL(request.url);
-      const key = url.pathname;
+      // Azure decodes the blob name in the path, as listings and prefixes show it.
+      const key = decodeURIComponent(url.pathname);
       const headers = request.headers.clone();
       state.auth = headers.get("authorization") ?? "";
       state.sig = url.searchParams.get("sig") ?? "";
@@ -165,6 +173,56 @@ export async function azStub(
         return { request, headers, status: 202 };
       }
       const blocks = objects.get(key);
+      if (request.method === "GET" && url.searchParams.get("comp") === "blocklist") {
+        const prefix = `${key}\0`;
+        const items = [...staged]
+          .filter(([name]) => name.startsWith(prefix))
+          .map(
+            ([name, block]) =>
+              `<Block><Name>${escape(name.slice(prefix.length))}</Name><Size>${block.size}</Size></Block>`,
+          );
+        headers.set("content-type", "application/xml");
+        return {
+          request,
+          headers,
+          status: 200,
+          bodyAsText: `<?xml version="1.0" encoding="utf-8"?><BlockList><UncommittedBlocks>${items.join("")}</UncommittedBlocks></BlockList>`,
+        };
+      }
+      const copySource = headers.get("x-ms-copy-source");
+      if (request.method === "PUT" && copySource) {
+        const source = decodeURIComponent(new URL(copySource).pathname);
+        const ifMatch = headers.get("x-ms-source-if-match") ?? "";
+        state.copies.push({ source, target: key, ifMatch });
+        const from = objects.get(source);
+        if (!from) return fail(404, "BlobNotFound");
+        if (ifMatch && ifMatch !== `"${etags.get(source)}"`)
+          return fail(412, "SourceConditionNotMet");
+        objects.set(key, from);
+        stamp(key);
+        const named: Record<string, string> = {};
+        for (const [name, value] of Object.entries(headers.rawHeaders()))
+          if (name.toLowerCase().startsWith("x-ms-meta-"))
+            named[name.slice("x-ms-meta-".length)] = value;
+        metadata.set(key, Object.keys(named).length ? named : { ...metadata.get(source) });
+        const type = contentTypes.get(source);
+        if (type) contentTypes.set(key, type);
+        headers.set("x-ms-copy-id", String(++id));
+        headers.set("x-ms-copy-status", "success");
+        headers.set("last-modified", (modified.get(key) as Date).toUTCString());
+        headers.set("etag", `"${etags.get(key)}"`);
+        return { request, headers, status: 202 };
+      }
+      if (request.method === "PUT" && url.searchParams.get("comp") === "properties") {
+        if (!objects.has(key)) return fail(404, "BlobNotFound");
+        const type = headers.get("x-ms-blob-content-type");
+        if (type) contentTypes.set(key, type);
+        else contentTypes.delete(key);
+        stamp(key);
+        headers.set("last-modified", (modified.get(key) as Date).toUTCString());
+        headers.set("etag", `"${etags.get(key)}"`);
+        return { request, headers, status: 200 };
+      }
       if (request.method === "PUT" && url.searchParams.get("comp") === "metadata") {
         state.metadataCalls++;
         state.onMetadata?.();
@@ -183,9 +241,24 @@ export async function azStub(
         const body = typeof request.body === "function" ? request.body() : request.body;
         if (url.searchParams.get("comp") === "block") {
           const parts: Buffer[] = [];
-          for await (const part of body as AsyncIterable<Buffer>) parts.push(part);
+          if (body instanceof Uint8Array) parts.push(Buffer.from(body));
+          else for await (const part of body as AsyncIterable<Buffer>) parts.push(part);
           const data = Buffer.concat(parts);
-          staged.set(url.searchParams.get("blockid") ?? "", await save(data));
+          const blockid = url.searchParams.get("blockid") ?? "";
+          // Azure: every block id on a blob, uncommitted ones included, has the same length.
+          for (const name of staged.keys())
+            if (name.startsWith(`${key}\0`) && name.length - key.length - 1 !== blockid.length)
+              return fail(400, "InvalidBlobOrBlock");
+          staged.set(`${key}\0${blockid}`, await save(data));
+          state.received += data.length;
+        } else if (!url.searchParams.get("comp") && headers.get("x-ms-blob-type") === "BlockBlob") {
+          const parts: Buffer[] = [];
+          if (body instanceof Uint8Array || typeof body === "string") parts.push(Buffer.from(body));
+          else
+            for await (const part of body as AsyncIterable<Buffer>) parts.push(Buffer.from(part));
+          const data = Buffer.concat(parts);
+          objects.set(key, [await save(data)]);
+          stamp(key);
           state.received += data.length;
         } else {
           if (state.onCommit?.(state.auth)) {
@@ -201,7 +274,7 @@ export async function azStub(
           if (blocks && state.condition === "*") return fail(412, "ConditionNotMet");
           const committed: Block[] = [];
           for (const match of String(body).matchAll(/<Latest>([^<]+)<\/Latest>/g)) {
-            const block = staged.get(match[1] ?? "");
+            const block = staged.get(`${key}\0${match[1] ?? ""}`);
             if (!block) return fail(400, "InvalidBlockList");
             committed.push(block);
           }
@@ -292,7 +365,7 @@ export async function azStub(
       );
     }
     if (!signed) return new Response(null, { status: 403 });
-    const blocks = objects.get(url.pathname);
+    const blocks = objects.get(decodeURIComponent(url.pathname));
     if (!blocks) return new Response(null, { status: 404 });
     const parts: Uint8Array[] = [];
     for await (const chunk of read(blocks)) parts.push(chunk);
@@ -323,6 +396,20 @@ export async function azStub(
     },
     state,
     fetch: fetchLink,
+    /** Puts an object at a container-relative name, anywhere in the container. */
+    async placeAt(
+      name: string,
+      bytes: Uint8Array,
+      extra: { metadata?: Record<string, string>; contentType?: string } = {},
+    ) {
+      const key = `/container/${name}`;
+      objects.set(key, [await save(bytes)]);
+      stamp(key);
+      if (extra.metadata) metadata.set(key, extra.metadata);
+      if (extra.contentType) contentTypes.set(key, extra.contentType);
+    },
+    /** Whether a blob exists at a container-relative name. */
+    has: (name: string) => objects.has(`/container/${name}`),
     async place(
       hash: string,
       bytes: Uint8Array,

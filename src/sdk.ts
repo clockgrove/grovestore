@@ -20,6 +20,33 @@ export const SDK_PACKAGES = {
   "vercel-blob": { base: [{ name: "@vercel/blob", version: "^3.0.1" }] },
 } as const;
 
+/** Optional peers for each agent SDK entry point. */
+export const AGENT_SDK_PACKAGES = {
+  "ai-sdk": [
+    { name: "ai", version: "^7.1.16" },
+    { name: "zod", version: "^4.6.7" },
+  ],
+  "openai-agents": [
+    { name: "@openai/agents", version: "^0.24.0" },
+    { name: "zod", version: "^4.6.7" },
+  ],
+  "claude-agent-sdk": [
+    { name: "@anthropic-ai/claude-agent-sdk", version: "^0.3.353" },
+    { name: "zod", version: "^4.6.7" },
+  ],
+  mcp: [
+    { name: "@modelcontextprotocol/sdk", version: "^1.32.3" },
+    { name: "zod", version: "^4.6.7" },
+  ],
+} as const;
+
+/** Optional peers for each UI framework entry point. */
+export const UI_PACKAGES = {
+  react: [{ name: "react", version: "^19.3.1" }],
+  vue: [{ name: "vue", version: "^3.5.48" }],
+  svelte: [{ name: "svelte", version: "^5.63.0" }],
+} as const;
+
 export interface SdkPackage {
   name: string;
   version: string;

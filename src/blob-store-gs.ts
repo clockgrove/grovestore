@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomInt } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
@@ -9,7 +10,9 @@ import type { GoogleAuth, gaxios } from "google-auth-library";
 import {
   ABORT_SETTLE_MS,
   type CallOptions,
+  type PartUpload,
   type PutOptions,
+  type StoredPart,
   bytesStream,
   checkRemoveCondition,
   collect,
@@ -24,6 +27,7 @@ import {
   type StreamSource,
   type WriteIdentity,
 } from "./blob-store.ts";
+import type { Original, OriginalStore, RecordStore } from "./blob-store-core.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
@@ -96,17 +100,21 @@ function missing(peer: SdkPackage) {
   };
 }
 
+const CACHE_CONTROL_OPTION = "cacheControl=immutable";
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+
 function parsePrefix(uri: URL) {
   if (
     uri.username ||
     uri.password ||
     uri.port ||
-    /[?#]/.test(uri.href) ||
+    uri.href.includes("#") ||
+    (uri.href.includes("?") && !uri.href.endsWith(`?${CACHE_CONTROL_OPTION}`)) ||
     !/^[a-z0-9][a-z0-9._-]*[a-z0-9]$/.test(uri.host)
   ) {
     throw new StoreError(
       "invalid_input",
-      "A gs store takes gs://bucket/prefix without credentials, query or fragment",
+      "A gs store takes gs://bucket/prefix with the one option cacheControl=immutable, without credentials or fragment",
     );
   }
   try {
@@ -116,7 +124,12 @@ function parsePrefix(uri: URL) {
     while (start < end && path[start] === "/") start++;
     while (end > start && path[end - 1] === "/") end--;
     const prefix = decodeURIComponent(path.slice(start, end));
-    return prefix ? `${prefix}/sha256/` : "sha256/";
+    return {
+      prefix: prefix ? `${prefix}/sha256/` : "sha256/",
+      cacheControl: uri.href.endsWith(`?${CACHE_CONTROL_OPTION}`)
+        ? IMMUTABLE_CACHE_CONTROL
+        : undefined,
+    };
   } catch {
     throw new StoreError("invalid_input", "A gs store's prefix is not valid percent-encoding");
   }
@@ -128,6 +141,23 @@ function retryable(status: number | undefined) {
   );
 }
 
+const DROPPED_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EPIPE",
+  "ECONNABORTED",
+  "UND_ERR_SOCKET",
+]);
+
+/** True when the connection failed before any answer; a StoreError in the chain (idle timeout, identity) is never one. */
+function dropped(error: unknown) {
+  for (let e = error, depth = 0; e && depth < 6; e = (e as Error).cause, depth++) {
+    if (e instanceof StoreError) return false;
+    if (DROPPED_CODES.has((e as { code?: string }).code as string)) return true;
+  }
+  return false;
+}
+
 async function backoff(attempt: number, signal: AbortSignal | undefined) {
   const ms = RETRY_WAITS_MS[attempt] as number;
   try {
@@ -137,7 +167,7 @@ async function backoff(attempt: number, signal: AbortSignal | undefined) {
   }
 }
 
-/** Runs `run`, trying again after a transient HTTP failure until RETRY_WAITS_MS is used up. */
+/** Runs `run`, trying again after a transient HTTP failure or a connection dropped before an answer until RETRY_WAITS_MS is used up. */
 async function retrying<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -146,7 +176,7 @@ async function retrying<T>(signal: AbortSignal | undefined, run: () => Promise<T
       if (
         signal?.aborted ||
         attempt >= RETRY_WAITS_MS.length ||
-        !retryable(gsFailure(error).status)
+        !(retryable(gsFailure(error).status) || dropped(error))
       )
         throw error;
       await backoff(attempt, signal);
@@ -161,7 +191,7 @@ function gsFailure(error: unknown) {
     code?: number;
     response?: { status?: number; data?: { error?: Details } };
   };
-  let status = e?.response?.status ?? e?.code;
+  let status = e?.response?.status ?? (typeof e?.code === "number" ? e.code : undefined);
   // A resumable upload that ran out of retries reports its last response's status only in the message.
   if (status === undefined && error instanceof Error)
     status =
@@ -182,7 +212,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
   return {
     scheme: "gs",
     async open(uri, context) {
-      const prefix = parsePrefix(uri);
+      const { prefix, cacheControl } = parsePrefix(uri);
       const store = uri.href;
       const { Storage } = await import("@google-cloud/storage").catch(
         missing(SDK_PACKAGES.gs.base[0]),
@@ -492,6 +522,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         checkExpiry(operation);
         return session.bucket.file(prefix + hash);
       }
+      const droppedFailures = new WeakSet<StoreError>();
       function fail(operation: StoreOperation, error: unknown) {
         for (let e = error, depth = 0; e && depth < 5; e = (e as Error).cause, depth++) {
           if (e instanceof StoreError) return e;
@@ -508,20 +539,23 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
                   : "expired"
                 : "unavailable";
         const hint = session.client && kind === "expired" ? `. ${restore}` : "";
-        return new StoreError(
+        const failure = new StoreError(
           kind,
           `${operation} on ${store} as ${identity} failed: ${kind}${hint}`,
           {
             details: { store, operation, identity, status },
           },
         );
+        if (dropped(error)) droppedFailures.add(failure);
+        return failure;
       }
       async function open(
         hash: string,
         options: { start?: number; end?: number },
         signal: AbortSignal | undefined,
+        target = file(hash, "get"),
       ) {
-        const stream = file(hash, "get").createReadStream({
+        const stream = target.createReadStream({
           ...options,
           decompress: false,
           validation: false,
@@ -689,15 +723,16 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         hash: string,
         source: StreamSource,
         options: { size: number; signal?: AbortSignal; refresh?: boolean },
-      ) {
-        if ((await transfer(hash, source, options)) === "gone")
-          await transfer(hash, source, { ...options, refresh: false });
+      ): Promise<"held" | undefined> {
+        const first = await transfer(hash, source, options);
+        if (first !== "gone") return first;
+        await transfer(hash, source, { ...options, refresh: false });
       }
       async function transfer(
         hash: string,
         source: StreamSource,
         { size, signal, refresh }: { size: number; signal?: AbortSignal; refresh?: boolean },
-      ): Promise<"gone" | undefined> {
+      ): Promise<"gone" | "held" | undefined> {
         let sessionUri: string | undefined;
         let cancelled = false;
         let writer: ReturnType<ReturnType<typeof file>["createWriteStream"]> | undefined;
@@ -707,7 +742,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           if (size > ASK_FIRST_BYTES && (await holds(hash, size, signal))) {
             if (refresh && !(await refreshHeld(hash, signal))) return "gone";
             await drain(source());
-            return;
+            return "held";
           }
           let sent = 0;
           let crc: string | undefined;
@@ -716,7 +751,10 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             const target = file(hash, "put").createWriteStream({
               resumable: true,
               preconditionOpts: { ifGenerationMatch: 0 },
-              metadata: { contentType: "application/octet-stream" },
+              metadata: {
+                contentType: "application/octet-stream",
+                ...(cacheControl ? { cacheControl } : {}),
+              },
               ...(sessionUri ? { uri: sessionUri, offset: sent, resumeCRC32C: crc } : {}),
               ...partial,
             });
@@ -753,7 +791,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           if (signal?.aborted) throw signal.reason;
           if (conflict) {
             if (refresh && !(await refreshHeld(hash, signal))) return "gone";
-            return;
+            return "held";
           }
           throw fail("put", error);
         }
@@ -772,7 +810,10 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
               !(error instanceof StoreError) ||
               error instanceof IdentityFailure ||
               error.kind !== "unavailable" ||
-              !retryable((error.details as { status?: number } | undefined)?.status) ||
+              !(
+                retryable((error.details as { status?: number } | undefined)?.status) ||
+                droppedFailures.has(error)
+              ) ||
               options.signal?.aborted ||
               attempt >= RETRY_WAITS_MS.length
             )
@@ -782,6 +823,13 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             try {
               opened = source();
             } catch {
+              // The body cannot be read again, but the lost answer may be of a stored object.
+              if (
+                droppedFailures.has(error) &&
+                (await holds(hash, options.size, options.signal).catch(() => false))
+              )
+                return;
+              if (options.signal?.aborted) throw options.signal.reason;
               throw error;
             }
             current = () => opened;
@@ -806,8 +854,158 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             throw error;
         }
         session = await resolveIdentity("put");
-        await upload(hash, source, size);
+        return upload(hash, source, size);
       }
+      const PART_DIGITS = 5;
+      const partsPrefix = (hash: string, id: string) => `${prefix}.parts/${hash}/${id}/`;
+      /** Runs a part call, resolving the platform identity again once when it expired, as put does. */
+      async function renewing<T>(run: () => Promise<T>): Promise<T> {
+        try {
+          return await run();
+        } catch (error) {
+          if (
+            error instanceof IdentityFailure ||
+            !(error instanceof StoreError) ||
+            error.kind !== "expired" ||
+            !session.client
+          )
+            throw error;
+        }
+        session = await resolveIdentity("put");
+        return run();
+      }
+      async function partFiles(hash: string, id: string, signal: AbortSignal | undefined) {
+        const found: { name: string; metadata: Record<string, unknown> }[] = [];
+        let pageToken: string | undefined;
+        do {
+          checkExpiry("put");
+          const [files, next] = await retrying(signal, () =>
+            scoped(signal, () =>
+              session.bucket.getFiles({
+                prefix: partsPrefix(hash, id),
+                autoPaginate: false,
+                pageToken,
+              }),
+            ),
+          );
+          found.push(...files);
+          pageToken = (next as { pageToken?: string } | null | undefined)?.pageToken;
+        } while (pageToken !== undefined);
+        return found;
+      }
+      async function removeParts(hash: string, id: string, signal: AbortSignal | undefined) {
+        for (const { name } of await partFiles(hash, id, signal)) {
+          await retrying(signal, () =>
+            scoped(signal, () => session.bucket.file(name).delete({ ignoreNotFound: true })),
+          );
+        }
+      }
+      async function composeParts(
+        hash: string,
+        id: string,
+        count: number,
+        signal: AbortSignal | undefined,
+      ) {
+        checkExpiry("put");
+        const bucket = session.bucket;
+        const target = prefix + hash;
+        await scoped(signal, () =>
+          bucket.storage.storageTransport.makeRequest({
+            method: "POST",
+            url: `/storage/v1/b/${bucket.name}/o/${encodeURIComponent(target)}/compose`,
+            body: JSON.stringify({
+              destination: {
+                contentType: "application/octet-stream",
+                ...(cacheControl ? { cacheControl } : {}),
+              },
+              sourceObjects: Array.from({ length: count }, (_, i) => ({
+                name: `${partsPrefix(hash, id)}${String(i + 1).padStart(PART_DIGITS, "0")}`,
+              })),
+            }),
+            headers: { "Content-Type": "application/json" },
+            queryParameters: { ifGenerationMatch: 0 },
+          }),
+        );
+      }
+      const partUpload: PartUpload = {
+        minPartBytes: 1,
+        maxPartBytes: 5 * 1024 ** 3,
+        maxParts: 32,
+        removesParts: true,
+        async begin(_hash, _size, options) {
+          options?.signal?.throwIfAborted();
+          const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+          return Array.from({ length: 16 }, () => alphabet[randomInt(alphabet.length)]).join("");
+        },
+        async listParts(hash, id, { signal } = {}) {
+          try {
+            return (await renewing(() => partFiles(hash, id, signal))).map(
+              ({ name, metadata }): StoredPart => ({
+                number: Number(name.slice(name.lastIndexOf("/") + 1)),
+                size: Number(metadata.size),
+                ...(typeof metadata.md5Hash === "string"
+                  ? { md5: Buffer.from(metadata.md5Hash, "base64").toString("hex") }
+                  : {}),
+              }),
+            );
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+        },
+        async sendPart(hash, id, part, { signal } = {}) {
+          const name = `${partsPrefix(hash, id)}${String(part.number).padStart(PART_DIGITS, "0")}`;
+          try {
+            await renewing(async () => {
+              checkExpiry("put");
+              await retrying(signal, () =>
+                scoped(signal, () =>
+                  session.bucket.file(name).save(Buffer.from(part.bytes), {
+                    resumable: false,
+                    validation: "md5",
+                    metadata: { contentType: "application/octet-stream" },
+                  }),
+                ),
+              );
+            });
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+        },
+        async complete(hash, id, all, { signal, refresh } = {}) {
+          let held: "held" | undefined;
+          try {
+            await renewing(async () => {
+              try {
+                await retrying(signal, () => composeParts(hash, id, all.length, signal));
+              } catch (error) {
+                const { status, reason } = gsFailure(error);
+                if (status !== 412 || reason !== "conditionNotMet") throw error;
+                held = "held";
+                if (refresh && !(await refreshHeld(hash, signal))) {
+                  held = undefined;
+                  await composeParts(hash, id, all.length, signal);
+                }
+              }
+            });
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+          await removeParts(hash, id, AbortSignal.timeout(ABORT_SETTLE_MS)).catch(() => {});
+          return held;
+        },
+        async abandon(hash, id, { signal } = {}) {
+          try {
+            await renewing(() => removeParts(hash, id, signal));
+            return true;
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+        },
+      };
       function shareFailure(error: unknown, signError: unknown) {
         const raw = signError ?? error;
         if (/client_email|cannot sign/i.test(String((raw as Error)?.message))) {
@@ -819,7 +1017,171 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         }
         return fail("share", raw);
       }
+      const recordRoot = prefix.slice(0, -"sha256/".length);
+      function recordFile(key: string, operation: StoreOperation) {
+        checkExpiry(operation);
+        return session.bucket.file(`${recordRoot}metadata/${key}`);
+      }
+      const records: RecordStore = {
+        maxKeyLength: 1024 - Buffer.byteLength(`${recordRoot}metadata/`),
+        async put(key, bytes, { signal } = {}) {
+          try {
+            await retrying(signal, () =>
+              scoped(signal, () =>
+                recordFile(key, "put").save(Buffer.from(bytes), {
+                  resumable: false,
+                  validation: false,
+                  contentType: "application/octet-stream",
+                }),
+              ),
+            );
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+        },
+        async get(key, { signal } = {}) {
+          try {
+            const [data] = await retrying(signal, () =>
+              scoped(signal, () =>
+                recordFile(key, "get").download({ decompress: false, validation: false }),
+              ),
+            );
+            return new Uint8Array(data);
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            if (gsFailure(error).status === 404) return undefined;
+            throw fail("get", error);
+          }
+        },
+        async list(listPrefix, { signal, cursor, after, limit } = {}) {
+          const base = `${recordRoot}metadata/`;
+          try {
+            checkExpiry("list");
+            const [found, next] = await retrying(signal, () =>
+              scoped(signal, () =>
+                session.bucket.getFiles({
+                  prefix: base + listPrefix,
+                  autoPaginate: false,
+                  maxResults: Math.max(1, Math.min(limit ?? 1000, 1000)),
+                  ...(cursor === undefined
+                    ? after === undefined
+                      ? {}
+                      : { startOffset: base + after }
+                    : { pageToken: cursor }),
+                }),
+              ),
+            );
+            const keys = found
+              .map((item) => item.name.slice(base.length))
+              .filter((key) => cursor !== undefined || after === undefined || key > after);
+            const token = (next as { pageToken?: string } | null | undefined)?.pageToken;
+            return token === undefined ? { keys } : { keys, cursor: token };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("list", error);
+          }
+        },
+        async remove(key, { signal } = {}) {
+          try {
+            await retrying(signal, () => scoped(signal, () => recordFile(key, "remove").delete()));
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            if (gsFailure(error).status === 404) return;
+            throw fail("remove", error);
+          }
+        },
+      };
+      const keptAreas = [prefix, `${recordRoot}metadata/`];
+      const originals: OriginalStore = {
+        async list(listPrefix, { signal, cursor } = {}) {
+          try {
+            checkExpiry("list");
+            const [found, next] = await retrying(signal, () =>
+              scoped(signal, () =>
+                session.bucket.getFiles({
+                  prefix: listPrefix,
+                  autoPaginate: false,
+                  maxResults: 1000,
+                  ...(cursor === undefined ? {} : { pageToken: cursor }),
+                }),
+              ),
+            );
+            const items: Original[] = [];
+            for (const { name, metadata } of found) {
+              const size = Number(metadata.size);
+              if (keptAreas.some((area) => name.startsWith(area))) continue;
+              if (size === 0 && name.endsWith("/")) continue;
+              items.push({ key: name, size, identity: originalIdentity(metadata, "list") });
+            }
+            const token = (next as { pageToken?: string } | null | undefined)?.pageToken;
+            return token === undefined ? { items } : { items, cursor: token };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("list", error);
+          }
+        },
+        async read(key, { signal } = {}) {
+          try {
+            checkExpiry("get");
+            const [metadata] = await retrying(signal, () =>
+              scoped(signal, () => session.bucket.file(key).getMetadata()),
+            );
+            const identity = originalIdentity(metadata, "get");
+            const { body } = await retrying(signal, () =>
+              open(key, {}, signal, session.bucket.file(key, { generation: identity.generation })),
+            );
+            const custom = metadata.metadata as Record<string, string> | undefined;
+            return {
+              stream: body,
+              identity,
+              size: Number(metadata.size),
+              ...(metadata.contentType ? { contentType: String(metadata.contentType) } : {}),
+              ...(custom && Object.keys(custom).length > 0 ? { metadata: custom } : {}),
+            };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("get", error);
+          }
+        },
+        async copy(key, identity, hash, { signal } = {}) {
+          try {
+            checkExpiry("put");
+            const source = session.bucket.file(key, { generation: identity.generation });
+            await retrying(signal, () =>
+              scoped(signal, () =>
+                source.copy(file(hash, "put"), {
+                  contentType: "application/octet-stream",
+                  ...(cacheControl ? { cacheControl } : {}),
+                }),
+              ),
+            );
+            // The SDK sends no ifSourceGenerationMatch, and a versioned bucket keeps the pinned generation after a
+            // newer write: the live generation is checked after the copy. A blob left by a "changed" copy holds the
+            // bytes of its hash and no entry, so a sweep reports it unused.
+            const [live] = await retrying(signal, () =>
+              scoped(signal, () => session.bucket.file(key).getMetadata()),
+            );
+            if (String(live.generation) !== identity.generation) return "changed";
+            return "copied";
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            const { status } = gsFailure(error);
+            if (status === 404 || status === 412) return "changed";
+            throw fail("put", error);
+          }
+        },
+      };
+      function originalIdentity(
+        metadata: { updated?: unknown; generation?: unknown; etag?: unknown },
+        operation: StoreOperation,
+      ): WriteIdentity {
+        const identity = writeIdentity(metadata, operation);
+        return typeof metadata.etag === "string" ? { ...identity, etag: metadata.etag } : identity;
+      }
       return {
+        records,
+        originals,
         resumesList: true,
         shareMaxExpiresInS: answer.kind === "serviceAccount" ? 604800 : 43200,
         shareResponseHeaders: true,
@@ -928,6 +1290,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         getStream,
         getRange,
         putStream: upload,
+        parts: partUpload,
         put: session.client ? put : undefined,
         async *list({ signal, after } = {}) {
           for await (const { hash } of objects(signal, after)) yield hash;

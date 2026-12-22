@@ -131,6 +131,37 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 `uploadLink(hash, { size, expiresInS })` on an `s3` store signs a link for one `PUT` of exactly `size` bytes under `hash`, so a browser sends the file to the bucket and the bytes never pass through your server. The link signs a no-overwrite header and the SHA-256, and the bucket refuses other sizes. What the service enforces differs per service, so the app confirms the bytes with a verified read before it uses them. `az` and `gs` offer no `uploadLink`: `describe()` reports `upload` as `unsupported`. Details and a runnable recipe: [Let a browser upload a blob](docs/recipes.md#let-a-browser-upload-a-blob) and [Upload links](docs/concepts.md#upload-links).
 
+### Serve files over HTTP
+
+`serveStore(files, { authorize })` gives a Next.js route, a Hono or Express app or a Cloudflare Worker a handler for download, upload, list and remove. Every call is refused until your `authorize` function allows it, a change from another origin is refused and a download is an attachment. Runnable programs for each host: [Serve files over HTTP](docs/recipes.md#serve-files-over-http).
+
+### Limit what is stored and shared
+
+`withRules(store, rules)` sets an app's limits once, for size, type, names and links, and every call through the result follows them. A refusal is a `RuleError` with a `rule` and nothing is stored. Direct browser uploads through `serveStore` follow the same rules. Details: [Rules](docs/reference.md#rules) and [Limit what a store takes](docs/recipes.md#limit-what-a-store-takes).
+
+```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isRuleError, openBlobStore, withRules } from "@clockgrove/grovestore";
+
+const dir = await mkdtemp(join(tmpdir(), "grovestore-"));
+const store = withRules(await openBlobStore(pathToFileURL(dir).href), {
+  maxSize: 10,
+  types: ["image/*"],
+});
+try {
+  await store.put(new TextEncoder().encode("far too long for this store"));
+} catch (error) {
+  if (isRuleError(error)) console.log(error.rule); // size
+}
+```
+
+### Upload and show files from a browser
+
+`@clockgrove/grovestore/browser` is a client for that handler: it hashes a file in a Web Worker, skips bytes the server already holds (with `reuseStored`), reports upload progress, can be cancelled, and checks every download against its hash. `/react`, `/vue` and `/svelte` add a hook, a composable and stores over it. Runnable programs: [Upload and show files from a browser](docs/recipes.md#upload-and-show-files-from-a-browser).
+
 ### Keep secrets out of your code
 
 GroveStore asks your credential sources in order. The bucket example above supplies a key. To use a signed-in AWS profile, return `{ kind: "profile", profile: "development" }` from your source. For the platform identity on S3, Azure, Google Cloud or Vercel Blob, return `{ kind: "identity" }`. The vendor SDK resolves and renews the credential. See [Profiles and platform identities](docs/concepts.md#profiles-and-platform-identities) for the extra SDK package to install.
@@ -153,9 +184,37 @@ if (store.list && store.remove) {
 }
 ```
 
+### Store files with names
+
+Give a saved file a name, content type, metadata and expiry with `openFiles`. Saving a name again adds an entry; reading by name returns every save, newest first.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+const saved = await files.put("# Summary", { name: "reports/summary.md" });
+console.log((await files.get(saved.id)).name); // reports/summary.md
+```
+
+`files.erase(id)` keeps a file written in the last day unless told otherwise; `files.erase(id, { keepWrittenWithinMs: 0 })` erases at once. To remove every readable copy, see [Erase a file for good](docs/erasure.md).
+
+Costs, limits and sweeping: [Files with names](docs/concepts.md#files-with-names).
+
+To move, check or remove many blobs in one call, use `putFiles`, `getFiles`, `hasMany` and `removeMany`: they run several calls at once, take any iterable or async iterable (so `hasMany` and `removeMany` take `store.list()` straight in) and keep memory flat. See [Bulk calls](docs/reference.md#bulk-calls).
+
+To bring one store up to date with another, use `syncStores(source, target)`: it copies the blobs and named files the target lacks, `mirror: true` removes what the source lacks, and `dryRun: true` returns the plan only. See [Keeping two stores in step](docs/reference.md#keeping-two-stores-in-step).
+
 ### Keep Git LFS media in your own store
 
 The package's `grovestore` command makes any store the home of a Git repository's LFS media, such as a bucket or a shared folder. `grovestore lfs setup <store-uri>` turns it on for one clone, and `git push` and `git lfs pull` then work as before. See [Git LFS](docs/git-lfs.md).
+
+### Work on a store from a shell
+
+`grovestore put`, `get`, `ls`, `find`, `stat`, `cp`, `mv`, `rm`, `share`, `sync`, `import` and `sweep` work on a store's named files from the command line, with tab-separated or JSON Lines output, streaming through standard input and output, and a removal that only shows what it would do until you pass `--yes`. `grovestore mcp <store-uri>` serves the agent tools below over MCP. See [Command line](docs/command-line.md).
+
+### Give an agent a store
+
+Three entry points hand an agent SDK ready-made tools over an open store: `@clockgrove/grovestore/ai-sdk`, `@clockgrove/grovestore/openai-agents` and `@clockgrove/grovestore/claude-agent-sdk`. Reading is on by default; putting, sharing and removing are off until you turn them on, and each can wait for your approval. Stored content is untrusted input to a model: a blob can hold text that reads like instructions. `grovestore mcp <store-uri>` serves the same tools to any MCP client. See [Agent tools](docs/reference.md#agent-tools), the [recipe](docs/recipes.md#give-an-agent-a-store) and [Command line](docs/command-line.md#serve-a-store-to-an-agent-over-mcp).
 
 ### Give read-only code a read-only store
 
@@ -194,6 +253,10 @@ try {
 }
 ```
 
+### React when files change
+
+`readStoreEvents` turns an S3, R2, Google Cloud or Azure bucket notification into one event shape: a blob or a named file was stored or removed. `receiveStoreEvents` does the same for a webhook after checking its signature. See [React when files change](docs/recipes.md#react-when-files-change).
+
 ### Add your own backend and prove it
 
 An adapter is a scheme and an `open` function that returns a few methods. The store adds hash checks, streaming, typed errors and `describe()` around it, so every adapter behaves the same. `runStoreSuite` runs the conformance checks against any adapter without a test framework, and `withStoreFaults` makes chosen calls fail so you can test your error handling. See [Write your own adapter](docs/adapters.md#write-your-own-adapter), [Prove an adapter](docs/adapters.md#prove-an-adapter) and [Test your error handling](docs/recipes.md#test-your-error-handling).
@@ -209,45 +272,49 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 - A `gs` store sends object requests to the named bucket through the Google Cloud Storage API. A share link from a `serviceAccount` credential is signed locally; one from an `identity` credential sends one extra request to `iamcredentials.googleapis.com` to sign it.
 - A `vercel-blob` store sends Blob API requests to `vercel.com/api/blob` and reads from `<store id>.<access>.blob.vercel-storage.com`.
 
-In Cloudflare Workers and other runtimes with no file system, the [core entry](docs/reference.md#runtimes-without-a-file-system) loads no file modules and opens no folder.
+In Cloudflare Workers and other runtimes with no file system, the [core entry](docs/reference.md#runtimes-without-a-file-system) loads no file modules and opens no folder. An `r2` store uses the Worker's R2 binding and sends no request outside Cloudflare.
 
 For authentication, cloud SDKs may contact identity services to obtain or refresh credentials. With a [profile or platform identity](docs/concepts.md#profiles-and-platform-identities), they can also read local settings and environment variables.
 
 ## Requirements
 
 - Node 24 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
-- No runtime dependencies. The AWS, Azure, Google Cloud and Vercel Blob SDKs are optional peer dependencies. Each loads only when its adapter opens a store.
+- No runtime dependencies. The AWS, Azure, Google Cloud and Vercel Blob SDKs are optional peer dependencies. Each loads only when its adapter opens a store. The agent tools take the SDK you use as an optional peer too: see [Agent tools](docs/reference.md#agent-tools).
 - ESM only, with its own type declarations.
-- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`, and so does a stream given to `put`, which needs a file system to wait in; pass bytes or a `Blob`, or `putStream` when the hash and size are known. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
+- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass, such as `createR2Adapter(env.BUCKET)` for an R2 binding with no S3 keys ([a Worker that stores and serves a file](docs/adapters.md#r2-an-r2-binding-in-a-worker)); `putFile` and `getFile` fail `unsupported`, and so does a stream given to `put`, which needs a file system to wait in; pass bytes or a `Blob`, or `putStream` when the hash and size are known. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
 
 Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whole test suite passes, so `engines` names `node >=24`.
 
-| Runtime                   | Status        | Notes                                                                                                                                                                                                       |
-| ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node 26                   | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
-| Node 24                   | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
-| Node 22                   | Not supported | An `s3` `getStream` aborted mid-body raises an uncaught `ERR_INVALID_STATE` error.                                                                                                                          |
-| Deno 2.9                  | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
-| Bun 1.5                   | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
-| AWS Lambda                | Untested      | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried.                                                         |
-| Browsers and edge workers | Not supported | The package imports `node:` modules such as `node:fs`. No Node compatibility layer has been tried.                                                                                                          |
+| Runtime    | Status        | Notes                                                                                                                                                                                                       |
+| ---------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node 26    | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 24    | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 22    | Not supported | An `s3` `getStream` aborted mid-body raises an uncaught `ERR_INVALID_STATE` error.                                                                                                                          |
+| Deno 2.9   | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
+| Bun 1.5    | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
+| AWS Lambda | Untested      | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried.                                                         |
+| Browsers   | Tested        | The `browser`, `react`, `vue` and `svelte` entry points, in headless Firefox by `test/browser.test.ts`. The main entry does not run in a browser.                                                           |
+| Workers    | Tested        | Cloudflare Workers with `nodejs_compat`: the core entry, the `r2` binding and `serveStore`, in Miniflare. Other edge runtimes are untested.                                                                 |
 
 ## Documentation
 
-| Doc                                | What it covers                                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, `describe()`, errors and credential sources            |
-| [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling |
-| [Adapters](docs/adapters.md)       | all seven built-in adapters in detail; write your own adapter and prove it                                          |
-| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                           |
-| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                   |
-| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                         |
+| Doc                                  | What it covers                                                                                                                                                              |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Concepts](docs/concepts.md)         | blobs and hashes, store URIs, integrity, combining stores (fallback, cache, tiered), streaming, sharing, files with names, `describe()`, errors and credential sources      |
+| [Recipes](docs/recipes.md)           | copy between stores, fall back to a copy, read through a cache, keep large blobs in another store, accept hashed uploads, read from a CDN, scoped keys, test error handling |
+| [App database](docs/app-database.md) | a name for the latest blob, reference counts, erasing a person's files, search chunks and imports, kept in SQLite beside the blobs                                          |
+| [Adapters](docs/adapters.md)         | every built-in adapter in detail; write your own adapter and prove it                                                                                                       |
+| [Erasure](docs/erasure.md)           | removing every readable copy of a file: versions, soft delete, locks, links and shared bytes, store by store                                                                |
+| [Command line](docs/command-line.md) | the `grovestore` command: file commands, names and ids, output, exit codes, credentials and the MCP server                                                                  |
+| [Git LFS](docs/git-lfs.md)           | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                                                                   |
+| [API reference](docs/reference.md)   | every export, method, option, type and error kind                                                                                                                           |
+| [Example app](examples/blob-store)   | a command-line program that stores a file and reads it back                                                                                                                 |
 
 ## Agent skills
 
 Three skills teach coding agents to use GroveStore well:
 
-- [`grovestore`](skills/grovestore/SKILL.md): store, read, share and delete files, open cloud stores and handle errors.
+- [`grovestore`](skills/grovestore/SKILL.md): store, name, read, share and delete files, open cloud stores, serve files over HTTP and handle errors.
 - [`grovestore-adapter`](skills/grovestore-adapter/SKILL.md): write a backend and prove it with the conformance suite.
 - [`grovestore-git-lfs`](skills/grovestore-git-lfs/SKILL.md): move a repository's Git LFS media to your own store.
 

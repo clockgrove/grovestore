@@ -21,6 +21,34 @@
       "types": "./dist/core.d.ts",
       "default": "./dist/core.js"
     },
+    "./ai-sdk": {
+      "types": "./dist/agent-tools-ai.d.ts",
+      "default": "./dist/agent-tools-ai.js"
+    },
+    "./openai-agents": {
+      "types": "./dist/agent-tools-openai.d.ts",
+      "default": "./dist/agent-tools-openai.js"
+    },
+    "./claude-agent-sdk": {
+      "types": "./dist/agent-tools-claude.d.ts",
+      "default": "./dist/agent-tools-claude.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    },
+    "./vue": {
+      "types": "./dist/vue.d.ts",
+      "default": "./dist/vue.js"
+    },
+    "./svelte": {
+      "types": "./dist/svelte.d.ts",
+      "default": "./dist/svelte.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -48,6 +76,7 @@
     "test:bun": "bun test --timeout 600000 ./test/blob-store.test.ts ./test/blob-store-file.test.ts ./test/blob-store-s3.test.ts"
   },
   "peerDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.353",
     "@aws-sdk/client-s3": "^3.1194.0",
     "@aws-sdk/credential-provider-ini": "^3.974.2",
     "@aws-sdk/credential-provider-node": "^3.973.2",
@@ -56,10 +85,20 @@
     "@azure/identity": "^4.14.1",
     "@azure/storage-blob": "^12.34.0",
     "@google-cloud/storage": "^9.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@openai/agents": "^0.24.0",
     "@vercel/blob": "^3.0.1",
-    "google-auth-library": "^11.4.1"
+    "ai": "^7.1.16",
+    "google-auth-library": "^11.4.1",
+    "react": "^19.3.1",
+    "svelte": "^5.63.0",
+    "vue": "^3.5.48",
+    "zod": "^4.6.7"
   },
   "peerDependenciesMeta": {
+    "@anthropic-ai/claude-agent-sdk": {
+      "optional": true
+    },
     "@aws-sdk/client-s3": {
       "optional": true
     },
@@ -84,14 +123,37 @@
     "@google-cloud/storage": {
       "optional": true
     },
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    },
+    "@openai/agents": {
+      "optional": true
+    },
     "@vercel/blob": {
+      "optional": true
+    },
+    "ai": {
       "optional": true
     },
     "google-auth-library": {
       "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "svelte": {
+      "optional": true
+    },
+    "vue": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
     }
   },
   "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.353",
+    "@anthropic-ai/sdk": "1.23.0",
     "@aws-sdk/client-s3": "3.1194.0",
     "@aws-sdk/credential-provider-ini": "3.974.2",
     "@aws-sdk/credential-provider-node": "3.973.2",
@@ -101,11 +163,26 @@
     "@azure/storage-blob": "12.34.0",
     "@biomejs/biome": "2.6.11",
     "@google-cloud/storage": "9.1.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@openai/agents": "0.24.0",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/sdk-trace": "3.2.0",
     "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
     "@vercel/blob": "3.0.1",
+    "ai": "7.1.16",
     "azurite": "3.38.0",
+    "esbuild": "0.28.2",
+    "express": "5.3.0",
     "google-auth-library": "11.4.1",
+    "hono": "4.13.27",
     "miniflare": "5.20261216.0",
-    "typescript": "7.0.2"
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "svelte": "5.63.0",
+    "typescript": "7.0.2",
+    "vue": "3.5.48",
+    "zod": "4.6.7"
   }
 }

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import type { Socket } from "node:net";
@@ -7,6 +8,7 @@ import type { IHttpClient } from "@azure/storage-blob";
 import type {
   ByteRange,
   CallOptions,
+  PartUpload,
   RangeRead,
   RemoveResult,
   StoreAdapter,
@@ -77,6 +79,8 @@ function checkEndpoint(endpoint: string) {
   }
 }
 
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+
 function parseUri(uri: URL) {
   const account = uri.hostname;
   const path = uri.pathname;
@@ -96,13 +100,18 @@ function parseUri(uri: URL) {
     throw new StoreError("invalid_input", "Expected az://account/container[/prefix]");
   }
   for (const key of uri.searchParams.keys()) {
-    if (key !== "endpoint") {
+    if (key !== "endpoint" && key !== "cacheControl") {
       throw new StoreError(
         "invalid_input",
-        `An az store URI takes the option endpoint, not ${key}: az://account/container[/prefix]?endpoint=<url>`,
+        `An az store URI takes the options endpoint and cacheControl, not ${key}: az://account/container[/prefix]?endpoint=<url>&cacheControl=immutable`,
       );
     }
   }
+  const cacheControlOption = uri.searchParams.get("cacheControl");
+  if (cacheControlOption !== null && cacheControlOption !== "immutable") {
+    throw new StoreError("invalid_input", "The cacheControl option accepts only immutable");
+  }
+  const cacheControl = cacheControlOption === null ? undefined : IMMUTABLE_CACHE_CONTROL;
   const endpoint = uri.searchParams.get("endpoint") ?? undefined;
   if (endpoint !== undefined) checkEndpoint(endpoint);
   try {
@@ -110,6 +119,7 @@ function parseUri(uri: URL) {
       account,
       container,
       endpoint,
+      cacheControl,
       prefix: [...prefix.map(decodeURIComponent), "sha256"].join("/"),
     };
   } catch {
@@ -139,7 +149,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
   return {
     scheme: "az",
     async open(uri, context) {
-      const { account, container, prefix, endpoint: named } = parseUri(uri);
+      const { account, container, prefix, endpoint: named, cacheControl } = parseUri(uri);
       const sdk = await import("@azure/storage-blob").catch(missing(SDK_PACKAGES.az.base[0]));
       const store = uri.href;
       const accepts: ("accountKey" | "sas" | "identity")[] = ["accountKey", "sas", "identity"];
@@ -301,6 +311,8 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
       if (expiry !== undefined && !Number.isFinite(expiry)) throw invalid();
       checkExpiry("open");
       const blob = (hash: string) => client.getBlockBlobClient(`${prefix}/${hash}`);
+      const metadataRoot = `${prefix.slice(0, -"sha256".length)}metadata/`;
+      const recordBlob = (key: string) => client.getBlockBlobClient(`${metadataRoot}${key}`);
       function mapError(operation: string, signal: AbortSignal | undefined, error: unknown): never {
         if (signal?.aborted) throw signal.reason;
         if (idleCause(error))
@@ -489,6 +501,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
               await blob(hash).uploadStream(body, BLOCK_BYTES, 2, {
                 abortSignal: signal,
                 conditions: { ifNoneMatch: "*" },
+                ...(cacheControl && { blobHTTPHeaders: { blobCacheControl: cacheControl } }),
               });
               return false;
             } catch (error) {
@@ -509,10 +522,97 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
               body.destroy();
             }
           };
-          if (!(await upload(true)) || !refresh) return;
+          if (!(await upload(true))) return;
+          if (!refresh) return "held";
           // A sweep may delete the blob between the check and the refresh: write it once more.
-          if (!(await touch(hash, signal))) await upload(false);
+          if (!(await touch(hash, signal))) {
+            await upload(false);
+            return;
+          }
+          return "held";
         });
+      const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+      // 48 bytes, the length of the SDK's own block ids: Azure refuses a block whose id length differs from those already on the blob.
+      const blockId = (id: string, number: number, sha256: string) =>
+        Buffer.concat([
+          Buffer.from(id, "ascii"),
+          Buffer.from(String(number).padStart(8, "0"), "ascii"),
+          Buffer.from(sha256, "hex"),
+        ]).toString("base64");
+      const parts: PartUpload = {
+        minPartBytes: 1,
+        maxPartBytes: 4000 * 1024 * 1024,
+        maxParts: 50000,
+        removesParts: false,
+        async begin(_hash, _size, options) {
+          options?.signal?.throwIfAborted();
+          return Array.from(randomBytes(8), (b) => ID_CHARS[b % ID_CHARS.length]).join("");
+        },
+        listParts: (hash, id, { signal } = {}) =>
+          run("put", signal, async () => {
+            let listed: Awaited<ReturnType<ReturnType<typeof blob>["getBlockList"]>>;
+            try {
+              listed = await blob(hash).getBlockList("uncommitted", { abortSignal: signal });
+            } catch (error) {
+              if (sdk.isRestError(error) && error.statusCode === 404) return [];
+              throw error;
+            }
+            const found = [];
+            for (const { name, size } of listed.uncommittedBlocks ?? []) {
+              const raw = Buffer.from(name, "base64");
+              if (raw.length !== 48 || raw.toString("ascii", 0, 8) !== id) continue;
+              const number = Number(raw.toString("ascii", 8, 16));
+              if (!Number.isSafeInteger(number) || number < 1) continue;
+              found.push({ number, size, sha256: raw.subarray(16).toString("hex") });
+            }
+            return found;
+          }),
+        sendPart: (hash, id, part, { signal } = {}) =>
+          run("put", signal, async () => {
+            // Put Block may reject an empty block; complete commits an empty list for an empty file.
+            if (part.bytes.byteLength === 0) return;
+            await blob(hash).stageBlock(
+              blockId(id, part.number, part.sha256),
+              part.bytes as Uint8Array<ArrayBuffer>,
+              part.bytes.byteLength,
+              { abortSignal: signal, transactionalContentMD5: Buffer.from(part.md5, "hex") },
+            );
+          }),
+        complete: (hash, id, all, { signal, refresh } = {}) =>
+          run("put", signal, async () => {
+            const ids = [...all]
+              .filter((part) => part.size > 0)
+              .sort((a, b) => a.number - b.number)
+              .map((part) => blockId(id, part.number, part.sha256 as string));
+            const commit = async () => {
+              try {
+                await blob(hash).commitBlockList(ids, {
+                  abortSignal: signal,
+                  conditions: { ifNoneMatch: "*" },
+                  ...(cacheControl && { blobHTTPHeaders: { blobCacheControl: cacheControl } }),
+                });
+                return false;
+              } catch (error) {
+                if (
+                  sdk.isRestError(error) &&
+                  (error.statusCode === 412 || error.statusCode === 409) &&
+                  (error.code === "ConditionNotMet" || error.code === "BlobAlreadyExists")
+                )
+                  return true;
+                throw error;
+              }
+            };
+            if (!(await commit())) return;
+            if (!refresh) return "held";
+            if (!(await touch(hash, signal))) {
+              if (!(await commit())) return;
+            }
+            return "held";
+          }),
+        async abandon() {
+          return false;
+        },
+      };
       const sasPermissions = answer.kind === "sas" ? sasToken(answer.token) : undefined;
       const credentialSaid = (allowed: boolean) => ({
         state: allowed ? ("allowed" as const) : ("denied" as const),
@@ -522,6 +622,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
         resumesList: true,
         shareResponseHeaders: true,
+        parts,
         async describe() {
           return {
             identity,
@@ -668,6 +769,116 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             }
             return { status: "removed" };
           }),
+        records: {
+          maxKeyLength: 1024 - new TextEncoder().encode(metadataRoot).byteLength,
+          put: (key, bytes, { signal } = {}) =>
+            run("put", signal, async () => {
+              await recordBlob(key).upload(bytes as Uint8Array<ArrayBuffer>, bytes.byteLength, {
+                abortSignal: signal,
+              });
+            }),
+          get: (key, { signal } = {}) =>
+            run("get", signal, async () => {
+              try {
+                const { readableStreamBody } = await recordBlob(key).download(0, undefined, {
+                  abortSignal: signal,
+                });
+                if (!readableStreamBody) throw fail("unavailable", "get");
+                return await collect(webBody(readableStreamBody, signal));
+              } catch (error) {
+                if (sdk.isRestError(error) && error.statusCode === 404) return undefined;
+                throw error;
+              }
+            }),
+          list: (keyPrefix, { cursor, after, limit, signal } = {}) =>
+            run("list", signal, async () => {
+              const from = after === undefined ? undefined : `${metadataRoot}${after}`;
+              const pages = client
+                .listBlobsFlat({
+                  prefix: `${metadataRoot}${keyPrefix}`,
+                  ...(cursor === undefined && from !== undefined ? { startFrom: from } : {}),
+                })
+                .byPage({
+                  maxPageSize: Math.max(1, Math.min(limit ?? 1000, 1000)),
+                  ...(cursor ? { continuationToken: cursor } : {}),
+                });
+              const { value } = await pages[Symbol.asyncIterator]().next();
+              const keys = (value?.segment.blobItems ?? [])
+                .map((item: { name: string }) => item.name)
+                .filter((name: string) => name !== from && name.startsWith(metadataRoot))
+                .map((name: string) => name.slice(metadataRoot.length));
+              const next = value?.continuationToken;
+              return next ? { keys, cursor: next } : { keys };
+            }),
+          remove: (key, { signal } = {}) =>
+            run("remove", signal, async () => {
+              await recordBlob(key).deleteIfExists({
+                deleteSnapshots: "include",
+                abortSignal: signal,
+              });
+            }),
+        },
+        originals: {
+          list: (keyPrefix, { cursor, signal } = {}) =>
+            run("list", signal, async () => {
+              const pages = client
+                .listBlobsFlat({ prefix: keyPrefix })
+                .byPage({ maxPageSize: 1000, ...(cursor ? { continuationToken: cursor } : {}) });
+              const { value } = await pages[Symbol.asyncIterator]().next();
+              const items = [];
+              for (const item of value?.segment.blobItems ?? []) {
+                if (item.name.startsWith(`${prefix}/`) || item.name.startsWith(metadataRoot))
+                  continue;
+                items.push({
+                  key: item.name,
+                  size: item.properties.contentLength ?? 0,
+                  identity: writeIdentity(item.properties, "list"),
+                });
+              }
+              const next = value?.continuationToken;
+              return next ? { items, cursor: next } : { items };
+            }),
+          read: (key, { signal } = {}) =>
+            run("get", signal, async () => {
+              const download = await client
+                .getBlockBlobClient(key)
+                .download(0, undefined, { abortSignal: signal });
+              if (!download.readableStreamBody) throw fail("unavailable", "get");
+              const metadata = download.metadata;
+              return {
+                stream: webBody(download.readableStreamBody, signal),
+                identity: writeIdentity(download, "get"),
+                size: download.contentLength ?? 0,
+                ...(download.contentType ? { contentType: download.contentType } : {}),
+                ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
+              };
+            }),
+          copy: (key, identity, hash, { signal } = {}) =>
+            run("put", signal, async () => {
+              const target = blob(hash);
+              try {
+                const poller = await target.beginCopyFromURL(client.getBlockBlobClient(key).url, {
+                  abortSignal: signal,
+                  sourceConditions: { ifMatch: identity.etag },
+                });
+                await poller.pollUntilDone();
+                // Copy Blob carries the original's properties over; a put blob has only the store's own.
+                await target.setHTTPHeaders(
+                  cacheControl ? { blobCacheControl: cacheControl } : {},
+                  { abortSignal: signal },
+                );
+                await target.setMetadata({}, { abortSignal: signal });
+                return "copied" as const;
+              } catch (error) {
+                if (
+                  sdk.isRestError(error) &&
+                  (error.statusCode === 412 || error.statusCode === 404)
+                )
+                  return "changed" as const;
+                throw error;
+              }
+            }),
+        },
         getStream,
         getRange,
         async get(hash, options) {
@@ -683,12 +894,12 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
                 refresh: options?.refresh,
               };
               try {
-                await putStream(hash, source, size);
+                return await putStream(hash, source, size);
               } catch (error) {
                 if (!(error instanceof StoreError) || error.kind !== "expired") throw error;
                 // Replace the pipeline too: its cached bearer token was rejected before local expiry.
                 client = await identityClient("put");
-                await putStream(hash, source, size);
+                return await putStream(hash, source, size);
               }
             }
           : undefined,

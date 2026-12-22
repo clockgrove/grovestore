@@ -3,10 +3,13 @@
 ## Contents
 
 - [URIs and packages](#uris-and-packages)
+- [R2 binding in a Worker](#r2-binding-in-a-worker)
 - [Credential sources](#credential-sources)
 - [Which answer to give](#which-answer-to-give)
+- [Resumable uploads](#resumable-uploads)
 - [Vercel Blob limits and what it cannot do](#vercel-blob-limits-and-what-it-cannot-do)
 - [Reuse one setup for many stores](#reuse-one-setup-for-many-stores)
+- [Notifications](#notifications)
 - [Check a new setup](#check-a-new-setup)
 
 ## URIs and packages
@@ -19,13 +22,15 @@
 | Google Cloud  | `gs://my-bucket/media`                                                                 |
 | Vercel Blob   | `vercel-blob://<store id>/media?access=private`                                        |
 
-For `az`, `?endpoint=<url>` (the only option) sets the account's Blob service URL, default `https://<account>.blob.core.windows.net`; the account stays the URI host. Azure Government: `az://account/container/media?endpoint=https://account.blob.core.usgovcloudapi.net`. Azure China: `az://account/container/media?endpoint=https://account.blob.core.chinacloudapi.cn`. Custom domain: `az://account/container/media?endpoint=https://files.example.com`. Azurite, with the account in the path and its well-known `devstoreaccount1` `accountKey`: `az://devstoreaccount1/container/media?endpoint=http://127.0.0.1:10000/devstoreaccount1`. The endpoint must be `https`; `http` is accepted only for a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`), else `invalid_input`. `share` links use the endpoint. For `identity` in a sovereign cloud, set `AZURE_AUTHORITY_HOST`.
+For `az`, `?endpoint=<url>` sets the account's Blob service URL, default `https://<account>.blob.core.windows.net`; the account stays the URI host. Azure Government: `az://account/container/media?endpoint=https://account.blob.core.usgovcloudapi.net`. Azure China: `az://account/container/media?endpoint=https://account.blob.core.chinacloudapi.cn`. Custom domain: `az://account/container/media?endpoint=https://files.example.com`. Azurite, with the account in the path and its well-known `devstoreaccount1` `accountKey`: `az://devstoreaccount1/container/media?endpoint=http://127.0.0.1:10000/devstoreaccount1`. The endpoint must be `https`; `http` is accepted only for a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`), else `invalid_input`. `share` links use the endpoint. `az` also takes `cacheControl`. For `identity` in a sovereign cloud, set `AZURE_AUTHORITY_HOST`.
 
 For `vercel-blob`, the host is the store id, the one in the read-write token `vercel_blob_rw_<store id>_...` (a leading `store_` is accepted). `?access=private|public` defaults to `private` and must match the store's access.
 
 The path is an optional prefix. Blobs are at `<prefix>/sha256/<hash>`, so a public address for the same bucket is also an `https` store.
 
-Name the S3 region: without it the store uses `us-east-1`. The `s3` options are `endpoint`, `region`, `forcePathStyle` and `conditionalWrites`; any other fails `invalid_input`. Set `conditionalWrites=false` for an S3-compatible service whose writes fail 501 or 400 on `If-None-Match`: the store then checks with a HEAD before each upload, so a write that races another of the same blob can replace the object instead of leaving it.
+On `s3`, `az` and `gs`, `cacheControl=immutable` (the only value; any other fails `invalid_input`) writes every blob with `Cache-Control: public, max-age=31536000, immutable`, so a CDN may cache it for ever; `gs` takes no other option. Blobs already stored keep their headers, and a `put` or `refresh` of a held blob does not change them. Without the option, writes set no `Cache-Control`.
+
+Name the S3 region: without it the store uses `us-east-1`. The `s3` options are `endpoint`, `region`, `forcePathStyle`, `conditionalWrites` and `cacheControl`; any other fails `invalid_input`. Set `conditionalWrites=false` for an S3-compatible service whose writes fail 501 or 400 on `If-None-Match`: the store then checks with a HEAD before each upload, so a write that races another of the same blob can replace the object instead of leaving it.
 
 Install the SDK for the store:
 
@@ -35,6 +40,17 @@ Install the SDK for the store:
 - `vercel-blob`: `npm install @vercel/blob@^3.0.1` (loaded only when such a store opens)
 
 If the installed GroveStore wants other versions, `error.details.install` says so. Prefer it to this list.
+
+## R2 binding in a Worker
+
+`createR2Adapter(env.BUCKET)` builds an `r2` adapter over a Worker's R2 binding, which needs no S3 keys and no credential source. Pass it in `adapters: [...]` to `openBlobStore` or `registerAdapter`; it is not registered by default. The URI is `r2://<label>/<prefix>`: the label shows in errors and `describe()`, the binding decides the bucket, and the prefix is optional. Blobs are at `<prefix>/sha256/<hash>`, as in `s3`, so an `s3` store over the same bucket and prefix reads them.
+
+- Writes never overwrite a held blob; a held blob of another size fails `hash_mismatch`.
+- `removeIf` briefly puts a 16-byte removal marker on the object; reads and listings ignore it, and an `s3` store may see it for a few milliseconds.
+- `share` and `uploadLink` are unsupported: a binding cannot presign. Use an `s3` store with R2 keys for links.
+- A blob is at most 5 GiB (`unsupported` above). A Worker has 128 MB of memory and a request body is at most 100 MB (Free, Pro), 200 MB (Business) or 500 MB (Enterprise): `putStream` large files and serve with `getStream`.
+
+Full example: https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#r2-an-r2-binding-in-a-worker
 
 ## Credential sources
 
@@ -110,6 +126,14 @@ Any answer may carry `operations`, such as `["get", "has"]` for a read-only key.
 
 On `s3`, `az` and `gs` a request that sends and receives no bytes for 30 s fails `unavailable` with `details.timeoutMs`; a slow transfer that keeps moving bytes is not cut off. Change the limit with `openBlobStore(uri, { idleTimeoutMs })` or `new StoreRegistry({ idleTimeoutMs })`, and pass `{ signal }` to any call to cancel it or bound its whole time. An aborted upload leaves nothing under the key: `s3` aborts its multipart upload, `gs` cancels its resumable session and `az` commits no block list.
 
+## Resumable uploads
+
+`putFile` with `onResumeToken` or `resume` keeps its parts between calls ([the flow](../SKILL.md#carry-a-large-upload-on-after-a-crash)).
+
+- `s3` (AWS S3 and R2): a multipart upload; parts are at least 5 MiB and at most 10,000, checked by SHA-256 checksum (the part's MD5 ETag on R2). `abandonUpload` aborts the upload and resolves `true`. Add a bucket lifecycle rule `AbortIncompleteMultipartUpload` so forgotten uploads are cleared.
+- `az`: parts are uncommitted blocks, with the part's SHA-256 in the block id. `abandonUpload` resolves `false`: Azure drops uncommitted blocks after a week, and `describe()` reports `removesParts: false`.
+- `gs`: parts are temporary objects `<prefix>.parts/<hash>/<id>/<n>` joined by compose, so an upload has at most 32 parts and the part size grows to fit. Listings skip them; `abandonUpload` deletes them and resolves `true`. The token holds no session URI, since that is a credential.
+
 ## Vercel Blob limits and what it cannot do
 
 `vercel-blob` offers `put`, `get`, `has`, `stat`, `list`, `remove` and `removeIf`, streaming both ways in flat memory: one request up to 100 MiB, 8 MiB multipart parts above that, and nothing shows under the key unless the whole upload succeeded. It is registered by the main entry only, not the core (Workers) entry.
@@ -137,6 +161,10 @@ console.log((await cache.describe()).auth); // local
 ```
 
 Open a store once at startup and reuse it, rather than once per request.
+
+## Notifications
+
+Each provider can announce a write or removal in a bucket. See [React when files change](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#react-when-files-change) for the setup on S3, R2, Google Cloud and Azure and for `readStoreEvents` and `receiveStoreEvents`.
 
 ## Check a new setup
 

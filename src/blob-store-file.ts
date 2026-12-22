@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createWriteStream } from "node:fs";
+import { constants, createWriteStream, realpathSync } from "node:fs";
 import {
   access,
+  copyFile,
   lstat,
   mkdir,
   open,
@@ -17,7 +18,7 @@ import {
 import fsp from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -35,8 +36,19 @@ import {
   StoreError,
   type StoreOperation,
 } from "./blob-store.ts";
+import type {
+  Original,
+  OriginalStore,
+  RecordListOptions,
+  RecordPage,
+  RecordStore,
+} from "./blob-store-core.ts";
+
+const ORIGINALS_PAGE = 1000;
 
 const HASH = /^[0-9a-f]{64}$/;
+/** A record's temporary name `.<uuid>.tmp`: 1 + 36 + 4 bytes. */
+const TEMP_PART_LENGTH = 41;
 const TEMP_NAME =
   /^\.[0-9a-f]{64}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
 
@@ -141,6 +153,31 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
   return openRoot(root, options);
 }
 
+/** The longest whole path the platform accepts: PATH_MAX less its NUL (4096 Linux, 1024 darwin),
+ * or on Windows 32767 UTF-16 units less the `\\?\` prefix and NUL. */
+function pathLimit(): number {
+  if (process.platform === "darwin") return 1023;
+  if (process.platform === "win32") return 32758;
+  return 4095;
+}
+
+/** Bytes of `path` that count toward pathLimit(). macOS also holds a rename to the path with its
+ * links followed (/var is /private/var), so there the longer of the two counts. */
+function countedLength(path: string): number {
+  const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+  const written = resolve(path);
+  if (process.platform !== "darwin") return bytes(written);
+  // The folder may not exist yet: follow the links of its nearest parent that does.
+  for (let parent = written; ; parent = dirname(parent)) {
+    try {
+      const real = join(realpathSync(parent), relative(parent, written));
+      return Math.max(bytes(written), bytes(real));
+    } catch {
+      if (parent === dirname(parent)) return bytes(written);
+    }
+  }
+}
+
 function openRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
   const dir = join(root, "sha256");
   const staleTempMs = options?.staleTempMs ?? STALE_TEMP_MS;
@@ -231,19 +268,21 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     }
   }
 
-  /** Runs `write` with a temporary path to fill, or with none when the store already holds the blob. */
+  /** Runs `write` with a temporary path to fill, or with none when the store already holds the blob; resolves whether it held it. */
   async function store(
     hash: string,
     write: (temp?: string) => Promise<void>,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const target = join(dir, hash);
     const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
+    let held = false;
     try {
       signal?.throwIfAborted();
       await makeFolder(signal);
       await sweep(temp, signal);
       if (await renew(hash, signal)) {
+        held = true;
         await write();
       } else {
         const timer = setInterval(() => {
@@ -277,6 +316,7 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
         }
       }
       await syncFolder(dir);
+      return held;
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {});
       if (signal?.aborted) throw signal.reason;
@@ -353,7 +393,336 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     return (await observeSized(hash, signal))?.identity;
   }
 
+  const metaDir = join(root, "metadata");
+  // Room for a key under metaDir: the separator and the ab/cd fan-out pathOf inserts (6). A record
+  // is first written as `.<uuid>.tmp` (TEMP_PART_LENGTH) beside its target, which openFiles counts
+  // through tempPartLength when the key's last part is shorter. Encoded parts are capped at 240, so
+  // NAME_MAX 255 holds.
+  const maxKeyLength = Math.max(0, pathLimit() - countedLength(metaDir) - 1 - 6);
+  /** Keys under hashes/ start with a 64-hex hash; on disk they fan out by its first four digits
+   * (hashes/ab/cd/abcd…/), so no folder a listing reads grows with the number of hashes. */
+  const pathOf = (key: string) => {
+    const parts = key.split("/");
+    if (parts[0] === "hashes" && (parts[1]?.length ?? 0) >= 4) {
+      const hash = parts[1] as string;
+      parts.splice(1, 0, hash.slice(0, 2), hash.slice(2, 4));
+    }
+    return join(metaDir, ...parts);
+  };
+  const missing = (error: unknown) => codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR";
+  const recordFailure = (error: unknown, key: string, signal?: AbortSignal) => {
+    if (signal?.aborted) return signal.reason;
+    if (error instanceof StoreError) return error;
+    const code = codeOf(error);
+    if (code === "EACCES" || code === "EPERM") return mapError(error, { key });
+    return new StoreError("unavailable", "The store folder could not be used", {
+      details: { key, code },
+      cause: error,
+    });
+  };
+
+  /** Visits keys under `base` in ascending key order, pushing those that match until `want` are held. */
+  async function walk(
+    base: string,
+    rel: string,
+    match: { prefix: string; from: string | undefined; want: number },
+    out: string[],
+    signal?: AbortSignal,
+    fanned = "",
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    let entries;
+    try {
+      entries = await readdir(base, { withFileTypes: true });
+    } catch (error) {
+      if (missing(error)) return;
+      throw error;
+    }
+    const ordered = entries
+      .filter((entry) => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isFile()))
+      .map((entry) => ({ entry, order: entry.isDirectory() ? `${entry.name}/` : entry.name }))
+      .sort((x, y) => (x.order < y.order ? -1 : x.order > y.order ? 1 : 0));
+    const { prefix, from } = match;
+    if (rel === "hashes/" && fanned.length < 4) {
+      // A fan-out folder: every key below starts with rel + fanned + its two digits.
+      for (const { entry } of ordered) {
+        if (out.length >= match.want) return;
+        if (!entry.isDirectory() || entry.name.length !== 2) continue;
+        const lead = rel + fanned + entry.name;
+        if (!lead.startsWith(prefix) && !prefix.startsWith(lead)) continue;
+        if (from !== undefined && from > lead && !from.startsWith(lead)) continue;
+        await walk(join(base, entry.name), rel, match, out, signal, fanned + entry.name);
+      }
+      return;
+    }
+    for (const { entry, order } of ordered) {
+      if (out.length >= match.want) return;
+      const key = rel + order;
+      if (entry.isDirectory()) {
+        if (!key.startsWith(prefix) && !prefix.startsWith(key)) continue;
+        if (from !== undefined && from >= key && !from.startsWith(key)) continue;
+        await walk(join(base, entry.name), key, match, out, signal);
+      } else if (key.startsWith(prefix) && (from === undefined || key > from)) {
+        out.push(key);
+      }
+    }
+  }
+
+  const records: RecordStore = {
+    maxKeyLength,
+    tempPartLength: TEMP_PART_LENGTH,
+    async put(key, bytes, options) {
+      const signal = options?.signal;
+      const target = pathOf(key);
+      const temp = join(dirname(target), `.${randomUUID()}.tmp`); // TEMP_PART_LENGTH
+      try {
+        for (let attempt = 0; ; attempt++) {
+          signal?.throwIfAborted();
+          await mkdir(dirname(target), { recursive: true });
+          try {
+            await writeFile(temp, bytes, { flag: "wx", flush: true, signal });
+            signal?.throwIfAborted();
+            await fsp.rename(temp, target);
+            break;
+          } catch (error) {
+            if (codeOf(error) !== "ENOENT" || attempt > 0) throw error;
+          }
+        }
+        signal?.throwIfAborted();
+        await syncFolder(dirname(target));
+      } catch (error) {
+        await rm(temp, { force: true }).catch(() => {});
+        throw recordFailure(error, key, signal);
+      }
+    },
+    async get(key, options) {
+      const signal = options?.signal;
+      try {
+        signal?.throwIfAborted();
+        return new Uint8Array(await readFile(pathOf(key), { signal }));
+      } catch (error) {
+        if (missing(error)) return undefined;
+        throw recordFailure(error, key, signal);
+      }
+    },
+    async list(prefix, options?: RecordListOptions): Promise<RecordPage> {
+      const signal = options?.signal;
+      const limit = Math.min(options?.limit ?? 1000, 1000);
+      const from = options?.cursor ?? options?.after;
+      const slash = prefix.lastIndexOf("/");
+      const head = prefix.slice(0, slash + 1);
+      const size = Math.max(limit, 0);
+      const found: string[] = [];
+      if (size > 0) {
+        try {
+          await walk(
+            head ? pathOf(head.slice(0, -1)) : metaDir,
+            head,
+            { prefix, from, want: size + 1 },
+            found,
+            signal,
+          );
+        } catch (error) {
+          throw recordFailure(error, prefix, signal);
+        }
+      }
+      const page = found.slice(0, size);
+      return found.length > page.length
+        ? { keys: page, cursor: page[page.length - 1] }
+        : { keys: page };
+    },
+    async remove(key, options) {
+      const signal = options?.signal;
+      try {
+        signal?.throwIfAborted();
+        await fsp.unlink(pathOf(key));
+      } catch (error) {
+        if (missing(error)) return;
+        throw recordFailure(error, key, signal);
+      }
+    },
+  };
+
+  const OWN_AREAS = new Set(["sha256", "metadata"]);
+  const identityOf = (info: {
+    ino: bigint;
+    size: bigint;
+    mtimeMs: bigint | number;
+    mtimeNs: bigint;
+  }): WriteIdentity => ({
+    modifiedAt: Number(info.mtimeMs),
+    etag: `${info.ino}-${info.size}-${info.mtimeNs}`,
+  });
+  const sameIdentity = (a: WriteIdentity, b: WriteIdentity) =>
+    a.etag === b.etag && a.modifiedAt === b.modifiedAt;
+  /** A backslash is a path separator only where the platform's is one; elsewhere it is part of a file's name. */
+  const backslashSeparates = sep === "\\";
+  /** A key's path under the root; a key that could leave the root or name the store's own areas is refused. */
+  const originalPath = (key: string) => {
+    const parts = key.split("/");
+    if (
+      (backslashSeparates && key.includes("\\")) ||
+      parts.some((part) => part === "" || part === "." || part === "..") ||
+      OWN_AREAS.has(parts[0] as string)
+    )
+      throw new StoreError("invalid_input", "The key is not a file beside the store's own", {
+        details: { key },
+      });
+    return join(root, ...parts);
+  };
+  const originalFailure = (error: unknown, key: string, signal?: AbortSignal) => {
+    if (signal?.aborted) return signal.reason;
+    return mapError(error, { key });
+  };
+
+  /** Visits regular files under `base` in ascending key order, collecting keys until `want` are held. */
+  async function walkOriginals(
+    base: string,
+    rel: string,
+    match: { prefix: string; from: string | undefined; want: number },
+    out: string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    let entries;
+    try {
+      entries = await readdir(base, { withFileTypes: true });
+    } catch (error) {
+      if (missing(error)) return;
+      throw error;
+    }
+    const ordered = entries
+      .filter(
+        (entry) =>
+          (entry.isDirectory() || entry.isFile()) && !(rel === "" && OWN_AREAS.has(entry.name)),
+      )
+      .map((entry) => ({ entry, order: entry.isDirectory() ? `${entry.name}/` : entry.name }))
+      .sort((x, y) => (x.order < y.order ? -1 : x.order > y.order ? 1 : 0));
+    const { prefix, from } = match;
+    for (const { entry, order } of ordered) {
+      if (out.length >= match.want) return;
+      const key = rel + order;
+      if (entry.isDirectory()) {
+        if (!key.startsWith(prefix) && !prefix.startsWith(key)) continue;
+        if (from !== undefined && from >= key && !from.startsWith(key)) continue;
+        await walkOriginals(join(base, entry.name), key, match, out, signal);
+      } else if (key.startsWith(prefix) && (from === undefined || key > from)) {
+        out.push(key);
+      }
+    }
+  }
+
+  const originals: OriginalStore = {
+    async list(prefix, options) {
+      const signal = options?.signal;
+      if (
+        prefix.startsWith("/") ||
+        prefix.split(backslashSeparates ? /[/\\]/ : "/").some((part) => part === "..") ||
+        (backslashSeparates && prefix.includes("\\"))
+      ) {
+        throw new StoreError(
+          "invalid_input",
+          "The prefix must be a relative key without .. or \\",
+          {
+            details: { prefix },
+          },
+        );
+      }
+      const slash = prefix.lastIndexOf("/");
+      const head = prefix.slice(0, slash + 1);
+      if (OWN_AREAS.has(head.split("/")[0] as string)) return { items: [] };
+      const found: string[] = [];
+      try {
+        await walkOriginals(
+          head ? originalPath(head.slice(0, -1)) : root,
+          head,
+          { prefix, from: options?.cursor, want: ORIGINALS_PAGE + 1 },
+          found,
+          signal,
+        );
+      } catch (error) {
+        throw originalFailure(error, prefix, signal);
+      }
+      const page = found.slice(0, ORIGINALS_PAGE);
+      const items: Original[] = [];
+      for (const key of page) {
+        signal?.throwIfAborted();
+        try {
+          const info = await lstat(originalPath(key), { bigint: true });
+          if (!info.isFile()) continue;
+          items.push({ key, size: Number(info.size), identity: identityOf(info) });
+        } catch (error) {
+          if (missing(error)) continue;
+          throw originalFailure(error, key, signal);
+        }
+      }
+      return found.length > page.length ? { items, cursor: page[page.length - 1] } : { items };
+    },
+    async read(key, options) {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      let handle: FileHandle | undefined;
+      try {
+        handle = await open(originalPath(key), "r");
+        const info = await handle.stat({ bigint: true });
+        if (!info.isFile()) throw Object.assign(new Error("not a file"), { code: "EISDIR" });
+        if (signal?.aborted) throw signal.reason;
+        const stream = handle.createReadStream();
+        if (signal) {
+          const onAbort = () => stream.destroy(signal.reason as Error);
+          signal.addEventListener("abort", onAbort, { once: true });
+          stream.once("close", () => signal.removeEventListener("abort", onAbort));
+        }
+        return {
+          stream: Readable.toWeb(stream) as ReadableStream<Uint8Array>,
+          identity: identityOf(info),
+          size: Number(info.size),
+        };
+      } catch (error) {
+        await handle?.close().catch(() => {});
+        throw originalFailure(error, key, signal);
+      }
+    },
+    async copy(key, expected, hash, options) {
+      const signal = options?.signal;
+      const path = originalPath(key);
+      const current = async () => {
+        try {
+          const info = await stat(path, { bigint: true });
+          return info.isFile() ? identityOf(info) : undefined;
+        } catch (error) {
+          if (missing(error)) return undefined;
+          throw error;
+        }
+      };
+      const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
+      try {
+        signal?.throwIfAborted();
+        const before = await current();
+        if (!before || !sameIdentity(before, expected)) return "changed";
+        await makeFolder(signal);
+        await sweep(temp, signal);
+        await copyFile(path, temp, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+        signal?.throwIfAborted();
+        const after = await current();
+        if (!after || !sameIdentity(after, expected)) {
+          await rm(temp, { force: true });
+          return "changed";
+        }
+        await fsp.rename(temp, join(dir, hash));
+        await syncFolder(dir);
+        return "copied";
+      } catch (error) {
+        await rm(temp, { force: true }).catch(() => {});
+        if (signal?.aborted) throw signal.reason;
+        throw originalFailure(error, key, signal);
+      }
+    },
+  };
+
   return {
+    records,
+    originals,
     async describe(options) {
       options?.signal?.throwIfAborted();
       const read = await probe(dir, constants.R_OK | constants.X_OK);
@@ -403,17 +772,19 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     },
     async put(hash, bytes, options) {
       const signal = options?.signal;
-      await store(
+      return (await store(
         hash,
         async (temp) => {
           if (temp) await writeFile(temp, bytes, { flag: "wx", flush: true, signal });
         },
         signal,
-      );
+      ))
+        ? "held"
+        : undefined;
     },
     async putStream(hash, source, options) {
       const signal = options.signal;
-      await store(
+      return (await store(
         hash,
         async (temp) => {
           // Even a held key reads the verified stream to its end, so a difference still fails hash_mismatch.
@@ -430,7 +801,9 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
           }
         },
         signal,
-      );
+      ))
+        ? "held"
+        : undefined;
     },
     async getStream(hash, options) {
       const signal = options?.signal;

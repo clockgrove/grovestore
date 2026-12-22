@@ -6,10 +6,13 @@
 //   adapter over one stand-in that also serves `fetch` (for the suite's share and upload links). Each
 //   stand-in verifies SigV4 against the R2_* key pairs in the environment. A presigned URL
 //   (`X-Amz-Signature`) fetched with a PUT goes to the stand-in of the store the program opened most
-//   recently (the suite's stand-in before any is opened); any other fetch goes to the real `fetch`. Every line holding `console.log(` and ending in a `// text` comment
+//   recently (the suite's stand-in before any is opened). One fetched with a GET goes to that stand-in
+//   first, and to the suite's stand-in when the first answers 404; any other fetch goes to the real
+//   `fetch`. Every line holding `console.log(` and ending in a `// text` comment
 //   expects one stdout line matching `text`, in order; for a call over several lines the comment goes
 //   on the line that ends it. In `text`, `<...>` matches any non-empty text and the rest is literal.
 //   The program must print nothing else, and a block without such lines must print nothing.
+//   A snippet's other bare imports resolve from the checkout's node_modules, linked into the folder.
 // - `sh`: `npm install` lines, each run with `--offline` in a fresh app folder. A line names this
 //   package, either bare (`@clockgrove/grovestore`, rewritten to the packed tarball, which stands in
 //   for the registry's copy offline) or as its packed tarball (`./<name>-<version>.tgz`, as
@@ -19,13 +22,13 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { SDK_PACKAGES } from "../src/index.ts";
-import { installCommand } from "../src/sdk.ts";
+import { AGENT_SDK_PACKAGES, installCommand, UI_PACKAGES } from "../src/sdk.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball } from "./helpers/pack.ts";
 import {
@@ -54,6 +57,8 @@ const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
   name: string;
   version: string;
   peerDependencies: Record<string, string>;
+  devDependencies: Record<string, string>;
+  exports: Record<string, { default: string } | string>;
 };
 const tarballName = `${pkg.name.replace(/^@/, "").replace("/", "-")}-${pkg.version}.tgz`;
 
@@ -80,7 +85,40 @@ const sdkCommands = {
   "s3.identity": installCommand([s3.identity]),
   "az.identity": installCommand([az.identity]),
   "gs.identity": installCommand([gs.identity]),
+  "ai-sdk.base": installCommand(AGENT_SDK_PACKAGES["ai-sdk"]),
+  "openai-agents.base": installCommand(AGENT_SDK_PACKAGES["openai-agents"]),
+  "claude-agent-sdk.base": installCommand(AGENT_SDK_PACKAGES["claude-agent-sdk"]),
+  "mcp.base": installCommand(AGENT_SDK_PACKAGES.mcp),
+  "react.base": installCommand(UI_PACKAGES.react),
+  "vue.base": installCommand(UI_PACKAGES.vue),
+  "svelte.base": installCommand(UI_PACKAGES.svelte),
 };
+
+/** Each agent and browser entry point's specifier and the source file behind its built file. */
+const entrySources = Object.entries(pkg.exports).flatMap(([subpath, target]) =>
+  typeof target === "object" &&
+  /^\.\/(ai-sdk|openai-agents|claude-agent-sdk|browser|react|vue|svelte)$/.test(subpath)
+    ? [
+        [
+          `${pkg.name}${subpath.slice(1)}`,
+          target.default.replace(/^\.\/dist\/(.*)\.js$/, "src/$1.ts"),
+        ],
+      ]
+    : [],
+);
+
+/** Rewrites imports the snippet cannot resolve from a temp folder: this package's agent entry
+ * points to src/, and a devDependency to where the checkout resolves it. */
+function rewriteImports(code: string): string {
+  const quoted = /\b(from\s*|import\s*\(\s*)"([^"]+)"/g;
+  return code.replace(quoted, (whole, lead: string, spec: string) => {
+    const entry = entrySources.find(([name]) => name === spec);
+    if (entry) return `${lead}${JSON.stringify(pathToFileURL(join(root, entry[1]!)).href)}`;
+    const name = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]!;
+    if (!Object.hasOwn(pkg.devDependencies, name)) return whole;
+    return `${lead}${JSON.stringify(import.meta.resolve(spec))}`;
+  });
+}
 
 async function runInstall(code: string): Promise<void> {
   const lines = code.split("\n").filter((line) => line.trim() !== "");
@@ -182,11 +220,11 @@ globalThis.fetch = (input, init) => {
   const request = input instanceof Request ? input : undefined;
   const url = String(request?.url ?? input);
   const method = init?.method ?? request?.method ?? "GET";
-  return url.includes("X-Amz-Signature") && method.toUpperCase() === "PUT"
-    ? latestStub.fetch(input, init)
-    : url.includes("X-Amz-Signature")
-      ? suiteStub.fetch(input, init)
-      : realFetch(input, init);
+  if (!url.includes("X-Amz-Signature")) return realFetch(input, init);
+  if (method.toUpperCase() === "PUT") return latestStub.fetch(input, init);
+  return latestStub.fetch(input, init).then((response) =>
+    response.status === 404 && latestStub !== suiteStub ? suiteStub.fetch(input, init) : response,
+  );
 };
 export const s3Adapter = createS3Adapter({ requestHandler: suiteStub });
 export const openBlobStore: typeof open = (uri, options = {}) => {
@@ -198,9 +236,10 @@ export const openBlobStore: typeof open = (uri, options = {}) => {
 };
 `,
     );
+    await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");
     await writeFile(
       join(dir, "snippet.ts"),
-      code.replaceAll(`"${specifier}"`, `"./grovestore.ts"`),
+      rewriteImports(code.replaceAll(`"${specifier}"`, `"./grovestore.ts"`)),
     );
     return await run(process.execPath, ["snippet.ts"], { cwd: dir, timeout: 60_000, env });
   } finally {
@@ -256,7 +295,9 @@ test("inline SDK install commands match the optional packages for each adapter a
       }
     }
   }
-  assert.deepEqual(commands, sdkCommands);
+  for (const [key, command] of Object.entries(commands))
+    assert.equal(command, sdkCommands[key as keyof typeof sdkCommands], key);
+  assert.deepEqual(Object.keys(commands).sort(), Object.keys(sdkCommands).sort());
 });
 
 const skillFiles = (await markdownFiles(join(root, "skills"))).sort();

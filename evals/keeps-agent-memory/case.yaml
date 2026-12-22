@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: keeps-agent-memory
+expected_outcome: |
+  Agent memory whose names point to the latest blob, moved with a version check so concurrent updates never lose one.

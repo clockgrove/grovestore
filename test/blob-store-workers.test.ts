@@ -1,49 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { posix } from "node:path";
 import { test } from "node:test";
 import { Miniflare } from "miniflare";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
-import { packTarball, tarFiles } from "./helpers/pack.ts";
-
-const PACKAGE_DIR = "node_modules/@clockgrove/grovestore";
-
-type Graph = {
-  entry: string;
-  modules: Map<string, string>;
-  nodeSpecifiers: Set<string>;
-  missing: string[];
-};
-
-/** Packs the package, resolves the Workers entry as Wrangler does (`exports["."].workerd.default`)
- * and walks its static relative imports through the packed JavaScript. */
-async function packedWorkersGraph(dir: string): Promise<Graph> {
-  const files = new Map(tarFiles(await packTarball(dir)).map((f) => [f.name, f.body]));
-  const manifest = JSON.parse(files.get("package/package.json")?.toString("utf8") ?? "") as {
-    exports: { ".": { workerd: { default: string } } };
-  };
-  const entry = posix.normalize(manifest.exports["."].workerd.default);
-  const graph: Graph = { entry, modules: new Map(), nodeSpecifiers: new Set(), missing: [] };
-  const pending = [entry];
-  const importPattern =
-    /(?:\bimport|\bexport)\s*(?:[^'"();]*?\sfrom\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
-  for (let path = pending.pop(); path; path = pending.pop()) {
-    if (graph.modules.has(path)) continue;
-    const body = files.get(`package/${path}`);
-    if (!body) {
-      graph.missing.push(path);
-      continue;
-    }
-    const source = body.toString("utf8");
-    graph.modules.set(path, source);
-    for (const match of source.matchAll(importPattern)) {
-      const specifier = match[1] ?? match[2] ?? "";
-      if (specifier.startsWith(".")) pending.push(posix.join(posix.dirname(path), specifier));
-      else graph.nodeSpecifiers.add(specifier);
-    }
-  }
-  return graph;
-}
+import { PACKAGE_DIR, packedWorkersGraph } from "./helpers/workers.ts";
 
 const workerSource = `
 import { StoreError, isStoreError, openBlobStore } from "./${PACKAGE_DIR}/dist/core.js";
