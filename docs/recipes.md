@@ -188,7 +188,7 @@ The reference grants nothing: the receiver opens the store with its own credenti
 
 ## Let a browser upload a blob
 
-On an `s3` store, `uploadLink` gives a browser a link to `PUT` one blob straight to the bucket, so the bytes never pass through your server. The app is told the file's hash and size, makes the link, and sends it to the page. When the page reports it finished, the app reads the blob with a verified read and removes it on `hash_mismatch`, because a service might not enforce the SHA-256 (see [what each service enforces](concepts.md#upload-links)). The bucket's CORS rules must allow `PUT` from the page's origin with the headers `if-none-match` and `x-amz-checksum-sha256`. This program plays the browser with `fetch`:
+On an `s3` store, `uploadLink` gives a browser a link to `PUT` one blob straight to the bucket, so the bytes never pass through your server. The app is told the file's hash and size, makes the link, and sends it to the page. When the page reports it finished, the app reads the blob with a verified read and removes it on `hash_mismatch`, because a service might not enforce the SHA-256 (see [what each service enforces](concepts.md#upload-links)). The bucket's CORS rules must allow `PUT` from the page's origin with the headers `if-none-match` and `x-amz-checksum-sha256` (and `cache-control` on a store with `cacheControl=immutable`). This program plays the browser with `fetch`:
 
 ```ts
 import { createHash } from "node:crypto";
