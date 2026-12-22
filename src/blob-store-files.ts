@@ -177,7 +177,8 @@ function newTid(): string {
   lastTick = Math.max(Date.now(), lastTick + 1);
   const random = crypto.getRandomValues(new Uint8Array(16));
   let tail = "";
-  for (const byte of random) tail += (byte % 36).toString(36);
+  // 32 divides 256, so each base-32 digit is uniform; the digits still match [0-9a-z].
+  for (const byte of random) tail += (byte & 31).toString(32);
   return `${(36 ** 9 - 1 - lastTick).toString(36).padStart(9, "0")}-${tail}`;
 }
 
