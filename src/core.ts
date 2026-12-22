@@ -12,6 +12,17 @@ export {
 export { httpsAdapter } from "./blob-store-https.ts";
 export { memoryAdapter } from "./blob-store-memory.ts";
 export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
+export { openFiles } from "./blob-store-files.ts";
+export type {
+  EraseResult,
+  FileEntry,
+  FilePutOptions,
+  FileQuery,
+  FileRef,
+  FileStore,
+  SweepFinding,
+  SweepOptions,
+} from "./blob-store-files.ts";
 export type {
   AdapterContext,
   AuthKind,

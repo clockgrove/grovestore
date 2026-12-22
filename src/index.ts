@@ -13,6 +13,17 @@ export {
   StoreError,
   StoreRegistry,
 } from "./blob-store.ts";
+export { openFiles } from "./blob-store-files.ts";
+export type {
+  EraseResult,
+  FileEntry,
+  FilePutOptions,
+  FileQuery,
+  FileRef,
+  FileStore,
+  SweepFinding,
+  SweepOptions,
+} from "./blob-store-files.ts";
 export type {
   AdapterContext,
   AuthKind,
