@@ -62,7 +62,11 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     failNext: [] as number[],
     onBeforePatch: undefined as ((hash: string) => void) | undefined,
     onBeforeDelete: undefined as ((hash: string) => void | Promise<void>) | undefined,
+    partUploads: [] as string[],
+    composes: 0,
   };
+  const partObjects = new Map<string, Buffer>();
+  const BOUNDARY = "===============storage_multipart_boundary==";
   const iamKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const sessions = new Map<
     string,
@@ -204,6 +208,70 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       return fail(scripted);
     }
     if (stats.status) return fail(stats.status);
+    if (
+      req.method === "POST" &&
+      pathname === "/upload/storage/v1/b/my-bucket/o" &&
+      searchParams.get("uploadType") === "multipart"
+    ) {
+      const name = searchParams.get("name") ?? "";
+      if (!name.startsWith(`${prefix}/sha256/.parts/`)) return fail(400);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks);
+      const second = body.indexOf(`--${BOUNDARY}\r\n`, body.indexOf("\r\n\r\n"));
+      const start = body.indexOf("\r\n\r\n", second) + 4;
+      const data = body.subarray(start, body.lastIndexOf(`\r\n--${BOUNDARY}--`));
+      knobs.partUploads.push(name);
+      stats.received += data.length;
+      partObjects.set(name, Buffer.from(data));
+      touch(name);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          name,
+          bucket: "my-bucket",
+          ...describe(name, data.length),
+          md5Hash: createHash("md5").update(data).digest("base64"),
+        }),
+      );
+    }
+    const compose = decodeURIComponent(pathname).match(
+      /^\/storage\/v1\/b\/my-bucket\/o\/(.+)\/compose$/,
+    );
+    if (req.method === "POST" && compose) {
+      const target = compose[1] as string;
+      const composeHash = target.slice(-64);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (
+        target !== `${prefix}/sha256/${composeHash}` ||
+        searchParams.get("ifGenerationMatch") !== "0"
+      )
+        return fail(400);
+      const sources = (body.sourceObjects as { name: string }[]).map((s) =>
+        partObjects.get(s.name),
+      );
+      if (sources.some((source) => source === undefined)) return fail(404);
+      knobs.composes++;
+      if (objects.has(composeHash)) return fail(412, "conditionNotMet");
+      const bytes = Buffer.concat(sources as Buffer[]);
+      await writeFile(join(dir, composeHash), bytes);
+      objects.add(composeHash);
+      touch(composeHash, {
+        ...(body.destination?.contentType ? { contentType: body.destination.contentType } : {}),
+        ...(body.destination?.cacheControl ? { cacheControl: body.destination.cacheControl } : {}),
+      });
+      stats.writes++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          name: target,
+          bucket: "my-bucket",
+          ...describe(composeHash, bytes.length),
+        }),
+      );
+    }
     if (req.method === "POST" && pathname === "/upload/storage/v1/b/my-bucket/o") {
       const name = searchParams.get("name");
       const hash = name?.slice(-64);
@@ -264,6 +332,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       if (startOffset !== null) knobs.startOffsets.push(startOffset);
       const names = [...objects]
         .map((h) => `${prefix}/sha256/${h}`)
+        .concat([...partObjects.keys()])
         .filter(
           (name) => name.startsWith(listPrefix) && name > after && name >= (startOffset ?? ""),
         )
@@ -271,6 +340,15 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       const page = names.slice(0, knobs.pageSize);
       const items = await Promise.all(
         page.map(async (name) => {
+          const held = partObjects.get(name);
+          if (held) {
+            return {
+              name,
+              bucket: "my-bucket",
+              ...describe(name, held.length),
+              md5Hash: createHash("md5").update(held).digest("base64"),
+            };
+          }
           const hash = name.slice(-64);
           const { size } = await stat(join(dir, hash));
           return { name, bucket: "my-bucket", ...describe(hash, size) };
@@ -288,6 +366,15 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     const hash = decodeURIComponent(pathname).match(
       /^\/storage\/v1\/b\/my-bucket\/o\/pre\/sha256\/([a-f0-9]{64})$/,
     )?.[1];
+    const partName = decodeURIComponent(pathname).match(
+      /^\/storage\/v1\/b\/my-bucket\/o\/(.+)$/,
+    )?.[1];
+    if (req.method === "DELETE" && partName && partObjects.has(partName)) {
+      partObjects.delete(partName);
+      versions.delete(partName);
+      res.writeHead(204);
+      return res.end();
+    }
     if (req.method === "DELETE") {
       const match = searchParams.get("ifGenerationMatch");
       if (hash) {
@@ -393,6 +480,9 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       objects.add(hash);
       const { updated, ...rest } = planted;
       touch(hash, { ...rest, ...(updated ? { updated: updated.toISOString() } : {}) });
+    },
+    partNames() {
+      return [...partObjects.keys()].sort();
     },
     metadataOf(hash: string) {
       return versions.get(hash);
