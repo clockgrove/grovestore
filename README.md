@@ -283,16 +283,16 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 
 Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whole test suite passes, so `engines` names `node >=24`.
 
-| Runtime      | Status        | Notes                                                                                                                                                                                                       |
-| ------------ | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node 26      | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
-| Node 24      | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
-| Node 22      | Not supported | An `s3` `getStream` aborted mid-body raises an uncaught `ERR_INVALID_STATE` error.                                                                                                                          |
-| Deno 2.9     | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
-| Bun 1.5      | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
-| AWS Lambda   | Untested      | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried.                                                         |
-| Browsers     | Tested        | The `browser`, `react`, `vue` and `svelte` entry points, in headless Firefox by `test/browser.test.ts`. The main entry does not run in a browser.                                                           |
-| Edge workers | Not supported | The package imports `node:` modules such as `node:fs`. No Node compatibility layer has been tried.                                                                                                          |
+| Runtime    | Status        | Notes                                                                                                                                                                                                       |
+| ---------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node 26    | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 24    | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 22    | Not supported | An `s3` `getStream` aborted mid-body raises an uncaught `ERR_INVALID_STATE` error.                                                                                                                          |
+| Deno 2.9   | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
+| Bun 1.5    | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
+| AWS Lambda | Untested      | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried.                                                         |
+| Browsers   | Tested        | The `browser`, `react`, `vue` and `svelte` entry points, in headless Firefox by `test/browser.test.ts`. The main entry does not run in a browser.                                                           |
+| Workers    | Tested        | Cloudflare Workers with `nodejs_compat`: the core entry, the `r2` binding and `serveStore`, in Miniflare. Other edge runtimes are untested.                                                                 |
 
 ## Documentation
 
@@ -301,7 +301,8 @@ Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whol
 | [Concepts](docs/concepts.md)         | blobs and hashes, store URIs, integrity, combining stores (fallback, cache, tiered), streaming, sharing, files with names, `describe()`, errors and credential sources      |
 | [Recipes](docs/recipes.md)           | copy between stores, fall back to a copy, read through a cache, keep large blobs in another store, accept hashed uploads, read from a CDN, scoped keys, test error handling |
 | [App database](docs/app-database.md) | a name for the latest blob, reference counts, erasing a person's files, search chunks and imports, kept in SQLite beside the blobs                                          |
-| [Adapters](docs/adapters.md)         | all six built-in adapters in detail; write your own adapter and prove it                                                                                                    |
+| [Adapters](docs/adapters.md)         | every built-in adapter in detail; write your own adapter and prove it                                                                                                       |
+| [Erasure](docs/erasure.md)           | removing every readable copy of a file: versions, soft delete, locks, links and shared bytes, store by store                                                                |
 | [Command line](docs/command-line.md) | the `grovestore` command: file commands, names and ids, output, exit codes, credentials and the MCP server                                                                  |
 | [Git LFS](docs/git-lfs.md)           | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                                                                   |
 | [API reference](docs/reference.md)   | every export, method, option, type and error kind                                                                                                                           |
@@ -311,7 +312,7 @@ Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whol
 
 Three skills teach coding agents to use GroveStore well:
 
-- [`grovestore`](skills/grovestore/SKILL.md): store, read, share and delete files, open cloud stores and handle errors.
+- [`grovestore`](skills/grovestore/SKILL.md): store, name, read, share and delete files, open cloud stores, serve files over HTTP and handle errors.
 - [`grovestore-adapter`](skills/grovestore-adapter/SKILL.md): write a backend and prove it with the conformance suite.
 - [`grovestore-git-lfs`](skills/grovestore-git-lfs/SKILL.md): move a repository's Git LFS media to your own store.
 

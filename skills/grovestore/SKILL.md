@@ -1,6 +1,6 @@
 ---
 name: grovestore
-description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers, for stores that need no disk) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, agent tools for the AI SDK, OpenAI Agents SDK or Claude Agent SDK, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
+description: Store, name, read, stream, share, sync and delete files with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage, keyed by SHA-256 hash. Use this whenever code imports @clockgrove/grovestore, calls openBlobStore or openFiles, or runs the grovestore command, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, files kept by name with metadata or expiry, uploads that go to a folder in development and a bucket in production, an upload and download route or browser uploads with progress, upload limits, verified downloads, agent tools for the AI SDK, OpenAI Agents SDK, Claude Agent SDK or MCP, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
 license: MIT
 ---
 
@@ -44,7 +44,7 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 
 ## Design around the hash
 
-- **Keep your own record.** The store holds bytes and nothing else: no file name, content type, owner or date. Save the returned hash with that metadata in the app's database.
+- **Decide where the record lives.** `put` on a store keeps bytes only and returns their hash. When the app has a database, save the hash there with the file's name, type and owner. When it has none, `openFiles(store)` keeps a name, content type, metadata and expiry in the store itself. See [Files with names](#files-with-names-openfiles-or-plain-hashes).
 - **An edit is a new hash.** Store the new bytes, then update the record. There is no overwrite.
 - **Equal files share one blob.** Two records can point at the same hash, so deleting one record must not delete the blob while another needs it. See [Delete safely](#delete-safely).
 
@@ -327,7 +327,7 @@ The `grovestore` command works on a store's named files from a shell: `put`, `ge
 
 ## Records in your own database
 
-GroveStore keeps bytes by hash. Names, owners, reference counts and search indexes belong in your app's database, and the recipes keep them in SQLite through `node:sqlite` with no extra dependency. Recipes: [keep a name that points to the latest blob](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#keep-a-name-that-points-to-the-latest-blob), [count references and delete at zero](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#count-references-and-delete-at-zero), [erase one person's files](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#erase-one-persons-files), [keep search chunks beside their source](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#keep-search-chunks-beside-their-source) and [import a file from a drive-style service](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#import-a-file-from-a-drive-style-service).
+`openFiles` keeps names and metadata in the store. Owners, reference counts and search indexes, and names that must be unique or change in a transaction, belong in your app's database. The recipes keep them in SQLite through `node:sqlite` with no extra dependency. Recipes: [keep a name that points to the latest blob](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#keep-a-name-that-points-to-the-latest-blob), [count references and delete at zero](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#count-references-and-delete-at-zero), [erase one person's files](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#erase-one-persons-files), [keep search chunks beside their source](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#keep-search-chunks-beside-their-source) and [import a file from a drive-style service](https://github.com/clockgrove/grovestore/blob/main/docs/app-database.md#import-a-file-from-a-drive-style-service).
 
 ## Go deeper
 
