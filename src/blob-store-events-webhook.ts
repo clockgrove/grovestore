@@ -1,11 +1,16 @@
 import { StoreError } from "./blob-store-core.ts";
-import { readStoreEvents, type StoreEvent, type StoreEventOptions } from "./blob-store-events.ts";
+import {
+  readStoreEvents,
+  readUnsignedStoreEvents,
+  type StoreEvent,
+  type StoreEventOptions,
+} from "./blob-store-events.ts";
 
 export interface StoreWebhookOptions extends StoreEventOptions {
-  /** Only accept SNS messages from these topics. */
-  sns?: { topicArns?: string[] };
-  /** Accept Pub/Sub pushes whose token Google signed for this audience (and, if given, this service account email). Without it a push is refused. */
-  pubsub?: { audience: string; email?: string };
+  /** Accept SNS messages signed by Amazon SNS for these topics. Without it an SNS message is refused. */
+  sns?: { topicArns: string[] };
+  /** Accept Pub/Sub pushes whose token Google signed for this audience and this service account email. Without it a push is refused. */
+  pubsub?: { audience: string; email: string };
   /** Fetches signing certificates and keys; default globalThis.fetch. */
   fetch?: typeof fetch;
 }
@@ -197,8 +202,8 @@ async function receiveSns(
   if (typeof body.Signature !== "string") throw refuse("The SNS message has no signature");
   const certUrl = snsUrl(body.SigningCertURL, "signing certificate address", true);
   const topics = options.sns?.topicArns;
-  if (topics && !topics.includes(body.TopicArn as string))
-    throw refuse("The SNS topic is not accepted");
+  if (!Array.isArray(topics)) throw refuse("SNS messages are not accepted: no topic is configured");
+  if (!topics.includes(body.TopicArn as string)) throw refuse("The SNS topic is not accepted");
   if (type !== "Notification") snsUrl(body.SubscribeURL, "subscribe address", false);
 
   let signed = "";
@@ -239,7 +244,9 @@ async function receivePubsub(
   doFetch: typeof fetch,
 ): Promise<StoreWebhookResult> {
   const expected = options.pubsub;
-  if (!expected) throw refuse("Pub/Sub pushes are not accepted: no audience is configured");
+  if (typeof expected?.audience !== "string" || typeof expected.email !== "string") {
+    throw refuse("Pub/Sub pushes are not accepted: no audience and service account are configured");
+  }
   const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   const parts = token?.split(".");
   if (!token || parts?.length !== 3) throw refuse("The push carries no bearer token");
@@ -282,10 +289,7 @@ async function receivePubsub(
     throw refuse("The token has expired");
   if (typeof claims.iat !== "number" || claims.iat - SKEW_S > now)
     throw refuse("The token is not valid yet");
-  if (
-    expected.email !== undefined &&
-    (claims.email !== expected.email || claims.email_verified !== true)
-  ) {
+  if (claims.email !== expected.email || claims.email_verified !== true) {
     throw refuse("The token is for another service account");
   }
   return { events: readStoreEvents(body, options) };
@@ -314,7 +318,8 @@ function validationCode(body: unknown): string | undefined {
 /**
  * Check a webhook delivery from a storage notification service and turn it into events.
  * SNS and Pub/Sub deliveries are verified against the provider's signature, found by the
- * body's shape; one that fails the check throws a `StoreError` of kind `unauthenticated`
+ * body's shape, and accepted only from the configured SNS topics or Pub/Sub audience and
+ * service account; one that fails the check, or has nothing configured, throws a `StoreError` of kind `unauthenticated`
  * with `details.reason` `bad_signature`, and a signing key that cannot be fetched throws
  * `unavailable`. Event Grid does not sign deliveries; its validation handshake is answered.
  */
@@ -346,19 +351,7 @@ export async function receiveStoreEvents(
   }
   const code = validationCode(body);
   if (code !== undefined) return { events: [], reply: { validationResponse: code } };
-  // The rest is only what providers deliver unsigned: Event Grid events and EventBridge events.
-  for (const event of Array.isArray(body) ? body : [body]) {
-    if (!isUnsigned(event))
-      throw new StoreError("invalid_input", "The notification is not one a webhook receives", {
-        details: { reason: "unknown_notification" },
-      });
-  }
-  return { events: readStoreEvents(body, options) };
-}
-
-function isUnsigned(event: unknown): boolean {
-  if (!isObject(event)) return false;
-  if ("detail-type" in event) return true;
-  const type = event.eventType ?? (typeof event.specversion === "string" ? event.type : undefined);
-  return typeof type === "string" && type.startsWith("Microsoft.");
+  // The rest is only what providers deliver unsigned: Event Grid and EventBridge events, each
+  // read by its own reader, so a signed provider's notification cannot ride along unchecked.
+  return { events: readUnsignedStoreEvents(body, options) };
 }

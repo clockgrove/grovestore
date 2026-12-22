@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { StoreError } from "../src/blob-store-core.ts";
-import { readStoreEvents } from "../src/blob-store-events.ts";
+import { readStoreEvents, readUnsignedStoreEvents } from "../src/blob-store-events.ts";
 import { receiveStoreEvents, type StoreWebhookOptions } from "../src/blob-store-events-webhook.ts";
 
 const HASH = "ab".repeat(32);
@@ -259,13 +259,15 @@ const signedNotification = async (version: "1" | "2", certUrl = newCertUrl()) =>
   return { message, pem: await certificatePem(keys.publicKey), certUrl };
 };
 
+const SNS = { topicArns: [TOPIC] };
+
 for (const version of ["1", "2"] as const) {
   test(`an SNS notification signed with signature version ${version} gives its events`, async () => {
     const { message, pem, certUrl } = await signedNotification(version);
     const served = serve({ [certUrl]: () => pem });
     const result = await receiveStoreEvents(post(message), {
       store: STORE,
-      sns: { topicArns: [TOPIC] },
+      sns: SNS,
       fetch: served.fetch,
     });
     assert.deepEqual(result, { events: s3Events });
@@ -279,6 +281,7 @@ test("an SNS notification whose message was changed is refused", async () => {
   await assert.rejects(
     receiveStoreEvents(post(message), {
       store: STORE,
+      sns: SNS,
       fetch: serve({ [certUrl]: () => pem }).fetch,
     }),
     refused,
@@ -291,6 +294,7 @@ test("an SNS notification without a signature is refused", async () => {
   await assert.rejects(
     receiveStoreEvents(post(unsigned), {
       store: STORE,
+      sns: SNS,
       fetch: serve({ [certUrl]: () => pem }).fetch,
     }),
     refused,
@@ -302,6 +306,7 @@ test("an SNS notification with another signature version is refused", async () =
   await assert.rejects(
     receiveStoreEvents(post({ ...message, SignatureVersion: "3" }), {
       store: STORE,
+      sns: SNS,
       fetch: serve({ [certUrl]: () => pem }).fetch,
     }),
     refused,
@@ -319,7 +324,7 @@ test("an SNS notification pointing at a certificate outside Amazon SNS is refuse
     const { message, pem } = await signedNotification("2", url);
     const served = serve({});
     await assert.rejects(
-      receiveStoreEvents(post(message), { store: STORE, fetch: served.fetch }),
+      receiveStoreEvents(post(message), { store: STORE, sns: SNS, fetch: served.fetch }),
       refused,
       url,
     );
@@ -342,13 +347,23 @@ test("an SNS notification from a topic that is not listed is refused without a f
   assert.deepEqual(served.calls, []);
 });
 
+test("an SNS message is refused without a fetch when no topic is configured", async () => {
+  const { message } = await signedNotification("2");
+  const served = serve({});
+  await assert.rejects(
+    receiveStoreEvents(post(message), { store: STORE, fetch: served.fetch }),
+    refused,
+  );
+  assert.deepEqual(served.calls, []);
+});
+
 test("a verified SNS subscription confirmation gives its subscribe address", async () => {
   const certUrl = newCertUrl();
   const subscribeUrl = `https://sns.us-west-2.amazonaws.com/?Action=ConfirmSubscription&TopicArn=${TOPIC}&Token=2336412f37fb687f5d51e6e2425c464cb`;
   const message = snsConfirmation(certUrl, subscribeUrl);
   message.Signature = await sign(sha1Keys.privateKey, toSign(message, CONFIRMATION_KEYS));
   const pem = await certificatePem(sha1Keys.publicKey);
-  const options = { store: STORE, fetch: serve({ [certUrl]: () => pem }).fetch };
+  const options = { store: STORE, sns: SNS, fetch: serve({ [certUrl]: () => pem }).fetch };
   assert.deepEqual(await receiveStoreEvents(post(message), options), { events: [], subscribeUrl });
 
   const evil = snsConfirmation(certUrl, "https://evil.example/confirm");
@@ -367,7 +382,7 @@ test("a certificate that cannot be fetched makes the check unavailable", async (
     },
   ]) {
     await assert.rejects(
-      receiveStoreEvents(post(message), { store: STORE, fetch: served.fetch }),
+      receiveStoreEvents(post(message), { store: STORE, sns: SNS, fetch: served.fetch }),
       (e) => e instanceof StoreError && e.kind === "unavailable",
     );
   }
@@ -412,7 +427,7 @@ const token = async (
 };
 const gsOptions = (
   fetchStub: typeof fetch,
-  pubsub: StoreWebhookOptions["pubsub"] = { audience: AUDIENCE },
+  pubsub: StoreWebhookOptions["pubsub"] = { audience: AUDIENCE, email: EMAIL },
 ) => ({
   store: "gs://my-bucket/p",
   pubsub,
@@ -449,17 +464,14 @@ test("a Pub/Sub push that fails the token check is refused", async () => {
     ["missing header", {}],
     ["not a bearer token", { authorization: "Basic abc" }],
     ["not a token", bearer("abc")],
-    [
-      "wrong email",
-      bearer(await token(kid, { email: "other@x.iam.gserviceaccount.com" })),
-      { ...options, pubsub: { audience: AUDIENCE, email: EMAIL } },
-    ],
-    [
-      "unverified email",
-      bearer(await token(kid, { email_verified: false })),
-      { ...options, pubsub: { audience: AUDIENCE, email: EMAIL } },
-    ],
+    ["wrong email", bearer(await token(kid, { email: "other@x.iam.gserviceaccount.com" }))],
+    ["unverified email", bearer(await token(kid, { email_verified: false }))],
     ["no pubsub option", bearer(await token(kid)), { store: options.store, fetch: options.fetch }],
+    [
+      "no service account email configured",
+      bearer(await token(kid)),
+      { ...options, pubsub: { audience: AUDIENCE } as StoreWebhookOptions["pubsub"] },
+    ],
   ];
   for (const [name, headers, own] of cases) {
     await assert.rejects(receiveStoreEvents(post(gcsPush, headers), own ?? options), refused, name);
@@ -533,8 +545,42 @@ test("a body shaped like a signed delivery with fields left out is still checked
     receiveStoreEvents(post(noSubscription), { store: "gs://my-bucket/p" }),
     refused,
   );
-  await assert.rejects(
-    receiveStoreEvents(post(s3Message), options),
-    (e: unknown) => e instanceof StoreError && e.details.reason === "unknown_notification",
+  const unknownNotification = (e: unknown) =>
+    e instanceof StoreError && e.details.reason === "unknown_notification";
+  await assert.rejects(receiveStoreEvents(post(s3Message), options), unknownNotification);
+  // A signed provider's notification dressed as an unsigned one is read by the unsigned readers
+  // alone, so it gives no events without its signature.
+  const served = serve({});
+  const disguised: [unknown, string][] = [
+    [{ eventType: "Microsoft.x", attributes: gcsPush.message.attributes }, "gs://my-bucket/p"],
+    [
+      [{ eventType: "Microsoft.x", Type: "Notification", Message: JSON.stringify(s3Message) }],
+      STORE,
+    ],
+    [[egCreated, s3Message], "az://myaccount/test-container/p"],
+  ];
+  for (const [body, store] of disguised) {
+    await assert.rejects(
+      receiveStoreEvents(post(body), {
+        store,
+        sns: SNS,
+        pubsub: { audience: AUDIENCE, email: EMAIL },
+        fetch: served.fetch,
+      }),
+      unknownNotification,
+      JSON.stringify(body),
+    );
+  }
+  assert.deepEqual(
+    await receiveStoreEvents(
+      post({ "detail-type": "x", source: "aws.s3", Records: s3Message.Records }),
+      options,
+    ),
+    { events: [] },
+  );
+  assert.deepEqual(served.calls, []);
+  assert.deepEqual(
+    readUnsignedStoreEvents([egCreated], { store: "az://myaccount/test-container/p" }),
+    readStoreEvents([egCreated], { store: "az://myaccount/test-container/p" }),
   );
 });

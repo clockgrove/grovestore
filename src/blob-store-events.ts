@@ -46,7 +46,6 @@ interface Target {
 
 type Obj = Record<string, unknown>;
 
-const TID = /^[0-9a-z]{9}-[0-9a-z]{16}$/;
 const HASH_KEY = /^sha256\/([0-9a-f]{64})$/;
 const NAME_KEY = /^metadata\/names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
 const MAX_DEPTH = 8;
@@ -325,10 +324,7 @@ function gather(value: unknown, depth: number): Change[] {
   if (o.Type === "SubscriptionConfirmation" || o.Type === "UnsubscribeConfirmation") return [];
   if (o.Type === "Notification" && "Message" in o)
     return gather(json(field(o, "Message", "An SNS notification"), "An SNS message"), next);
-  if ("detail-type" in o) {
-    if (o.source !== "aws.s3") throw unknown();
-    return eventBridge(o);
-  }
+  if ("detail-type" in o) return pushed(o) as Change[];
   if (Array.isArray(o.messages)) return o.messages.flatMap((item) => gather(item, next));
   if (typeof o.action === "string" && "bucket" in o && "object" in o) return r2(o);
   for (const key of ["Body", "body"]) {
@@ -339,6 +335,17 @@ function gather(value: unknown, depth: number): Change[] {
   if (isObj(o.message) && isObj(o.message.attributes)) return gcs(o.message);
   if (isObj(o.attributes) && ("eventType" in o.attributes || "bucketId" in o.attributes))
     return gcs(o);
+  const changes = pushed(o);
+  if (changes) return changes;
+  throw unknown();
+}
+
+/** Reads an event that a provider delivers unsigned (EventBridge or Event Grid), else undefined. */
+function pushed(o: Obj): Change[] | undefined {
+  if ("detail-type" in o) {
+    if (o.source !== "aws.s3") throw unknown();
+    return eventBridge(o);
+  }
   if (typeof o.eventType === "string" && o.eventType.startsWith("Microsoft."))
     return azure(o, o.eventType, o.eventTime, o.topic);
   if (
@@ -347,7 +354,7 @@ function gather(value: unknown, depth: number): Change[] {
     o.type.startsWith("Microsoft.")
   )
     return azure(o, o.type, o.time, o.source);
-  throw unknown();
+  return undefined;
 }
 
 function classify(change: Change, target: Target): StoreEvent | undefined {
@@ -369,7 +376,7 @@ function classify(change: Change, target: Target): StoreEvent | undefined {
   const hash = HASH_KEY.exec(rest)?.[1];
   if (hash) return { ...base, hash, ...(change.size === undefined ? {} : { size: change.size }) };
   const named = NAME_KEY.exec(rest);
-  if (named && TID.test(named[2] as string)) {
+  if (named) {
     const name = decode(named[1] as string);
     if (name !== undefined) return { ...base, name };
   }
@@ -384,9 +391,31 @@ function classify(change: Change, target: Target): StoreEvent | undefined {
  * `malformed_notification`.
  */
 export function readStoreEvents(notification: unknown, options: StoreEventOptions): StoreEvent[] {
+  return toEvents(gather(notification, 0), options);
+}
+
+/**
+ * Like `readStoreEvents`, but reads only events that providers deliver unsigned: EventBridge
+ * events and Event Grid events, alone or in a list, each by its own reader. Anything else,
+ * including a signed provider's notification however it is wrapped, is `unknown_notification`.
+ * Used by `receiveStoreEvents` for deliveries that carry no signature.
+ */
+export function readUnsignedStoreEvents(
+  notification: unknown,
+  options: StoreEventOptions,
+): StoreEvent[] {
+  const changes = (Array.isArray(notification) ? notification : [notification]).flatMap((item) => {
+    const read = isObj(item) ? pushed(item) : undefined;
+    if (!read) throw unknown();
+    return read;
+  });
+  return toEvents(changes, options);
+}
+
+function toEvents(changes: Change[], options: StoreEventOptions): StoreEvent[] {
   const target = parseStore(options?.store);
   const events: StoreEvent[] = [];
-  for (const change of gather(notification, 0)) {
+  for (const change of changes) {
     const event = classify(change, target);
     if (event) events.push(event);
   }
