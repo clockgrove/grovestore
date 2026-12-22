@@ -279,4 +279,76 @@ describe("file blob store", () => {
     }
     assertFlatMemory(SIZES, peaks);
   });
+
+  describe("abort", () => {
+    const reason = new Error("stop");
+    const leftovers = async (dir: string, hash: string) => {
+      const names = await readdir(join(dir, "sha256")).catch(() => [] as string[]);
+      return names.filter((n) => n === hash || n.endsWith(".tmp"));
+    };
+
+    it("an aborted putStream rejects and leaves no blob or temp file", async () => {
+      const dir = await fresh();
+      const store = await open(dir);
+      const bytes = enc("paused");
+      const hash = sha(bytes);
+      const controller = new AbortController();
+      const source = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(bytes.slice(0, 3));
+        },
+      });
+      const pending = store.putStream(hash, source, {
+        size: bytes.length,
+        signal: controller.signal,
+      });
+      setTimeout(() => controller.abort(reason), 20);
+      await assert.rejects(pending, (e) => e === reason);
+      assert.deepEqual(await leftovers(dir, hash), []);
+    });
+
+    it("an aborted put leaves nothing", async () => {
+      const dir = await fresh();
+      const store = await open(dir);
+      const bytes = new Uint8Array(8 * 1024 * 1024).fill(7);
+      const controller = new AbortController();
+      const pending = store.put(bytes, { signal: controller.signal });
+      controller.abort(reason);
+      await assert.rejects(pending, (e) => e === reason);
+      assert.deepEqual(await leftovers(dir, sha(bytes)), []);
+    });
+
+    it("an aborted getStream errors mid-read", async () => {
+      const dir = await fresh();
+      const store = await open(dir);
+      const bytes = new Uint8Array(4 * 1024 * 1024).fill(1);
+      const hash = await store.put(bytes);
+      const controller = new AbortController();
+      const stream = await store.getStream(hash, { signal: controller.signal });
+      const reader = stream.getReader();
+      await reader.read();
+      controller.abort(reason);
+      await assert.rejects(async () => {
+        for (;;) if ((await reader.read()).done) return;
+      });
+    });
+
+    it("an aborted list ends with the reason", async () => {
+      const store = await open(await fresh());
+      await store.put(enc("a"));
+      await store.put(enc("b"));
+      const controller = new AbortController();
+      const seen: string[] = [];
+      await assert.rejects(
+        async () => {
+          for await (const h of store.list?.({ signal: controller.signal }) ?? []) {
+            seen.push(h);
+            controller.abort(reason);
+          }
+        },
+        (e) => e === reason,
+      );
+      assert.equal(seen.length, 1);
+    });
+  });
 });
