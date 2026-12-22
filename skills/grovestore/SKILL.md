@@ -57,6 +57,8 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 
 `az`, `gs`, `s3` and `file` stores take writes. An `https` store is read only.
 
+A `file` store removes temporary files (`.<hash>.<uuid>.tmp` in `sha256`) more than 1 hour old on a write, which clears a killed writer's leftovers; a running write keeps its file fresh.
+
 Streams are web `ReadableStream`s. `pipeline` from `node:stream/promises` takes one directly as a source. For a Node stream going into `putStream`, use `Readable.toWeb` from `node:stream`. `Readable.fromWeb` may need a cast to the `ReadableStream` type of `node:stream/web` when the DOM types are loaded.
 
 `getRangeUnverified` is not checked against the hash (the name says so); only a whole read is verified. Check that the method exists before calling it. `getStream` can only tell that bytes are wrong at the end, so it errors there instead of closing. Anything written from it is good only after a clean end. Move bytes with `pipeline` from `node:stream/promises`, which passes the error on and destroys the destination, rather than reading chunks and ignoring the failure.
