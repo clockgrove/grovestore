@@ -6,8 +6,8 @@ import {
   createVerify,
   generateKeyPairSync,
 } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { appendFile, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream, renameSync } from "node:fs";
+import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -38,6 +38,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
   const versions = new Map<string, Version>();
   const others = new Map<string, Buffer>();
   let lastGeneration = 0;
+  let lastSession = 0;
   function touch(hash: string, planted: Partial<Version> = {}) {
     versions.set(hash, {
       generation: ++lastGeneration,
@@ -246,7 +247,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         searchParams.get("uploadType") !== "resumable"
       )
         return fail(400);
-      const path = "/session-" + sessions.size;
+      const path = "/session-" + ++lastSession;
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       const raw = Buffer.concat(chunks).toString();
@@ -278,7 +279,8 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       }
       if (req.headers.authorization === "Bearer fixture-2") adc.renewed++;
       if (objects.has(session.hash)) return fail(412, "conditionNotMet");
-      await rename(path, join(dir, session.hash));
+      // Synchronous, so of two uploads that finish together one commits and the other gets the 412.
+      renameSync(path, join(dir, session.hash));
       objects.add(session.hash);
       touch(session.hash, session.cacheControl ? { cacheControl: session.cacheControl } : {});
       stats.writes++;
