@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { type CredentialSource, StoreRegistry } from "../src/blob-store.ts";
-import { s3Adapter } from "../src/blob-store-s3.ts";
+import { type CredentialSource, StoreError, StoreRegistry } from "../src/blob-store.ts";
+import { createS3Adapter, s3Adapter } from "../src/blob-store-s3.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { assertShareExpires, livePrefix, liveSkip, s3RemovePrefix } from "./helpers/live.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
@@ -191,4 +191,105 @@ test("put with refresh makes a held blob newer than a sweep cutoff and keeps its
   const after = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
   assert.equal(after.ContentType, before.ContentType);
   assert.ok((after.LastModified?.getTime() ?? 0) > written);
+});
+
+function resumeData(length: number, seed: number): Uint8Array {
+  const out = new Uint8Array(length);
+  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
+  return out;
+}
+
+const sha256Of = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+test("a paused resumable upload continues with only the missing parts, then a changed file is refused and abandoned, on R2", {
+  skip,
+}, async () => {
+  const transport = (client as S3Client).config.requestHandler;
+  const sent: number[] = [];
+  let pauseAfter = 0;
+  let controller = new AbortController();
+  const open = () =>
+    new StoreRegistry({ builtIns: false })
+      .registerAdapter(
+        createS3Adapter({
+          requestHandler: {
+            async handle(...args: Parameters<typeof transport.handle>) {
+              const answer = await transport.handle(...args);
+              const number = args[0].query?.partNumber;
+              if (args[0].method === "PUT" && number !== undefined) {
+                sent.push(Number(number));
+                if (sent.length === pauseAfter) controller.abort(new Error("paused"));
+              }
+              return answer;
+            },
+          },
+        }),
+      )
+      .registerCredentialSource(fromEnvironment)
+      .open(uriFor("resume"));
+  const pause = async (path: string) => {
+    sent.length = 0;
+    pauseAfter = 1;
+    controller = new AbortController();
+    let token = "";
+    await assert.rejects(
+      (await open()).putFile(path, {
+        partSize: 5 * MiB,
+        signal: controller.signal,
+        onResumeToken: (value) => {
+          token = value;
+        },
+      }),
+      /paused/,
+    );
+    pauseAfter = 0;
+    assert.deepEqual(sent, [1]);
+    JSON.parse(token);
+    assert.ok(!token.includes(process.env.R2_SECRET_ACCESS_KEY as string));
+    return token;
+  };
+
+  const dir = await tempDir("r2-resume");
+  try {
+    const path = join(dir, "file.bin");
+    const bytes = resumeData(11 * MiB, 1);
+    await writeFile(path, bytes);
+    const hash = sha256Of(bytes);
+    const operations = (await (await open()).describe()).operations.put;
+    assert.equal(operations.resumes, true);
+    assert.equal(operations.removesParts, true);
+    const token = await pause(path);
+    assert.equal(await (await open()).has(hash), false);
+
+    sent.length = 0;
+    const store = await open();
+    assert.equal(await store.putFile(path, { resume: token }), hash);
+    assert.deepEqual(sent, [2, 3]);
+    assert.deepEqual(await store.get(hash), bytes);
+
+    const second = resumeData(11 * MiB, 2);
+    await writeFile(path, second);
+    const secondToken = await pause(path);
+    const changed = Uint8Array.from(second);
+    changed[7] = (changed[7] ?? 0) ^ 0xff;
+    await writeFile(path, changed);
+    await assert.rejects(
+      (await open()).putFile(path, { resume: secondToken }),
+      (error) =>
+        error instanceof StoreError &&
+        error.kind === "hash_mismatch" &&
+        error.details.reason === "changed",
+    );
+    assert.equal(await store.has(sha256Of(second)), false);
+    assert.equal(await store.has(sha256Of(changed)), false);
+    await writeFile(path, second);
+    const last = await open();
+    assert.equal(await last.abandonUpload?.(secondToken), true);
+    await assert.rejects(
+      last.putFile(path, { resume: secondToken }),
+      (error) => error instanceof StoreError && error.kind === "not_found",
+    );
+  } finally {
+    await cleanup(dir);
+  }
 });

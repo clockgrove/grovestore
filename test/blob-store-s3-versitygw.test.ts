@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import {
@@ -9,7 +11,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
-import { type CredentialSource, StoreRegistry } from "../src/blob-store.ts";
+import { type CredentialSource, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { createS3Adapter, s3Adapter } from "../src/blob-store-s3.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
@@ -174,4 +176,107 @@ test("versitygw enforces the ETag when a write lands between LIST and DELETE", a
     reason: "changed",
   });
   assert.deepEqual(await store.get(hash), bytes);
+});
+
+function resumeData(length: number, seed: number): Uint8Array {
+  const out = new Uint8Array(length);
+  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
+  return out;
+}
+
+const sha256Of = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+test("a paused resumable upload continues in a new store with only the missing parts, over the wire", async () => {
+  const MIB = 1024 * 1024;
+  const Bucket = "resume";
+  await gateway.bucket(Bucket);
+  const dir = await tempDir("versitygw-resume");
+  try {
+    const transport = client.config.requestHandler;
+    const sent: number[] = [];
+    let pauseAfter = 0;
+    let controller = new AbortController();
+    const open = () =>
+      new StoreRegistry({ builtIns: false })
+        .registerAdapter(
+          createS3Adapter({
+            requestHandler: {
+              async handle(...args: Parameters<typeof transport.handle>) {
+                const answer = await transport.handle(...args);
+                const number = args[0].query?.partNumber;
+                if (args[0].method === "PUT" && number !== undefined) {
+                  sent.push(Number(number));
+                  if (sent.length === pauseAfter) controller.abort(new Error("paused"));
+                }
+                return answer;
+              },
+            },
+          }),
+        )
+        .registerCredentialSource(keySource())
+        .open(uriFor(Bucket, "resume"));
+    const pause = async (path: string) => {
+      sent.length = 0;
+      pauseAfter = 1;
+      controller = new AbortController();
+      let token = "";
+      await assert.rejects(
+        (await open()).putFile(path, {
+          partSize: 5 * MIB,
+          signal: controller.signal,
+          onResumeToken: (value) => {
+            token = value;
+          },
+        }),
+        /paused/,
+      );
+      pauseAfter = 0;
+      assert.deepEqual(sent, [1]);
+      JSON.parse(token);
+      assert.ok(!token.includes(gateway.secretKey));
+      assert.ok(!token.includes(gateway.accessKey));
+      return token;
+    };
+
+    const path = join(dir, "file.bin");
+    const bytes = resumeData(11 * MIB, 1);
+    await writeFile(path, bytes);
+    const hash = sha256Of(bytes);
+    const operations = (await (await open()).describe()).operations.put;
+    assert.equal(operations.resumes, true);
+    assert.equal(operations.removesParts, true);
+    const token = await pause(path);
+    assert.equal(await (await open()).has(hash), false);
+
+    sent.length = 0;
+    const store = await open();
+    assert.equal(await store.putFile(path, { resume: token }), hash);
+    assert.deepEqual(sent, [2, 3]);
+    assert.deepEqual(await store.get(hash), bytes);
+
+    const second = resumeData(11 * MIB, 2);
+    await writeFile(path, second);
+    const secondToken = await pause(path);
+    const changed = Uint8Array.from(second);
+    changed[7] = (changed[7] ?? 0) ^ 0xff;
+    await writeFile(path, changed);
+    await assert.rejects(
+      (await open()).putFile(path, { resume: secondToken }),
+      (error) =>
+        error instanceof StoreError &&
+        error.kind === "hash_mismatch" &&
+        error.details.reason === "changed",
+    );
+    assert.equal(await store.has(sha256Of(second)), false);
+    assert.equal(await store.has(sha256Of(changed)), false);
+    await writeFile(path, second);
+    const last = await open();
+    assert.equal(await last.abandonUpload?.(secondToken), true);
+    await assert.rejects(
+      last.putFile(path, { resume: secondToken }),
+      (error) => error instanceof StoreError && error.kind === "not_found",
+    );
+  } finally {
+    await cleanup(dir);
+  }
 });
