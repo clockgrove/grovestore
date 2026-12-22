@@ -70,7 +70,7 @@ What stays your job:
 
 ## Azure Blob and Google Cloud Storage
 
-Both adapters support `put`, `get`, `has` and `stat`, including streaming and file transfers, and `getRangeUnverified` (`az` asks with `download(offset, count)`, `gs` with `createReadStream({ start, end })`). `stat` reads the blob's properties (`az`: `contentLength`, `lastModified`; `gs`: `size`, `updated`) without downloading it. They publish at `<prefix>/sha256/<hash>` with a create-only condition, so even concurrent writes leave an existing object untouched. Omit the prefix to use `sha256/<hash>`. Leave credentials, query strings and fragments out of the URI.
+Both adapters support `put`, `get`, `has` and `stat`, including streaming and file transfers, and `getRangeUnverified` (`az` asks with `download(offset, count)`, `gs` with `createReadStream({ start, end })`). `stat` reads the blob's properties (`az`: `contentLength`, `lastModified`; `gs`: `size`, `updated`) without downloading it. They publish at `<prefix>/sha256/<hash>` with a create-only condition, so even concurrent writes leave an existing object untouched. Omit the prefix to use `sha256/<hash>`. Leave credentials and fragments out of the URI. `gs` takes no query string; `az` takes one option, `endpoint` (see Azure endpoints).
 
 | Store                          | Install                                    | Credential source answer                                                                                                                               |
 | ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -98,6 +98,19 @@ A credential that cannot sign makes `share` fail `unsupported` with `details.ope
 Opening the store loads only its SDKs. A missing SDK fails `unsupported` with `details.packages` and `details.install`. Supply a [credential source](concepts.md#credential-sources) when opening. No answer fails `unauthenticated` and a wrong kind fails `credential_failed`. Both name the accepted kinds.
 
 For `accountKey`, `sas` and `serviceAccount`, `describe()` reports the supplied identity, defaulting to the Azure account name, `sas` or the service account email. It includes `expiresAt` as a Date when known. For SAS this is the earlier of the token's `se` and the source's `expiresAt` when both are given. Reopen with a fresh credential after expiry.
+
+### Azure endpoints
+
+`az://account/container[/prefix]?endpoint=<url>` sets the account's Blob service URL; the container is appended to it. The default is `https://<account>.blob.core.windows.net`. The account stays the URI host, because it names the account for account-key and SAS signing. `endpoint` is the only option: any other, or an endpoint with a username, password, query or fragment, fails `invalid_input`. A trailing `/` is trimmed, and the endpoint may carry a port and a path. Percent-encoding the value is optional.
+
+| Service                             | URI                                                                                      |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| Azure Government                    | `az://account/container/media?endpoint=https://account.blob.core.usgovcloudapi.net`      |
+| Azure China                         | `az://account/container/media?endpoint=https://account.blob.core.chinacloudapi.cn`       |
+| Custom domain                       | `az://account/container/media?endpoint=https://files.example.com`                        |
+| Azurite (emulator, account in path) | `az://devstoreaccount1/container/media?endpoint=http://127.0.0.1:10000/devstoreaccount1` |
+
+The endpoint must be `https`. Plain `http` is accepted only for a loopback host (`localhost`, an IPv4 address in `127.0.0.0/8`, or `[::1]`); any other `http` host fails `invalid_input`. For Azurite use `{ kind: "accountKey", accountKey }` with the emulator's well-known `devstoreaccount1` key. `share` links are built on the endpoint. For `{ kind: "identity" }` in a sovereign cloud, `@azure/identity` takes its authority host from `AZURE_AUTHORITY_HOST`.
 
 ### Azure list, remove and share
 
