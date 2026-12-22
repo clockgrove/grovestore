@@ -3,6 +3,7 @@
 ## Contents
 
 - [URIs and packages](#uris-and-packages)
+- [R2 binding in a Worker](#r2-binding-in-a-worker)
 - [Credential sources](#credential-sources)
 - [Which answer to give](#which-answer-to-give)
 - [Resumable uploads](#resumable-uploads)
@@ -33,6 +34,17 @@ Install the SDK for the store:
 - `gs`: `npm install @google-cloud/storage@^9.1.0`
 
 If the installed GroveStore wants other versions, `error.details.install` says so. Prefer it to this list.
+
+## R2 binding in a Worker
+
+`createR2Adapter(env.BUCKET)` builds an `r2` adapter over a Worker's R2 binding, which needs no S3 keys and no credential source. Pass it in `adapters: [...]` to `openBlobStore` or `registerAdapter`; it is not registered by default. The URI is `r2://<label>/<prefix>`: the label shows in errors and `describe()`, the binding decides the bucket, and the prefix is optional. Blobs are at `<prefix>/sha256/<hash>`, as in `s3`, so an `s3` store over the same bucket and prefix reads them.
+
+- Writes never overwrite a held blob; a held blob of another size fails `hash_mismatch`.
+- `removeIf` briefly puts a 16-byte removal marker on the object; reads and listings ignore it, and an `s3` store may see it for a few milliseconds.
+- `share` and `uploadLink` are unsupported: a binding cannot presign. Use an `s3` store with R2 keys for links.
+- A blob is at most 5 GiB (`unsupported` above). A Worker has 128 MB of memory and a request body is at most 100 MB (Free, Pro), 200 MB (Business) or 500 MB (Enterprise): `putStream` large files and serve with `getStream`.
+
+Full example: https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#r2-an-r2-binding-in-a-worker
 
 ## Credential sources
 

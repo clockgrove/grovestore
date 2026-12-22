@@ -13,6 +13,18 @@ export {
   StoreError,
   StoreRegistry,
 } from "./blob-store.ts";
+export { openFiles } from "./blob-store-files.ts";
+export type {
+  EraseResult,
+  FileEntry,
+  FilePutOptions,
+  FileQuery,
+  FileRef,
+  FileStore,
+  EraseOptions,
+  SweepFinding,
+  SweepOptions,
+} from "./blob-store-files.ts";
 export type {
   AdapterContext,
   AuthKind,
@@ -71,9 +83,30 @@ export type {
 // Keep the SDK transport types out of the public declaration graph.
 export const azAdapter: StoreAdapter = azure;
 export const gsAdapter: StoreAdapter = google;
+export {
+  DEFAULT_BULK_CONCURRENCY,
+  getFiles,
+  hasMany,
+  putFiles,
+  removeMany,
+  runMany,
+} from "./blob-store-bulk.ts";
+export type {
+  BulkInputs,
+  BulkOptions,
+  BulkResult,
+  BulkWorkOptions,
+  FileTarget,
+  HashInput,
+  PutFilesOptions,
+  RemoveManyOptions,
+  RemoveTarget,
+} from "./blob-store-bulk.ts";
 export { fileAdapter } from "./blob-store-file.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
 export { memoryAdapter } from "./blob-store-memory.ts";
+export { createR2Adapter } from "./blob-store-r2.ts";
+export type { R2BucketBinding } from "./blob-store-r2.ts";
 export {
   createS3Adapter,
   s3Adapter,

@@ -397,6 +397,33 @@ export interface BlobStore {
   uploadLink?(hash: string, options: UploadLinkOptions): Promise<UploadLink>;
 }
 
+/** One page of a record listing. */
+export interface RecordPage {
+  /** Keys that start with the prefix, ascending (UTF-16 code unit order = byte order for these keys), relative to `metadata/`. */
+  keys: string[];
+  /** Pass back as `cursor` for the next page; absent on the last page. */
+  cursor?: string;
+}
+export interface RecordListOptions extends CallOptions {
+  /** From the previous page. */
+  cursor?: string;
+  /** Only keys greater than this one; used with the first page only. */
+  after?: string;
+  /** At most this many keys on the page (the backend may return fewer); default and cap: the backend's own page, at most 1000. */
+  limit?: number;
+}
+/** Small objects an adapter keeps under `metadata/`, beside `sha256/`, for openFiles. Keys are relative, `/`-separated, made of [a-z0-9._~@/-], no empty, `.` or `..` part. Every method is one request (one page for list). */
+export interface RecordStore {
+  /** The longest key, in UTF-8 bytes, the backend keeps under its own prefix; absent when it sets no limit. */
+  maxKeyLength?: number;
+  put(key: string, bytes: Uint8Array, options?: CallOptions): Promise<void>;
+  /** undefined when the key is absent. */
+  get(key: string, options?: CallOptions): Promise<Uint8Array | undefined>;
+  list(prefix: string, options?: RecordListOptions): Promise<RecordPage>;
+  /** Absent is not an error. */
+  remove(key: string, options?: CallOptions): Promise<void>;
+}
+
 /** What an adapter returns from open(); the registry wraps it into a BlobStore. */
 export interface StoreBackend {
   describe(options?: CallOptions): Promise<{
@@ -446,6 +473,8 @@ export interface StoreBackend {
   resumesList?: boolean;
   /** Resumable uploads; without it putFile refuses onResumeToken and resume with unsupported. */
   parts?: PartUpload;
+  /** Present when the adapter can keep records; openFiles needs it. */
+  records?: RecordStore;
   /** Set when share signs contentType and contentDisposition into its links; without it the store refuses those options with unsupported. */
   shareResponseHeaders?: boolean;
 }
@@ -900,11 +929,15 @@ export const bytesStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
     },
   });
 
-export async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+export async function collect(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   let length = 0;
   const reader = stream.getReader();
   for (;;) {
+    signal?.throwIfAborted();
     const { done, value } = await reader.read();
     if (done) break;
     parts.push(value);
@@ -1236,6 +1269,11 @@ export function usePlatform(next: { adapters: () => StoreAdapter[]; files?: Loca
   platform = next;
 }
 
+/** Whether this runtime has a file system for putFile, getFile and a put of a stream; the suite skips their checks without one. */
+export function hasLocalFiles(): boolean {
+  return platform.files !== undefined;
+}
+
 function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
   if (!platform.files) {
     throw new StoreError(
@@ -1258,6 +1296,26 @@ type Sender = (
 ) => Promise<void>;
 
 const senders = new WeakMap<object, Sender>();
+const recordStores = new WeakMap<object, RecordStore>();
+
+/** Internal, not exported by the package: the records a store's backend keeps, when it keeps any. */
+export function recordsOf(store: object): RecordStore | undefined {
+  return recordStores.get(store);
+}
+
+const RECORD_KEY = /^[a-z0-9._~@-]+(?:\/[a-z0-9._~@-]+)*$/;
+
+function checkRecordKey(key: unknown, what = "key"): void {
+  const ok =
+    typeof key === "string" &&
+    RECORD_KEY.test(key) &&
+    key.split("/").every((part) => part !== "." && part !== "..");
+  if (!ok) {
+    throw new StoreError("invalid_input", `The record ${what} is not valid`, {
+      details: { [what]: key },
+    });
+  }
+}
 
 /** Internal, not exported by the package: sends the bytes `open` reads, each time the backend asks for them, verified against hash and size. */
 export async function sendReopenable(
@@ -2430,6 +2488,36 @@ function wrapBackendAsStore(
         learn("upload", () => guarded(() => uploadLink.call(backend, hash, options))),
       );
     };
+  }
+  const records = backend.records;
+  if (records) {
+    recordStores.set(store, {
+      ...(records.maxKeyLength === undefined ? {} : { maxKeyLength: records.maxKeyLength }),
+      async put(key, bytes, options) {
+        throwIfAborted(options?.signal);
+        checkRecordKey(key);
+        requireWrite();
+        await raceAbort(options?.signal, () => guarded(() => records.put(key, bytes, options)));
+      },
+      async get(key, options) {
+        throwIfAborted(options?.signal);
+        checkRecordKey(key);
+        return raceAbort(options?.signal, () => guarded(() => records.get(key, options)));
+      },
+      async list(prefix, options) {
+        throwIfAborted(options?.signal);
+        if (prefix !== "")
+          checkRecordKey(prefix.endsWith("/") ? prefix.slice(0, -1) : prefix, "prefix");
+        if (options?.after !== undefined) checkRecordKey(options.after, "after");
+        return raceAbort(options?.signal, () => guarded(() => records.list(prefix, options)));
+      },
+      async remove(key, options) {
+        throwIfAborted(options?.signal);
+        checkRecordKey(key);
+        requireWrite();
+        await raceAbort(options?.signal, () => guarded(() => records.remove(key, options)));
+      },
+    });
   }
   if (observer) {
     observeStore(store, scheme, observer);

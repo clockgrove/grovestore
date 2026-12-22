@@ -74,7 +74,8 @@ export async function azStub(
   const transport: IHttpClient = {
     async sendRequest(request) {
       const url = new URL(request.url);
-      const key = url.pathname;
+      // Azure decodes the blob name in the path, as listings and prefixes show it.
+      const key = decodeURIComponent(url.pathname);
       const headers = request.headers.clone();
       state.auth = headers.get("authorization") ?? "";
       state.sig = url.searchParams.get("sig") ?? "";
@@ -204,6 +205,15 @@ export async function azStub(
           const data = Buffer.concat(parts);
           staged.set(`${key}\0${url.searchParams.get("blockid") ?? ""}`, await save(data));
           state.received += data.length;
+        } else if (!url.searchParams.get("comp") && headers.get("x-ms-blob-type") === "BlockBlob") {
+          const parts: Buffer[] = [];
+          if (body instanceof Uint8Array || typeof body === "string") parts.push(Buffer.from(body));
+          else
+            for await (const part of body as AsyncIterable<Buffer>) parts.push(Buffer.from(part));
+          const data = Buffer.concat(parts);
+          objects.set(key, [await save(data)]);
+          stamp(key);
+          state.received += data.length;
         } else {
           if (state.onCommit?.(state.auth)) {
             if (state.authenticationErrorDetail)
@@ -309,7 +319,7 @@ export async function azStub(
       );
     }
     if (!signed) return new Response(null, { status: 403 });
-    const blocks = objects.get(url.pathname);
+    const blocks = objects.get(decodeURIComponent(url.pathname));
     if (!blocks) return new Response(null, { status: 404 });
     const parts: Uint8Array[] = [];
     for await (const chunk of read(blocks)) parts.push(chunk);

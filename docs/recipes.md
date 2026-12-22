@@ -3,6 +3,7 @@
 Task-sized examples. Each one is a complete program in TypeScript: save it as `recipe.mts` and run `node recipe.mts` (Node runs TypeScript directly). The `s3://` recipes need the AWS SDK peer dependencies and the `R2_*` environment variables from [Move from a folder to a bucket](../README.md#move-from-a-folder-to-a-bucket).
 
 - [Copy every blob to another store](#copy-every-blob-to-another-store)
+- [Sweep blobs no record uses](#sweep-blobs-no-record-uses)
 - [Read through a local cache](#read-through-a-local-cache)
 - [Accept an upload that names its hash](#accept-an-upload-that-names-its-hash)
 - [Pass a blob between tools](#pass-a-blob-between-tools)
@@ -10,6 +11,7 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 - [Serve blobs through a CDN](#serve-blobs-through-a-cdn)
 - [Show what a scoped key permits](#show-what-a-scoped-key-permits)
 - [Find what changed since the last pass](#find-what-changed-since-the-last-pass)
+- [Collect what several subagents saved under one name](#collect-what-several-subagents-saved-under-one-name)
 - [Read part of a blob](#read-part-of-a-blob)
 - [Show transfer progress](#show-transfer-progress)
 - [Put a deadline on a call](#put-a-deadline-on-a-call)
@@ -19,11 +21,11 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 
 ## Copy every blob to another store
 
-Mirror a local folder into a bucket. Each blob streams from one store to the other with no temporary file, so memory stays flat for large blobs and nothing is written to disk. `has` skips blobs the target already holds, and `stat` gives `putStream` the size without reading the blob. Both ends verify the hash. To show progress against a total, sum the `size` of each `listEntries()` entry first, where the store offers it.
+Mirror a local folder into a bucket. Each blob streams from one store to the other with no temporary file, so memory stays flat for large blobs and nothing is written to disk. `hasMany` asks the target about every hash in the listing and finds the missing blobs, `runMany` copies them several at a time (eight by default), and `stat` gives `putStream` the size without reading the blob. Both ends verify the hash. To show progress against a total, sum the `size` of each `listEntries()` entry first, where the store offers it.
 
 ```ts
 import { pathToFileURL } from "node:url";
-import { openBlobStore } from "@clockgrove/grovestore";
+import { hasMany, openBlobStore, runMany } from "@clockgrove/grovestore";
 import type { BlobStore, CredentialSource } from "@clockgrove/grovestore";
 
 const fromEnvironment: CredentialSource = {
@@ -35,13 +37,24 @@ const fromEnvironment: CredentialSource = {
   },
 };
 
+async function* missingFrom(target: BlobStore, hashes: AsyncIterable<string>) {
+  for await (const found of hasMany(target, hashes)) {
+    if (!found.ok) throw found.error;
+    if (!found.value) yield found.input as string;
+  }
+}
+
 async function copyAll(source: BlobStore, target: BlobStore): Promise<number> {
   if (!source.list) throw new Error(`${source.uri} cannot list its blobs`);
   let copied = 0;
-  for await (const hash of source.list()) {
-    if (await target.has(hash)) continue;
-    const { size } = await source.stat(hash);
-    await target.putStream(hash, await source.getStream(hash), { size });
+  for await (const result of runMany(
+    missingFrom(target, source.list()),
+    async (hash, { signal }) => {
+      const { size } = await source.stat(hash, { signal });
+      await target.putStream(hash, await source.getStream(hash, { signal }), { size, signal });
+    },
+  )) {
+    if (!result.ok) throw result.error;
     copied++;
   }
   return copied;
@@ -59,6 +72,50 @@ console.log(await copyAll(local, bucket)); // 0
 ```
 
 For small blobs, `await target.put(await source.get(hash))` is the in-memory version.
+
+## Sweep blobs no record uses
+
+Remove the blobs your records no longer name, without racing an upload. `listEntries()` goes straight into an async generator that drops every referenced hash, and `removeMany` removes the rest several at a time. The `notWrittenAfter` condition keeps any blob written after the cutoff, so an upload that lands between the listing and the delete survives. Each result says whether the blob was removed or kept.
+
+```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { openBlobStore, removeMany } from "@clockgrove/grovestore";
+import type { StoreEntry } from "@clockgrove/grovestore";
+
+const dir = await mkdtemp(join(tmpdir(), "grovestore-"));
+const store = await openBlobStore(pathToFileURL(dir).href);
+if (!store.listEntries || !store.removeIf) throw new Error(`${store.uri} cannot be swept`);
+
+const kept = await store.put("still referenced");
+const orphan = await store.put("orphan");
+await store.put("abandoned");
+const referenced = new Set([kept]); // from the app's database
+
+const graceMs = 0; // in production, longer than the slowest upload: a day, say
+const cutoff = Date.now() - graceMs;
+await new Promise((resolve) => setTimeout(resolve, 50));
+// An upload reuses the orphan before its record is saved; refresh makes its write time current.
+await store.put("orphan", { refresh: true });
+
+async function* unreferenced(entries: AsyncIterable<StoreEntry>) {
+  for await (const { hash } of entries) if (!referenced.has(hash)) yield hash;
+}
+
+const removed: string[] = [];
+for await (const result of removeMany(store, unreferenced(store.listEntries()), {
+  condition: { notWrittenAfter: cutoff },
+})) {
+  if (!result.ok) throw result.error;
+  if (result.value.status === "removed") removed.push(result.input as string);
+}
+console.log(removed.length, removed.includes(orphan)); // 1 false
+console.log(await store.has(kept)); // true
+```
+
+A failed removal comes back as a result with `ok: false` and does not stop the sweep; pass `stopOnError: true` to stop at the first one. To cap a sweep's time, pass `signal: AbortSignal.timeout(ms)`.
 
 ## Read through a local cache
 
@@ -489,6 +546,37 @@ console.log(await pass(store, dir)); // added 0 removed 0 rewritten 0
 ```
 
 A new hash can sort anywhere, so `after` resumes an interrupted pass; it does not find new blobs on its own. Each pass reads the whole listing and no blob. S3 and GCS return up to 1,000 names per request and Azure up to 5,000, so a pass over 1,000,000 blobs is about 1,000 list requests on S3 or GCS and 200 on Azure. A `file` pass is one directory read plus one stat per blob for `listEntries`: 6.2 s for 200,000 blobs. On the cloud stores memory stays at one entry at a time, because the snapshot is streamed; a `file` store holds the names after `after` while it sorts them, about 230 bytes each ([measured](adapters.md#file-a-local-folder)). Check `(await store.describe()).operations.list.resumes` before relying on `after`.
+
+## Collect what several subagents saved under one name
+
+Each subagent saves its result as `reports/summary.md`. No save replaces another, so the reader lists them all with `byName` and reads each by id. It does not ask for the latest: with writers running at once, "latest" would drop all but one result. Each writer keeps the `id` that `put` returned.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const files = openFiles(store);
+
+const subagents = ["north", "south", "east"];
+await Promise.all(
+  subagents.map((area) =>
+    files.put(`summary of ${area}`, {
+      name: "reports/summary.md",
+      contentType: "text/markdown",
+      metadata: { area },
+    }),
+  ),
+);
+
+const saved = await files.byName("reports/summary.md");
+const texts: string[] = [];
+for (const { id } of saved) {
+  const entry = await files.get(id);
+  texts.push(await store.blob(entry.hash).text());
+}
+console.log(saved.length); // 3
+console.log(texts.sort().join(", ")); // summary of east, summary of north, summary of south
+```
 
 ## Read part of a blob
 

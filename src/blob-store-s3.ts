@@ -6,6 +6,7 @@ import type {
   CredentialKind,
   ByteRange,
   RangeRead,
+  RecordStore,
   StoreAdapter,
   StoreBackend,
   StoreErrorKind,
@@ -1200,8 +1201,84 @@ async function openBackend(
     abandon: (hash, id, { signal } = {}) => abortUpload(hash, id, signal),
   };
 
+  const metadataPrefix = prefix === "" ? "metadata/" : `${prefix}/metadata/`;
+  const records: RecordStore = {
+    maxKeyLength: 1024 - new TextEncoder().encode(metadataPrefix).byteLength,
+    async put(key, bytes, { signal } = {}) {
+      try {
+        await client.send(
+          new sdk.s3.PutObjectCommand({ Bucket: bucket, Key: metadataPrefix + key, Body: bytes }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw fail(error, "put", false, signal);
+      }
+    },
+    async get(key, { signal } = {}) {
+      try {
+        const out = await client.send(
+          new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: metadataPrefix + key }),
+          { abortSignal: signal },
+        );
+        return out.Body === undefined
+          ? new Uint8Array()
+          : await collect(timedBody(out.Body, signal));
+      } catch (error) {
+        if (error instanceof StoreError || signal?.aborted) throw error;
+        if (statusOf(error) === 404 || (error as { name?: string } | null)?.name === "NoSuchKey")
+          return undefined;
+        throw fail(error, "get", false, signal);
+      }
+    },
+    async list(keyPrefix, { cursor, after, limit, signal } = {}) {
+      signal?.throwIfAborted();
+      let page: import("@aws-sdk/client-s3").ListObjectsV2CommandOutput;
+      try {
+        page = await client.send(
+          new sdk.s3.ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: metadataPrefix + keyPrefix,
+            MaxKeys: Math.min(limit ?? 1000, 1000),
+            ...(cursor !== undefined
+              ? { ContinuationToken: cursor }
+              : after !== undefined
+                ? { StartAfter: metadataPrefix + after }
+                : {}),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw fail(error, "list", false, signal);
+      }
+      const keys: string[] = [];
+      for (const item of page.Contents ?? []) {
+        const name = item.Key?.slice(metadataPrefix.length);
+        if (name === undefined) continue;
+        keys.push(name);
+      }
+      return {
+        keys,
+        ...(page.IsTruncated && page.NextContinuationToken !== undefined
+          ? { cursor: page.NextContinuationToken }
+          : {}),
+      };
+    },
+    async remove(key, { signal } = {}) {
+      try {
+        await client.send(
+          new sdk.s3.DeleteObjectCommand({ Bucket: bucket, Key: metadataPrefix + key }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        throw fail(error, "remove", false, signal);
+      }
+    },
+  };
+
   return {
     parts,
+    // Directory buckets list keys out of order and take no StartAfter, so they keep no records.
+    ...(directoryBucket ? {} : { records }),
     shareMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     uploadMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     // Directory buckets list keys out of order and take no StartAfter, so `after` is unsupported there.

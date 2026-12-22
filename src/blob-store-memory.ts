@@ -2,9 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   checkRemoveCondition,
   type CallOptions,
+  type ListOptions,
   type OperationReport,
   type PartUpload,
   type StoredPart,
+  type RecordStore,
   type StoreAdapter,
   type StoreBackend,
   StoreError,
@@ -47,10 +49,47 @@ function openMemory(): StoreBackend {
     });
   };
 
-  async function* list(options?: CallOptions) {
+  const recordMap = new Map<string, Uint8Array>();
+  let sortedKeys: string[] | undefined;
+  const records: RecordStore = {
+    async put(key, bytes, options) {
+      options?.signal?.throwIfAborted();
+      if (!recordMap.has(key)) sortedKeys = undefined;
+      recordMap.set(key, bytes.slice());
+    },
+    async get(key, options) {
+      options?.signal?.throwIfAborted();
+      return recordMap.get(key)?.slice();
+    },
+    async list(prefix, options) {
+      options?.signal?.throwIfAborted();
+      sortedKeys ??= [...recordMap.keys()].sort();
+      const limit = Math.max(1, Math.min(options?.limit ?? 1000, 1000));
+      const from = options?.cursor ?? options?.after;
+      const keys: string[] = [];
+      let more = false;
+      for (const key of sortedKeys) {
+        if (!key.startsWith(prefix) || (from !== undefined && key <= from)) continue;
+        if (keys.length === limit) {
+          more = true;
+          break;
+        }
+        keys.push(key);
+      }
+      return more ? { keys, cursor: keys[keys.length - 1] } : { keys };
+    },
+    async remove(key, options) {
+      options?.signal?.throwIfAborted();
+      if (recordMap.delete(key)) sortedKeys = undefined;
+    },
+  };
+
+  async function* list(options?: ListOptions) {
     const signal = options?.signal;
     signal?.throwIfAborted();
+    const after = options?.after;
     for (const hash of [...blobs.keys()].sort()) {
+      if (after !== undefined && hash <= after) continue;
       signal?.throwIfAborted();
       yield hash;
     }
@@ -117,6 +156,8 @@ function openMemory(): StoreBackend {
 
   return {
     parts,
+    records,
+    resumesList: true,
     async describe(options) {
       options?.signal?.throwIfAborted();
       const report: OperationReport = { state: "allowed", learnedBy: "probe" };
@@ -184,7 +225,7 @@ function openMemory(): StoreBackend {
     },
     list,
     remove,
-    async *listEntries(options) {
+    async *listEntries(options?: ListOptions) {
       for await (const hash of list(options)) {
         const blob = blobs.get(hash);
         if (blob) yield { hash, identity: { ...blob.identity }, size: blob.bytes.length };

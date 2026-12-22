@@ -35,6 +35,7 @@ import {
   StoreError,
   type StoreOperation,
 } from "./blob-store.ts";
+import type { RecordListOptions, RecordPage, RecordStore } from "./blob-store-core.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
 const TEMP_NAME =
@@ -356,7 +357,151 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     return (await observeSized(hash, signal))?.identity;
   }
 
+  const metaDir = join(root, "metadata");
+  /** Keys under hashes/ start with a 64-hex hash; on disk they fan out by its first four digits
+   * (hashes/ab/cd/abcd…/), so no folder a listing reads grows with the number of hashes. */
+  const pathOf = (key: string) => {
+    const parts = key.split("/");
+    if (parts[0] === "hashes" && (parts[1]?.length ?? 0) >= 4) {
+      const hash = parts[1] as string;
+      parts.splice(1, 0, hash.slice(0, 2), hash.slice(2, 4));
+    }
+    return join(metaDir, ...parts);
+  };
+  const missing = (error: unknown) => codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR";
+  const recordFailure = (error: unknown, key: string, signal?: AbortSignal) => {
+    if (signal?.aborted) return signal.reason;
+    if (error instanceof StoreError) return error;
+    const code = codeOf(error);
+    if (code === "EACCES" || code === "EPERM") return mapError(error, { key });
+    return new StoreError("unavailable", "The store folder could not be used", {
+      details: { key, code },
+      cause: error,
+    });
+  };
+
+  /** Visits keys under `base` in ascending key order, pushing those that match until `want` are held. */
+  async function walk(
+    base: string,
+    rel: string,
+    match: { prefix: string; from: string | undefined; want: number },
+    out: string[],
+    signal?: AbortSignal,
+    fanned = "",
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    let entries;
+    try {
+      entries = await readdir(base, { withFileTypes: true });
+    } catch (error) {
+      if (missing(error)) return;
+      throw error;
+    }
+    const ordered = entries
+      .filter((entry) => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isFile()))
+      .map((entry) => ({ entry, order: entry.isDirectory() ? `${entry.name}/` : entry.name }))
+      .sort((x, y) => (x.order < y.order ? -1 : x.order > y.order ? 1 : 0));
+    const { prefix, from } = match;
+    if (rel === "hashes/" && fanned.length < 4) {
+      // A fan-out folder: every key below starts with rel + fanned + its two digits.
+      for (const { entry } of ordered) {
+        if (out.length >= match.want) return;
+        if (!entry.isDirectory() || entry.name.length !== 2) continue;
+        const lead = rel + fanned + entry.name;
+        if (!lead.startsWith(prefix) && !prefix.startsWith(lead)) continue;
+        if (from !== undefined && from > lead && !from.startsWith(lead)) continue;
+        await walk(join(base, entry.name), rel, match, out, signal, fanned + entry.name);
+      }
+      return;
+    }
+    for (const { entry, order } of ordered) {
+      if (out.length >= match.want) return;
+      const key = rel + order;
+      if (entry.isDirectory()) {
+        if (!key.startsWith(prefix) && !prefix.startsWith(key)) continue;
+        if (from !== undefined && from >= key && !from.startsWith(key)) continue;
+        await walk(join(base, entry.name), key, match, out, signal);
+      } else if (key.startsWith(prefix) && (from === undefined || key > from)) {
+        out.push(key);
+      }
+    }
+  }
+
+  const records: RecordStore = {
+    async put(key, bytes, options) {
+      const signal = options?.signal;
+      const target = pathOf(key);
+      const temp = join(dirname(target), `.${randomUUID()}.tmp`);
+      try {
+        for (let attempt = 0; ; attempt++) {
+          signal?.throwIfAborted();
+          await mkdir(dirname(target), { recursive: true });
+          try {
+            await writeFile(temp, bytes, { flag: "wx", flush: true, signal });
+            signal?.throwIfAborted();
+            await fsp.rename(temp, target);
+            break;
+          } catch (error) {
+            if (codeOf(error) !== "ENOENT" || attempt > 0) throw error;
+          }
+        }
+        signal?.throwIfAborted();
+        await syncFolder(dirname(target));
+      } catch (error) {
+        await rm(temp, { force: true }).catch(() => {});
+        throw recordFailure(error, key, signal);
+      }
+    },
+    async get(key, options) {
+      const signal = options?.signal;
+      try {
+        signal?.throwIfAborted();
+        return new Uint8Array(await readFile(pathOf(key), { signal }));
+      } catch (error) {
+        if (missing(error)) return undefined;
+        throw recordFailure(error, key, signal);
+      }
+    },
+    async list(prefix, options?: RecordListOptions): Promise<RecordPage> {
+      const signal = options?.signal;
+      const limit = Math.min(options?.limit ?? 1000, 1000);
+      const from = options?.cursor ?? options?.after;
+      const slash = prefix.lastIndexOf("/");
+      const head = prefix.slice(0, slash + 1);
+      const size = Math.max(limit, 0);
+      const found: string[] = [];
+      if (size > 0) {
+        try {
+          await walk(
+            head ? pathOf(head.slice(0, -1)) : metaDir,
+            head,
+            { prefix, from, want: size + 1 },
+            found,
+            signal,
+          );
+        } catch (error) {
+          throw recordFailure(error, prefix, signal);
+        }
+      }
+      const page = found.slice(0, size);
+      return found.length > page.length
+        ? { keys: page, cursor: page[page.length - 1] }
+        : { keys: page };
+    },
+    async remove(key, options) {
+      const signal = options?.signal;
+      try {
+        signal?.throwIfAborted();
+        await fsp.unlink(pathOf(key));
+      } catch (error) {
+        if (missing(error)) return;
+        throw recordFailure(error, key, signal);
+      }
+    },
+  };
+
   return {
+    records,
     async describe(options) {
       options?.signal?.throwIfAborted();
       const read = await probe(dir, constants.R_OK | constants.X_OK);
