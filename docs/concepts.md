@@ -18,15 +18,16 @@ Other tools often write a hash as `sha256:<hex>`. [`parseHash`](reference.md#par
 
 A store is a place that holds blobs. You open one by URI, and the URI's scheme picks the adapter that serves it:
 
-| URI                                                                        | Store                         |
-| -------------------------------------------------------------------------- | ----------------------------- |
-| `file:///srv/media`                                                        | a local folder                |
-| `memory:`                                                                  | the process's memory          |
-| `https://cdn.example.com/media`                                            | a web host, read only         |
-| `az://account/container/media`                                             | an Azure container and prefix |
-| `gs://my-bucket/media`                                                     | a GCS bucket and prefix       |
-| `s3://my-bucket/media?region=us-east-1`                                    | an AWS S3 bucket and prefix   |
-| `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com` | a Cloudflare R2 bucket        |
+| URI                                                                        | Store                          |
+| -------------------------------------------------------------------------- | ------------------------------ |
+| `file:///srv/media`                                                        | a local folder                 |
+| `memory:`                                                                  | the process's memory           |
+| `https://cdn.example.com/media`                                            | a web host, read only          |
+| `az://account/container/media`                                             | an Azure container and prefix  |
+| `gs://my-bucket/media`                                                     | a GCS bucket and prefix        |
+| `vercel-blob://store_id/media`                                             | a Vercel Blob store and prefix |
+| `s3://my-bucket/media?region=us-east-1`                                    | an AWS S3 bucket and prefix    |
+| `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com` | a Cloudflare R2 bucket         |
 
 Each store keeps a blob at `<base>/sha256/<hash>`, so one layout serves every built-in adapter. A scheme with no adapter fails `unknown_scheme`, and the error lists the schemes that are available.
 
@@ -283,13 +284,13 @@ A source is a `name` and a `resolve(request)` function:
 
 - `request` carries the store's `scheme` and `uri` (without credentials), `accepts` (the credential kinds the adapter can use, in its order of preference) and `operations` (what the adapter means to do with it).
 - `resolve` returns one answer, or `undefined` to pass to the next source:
-  - `{ kind: "bearer", token, identity?, expiresAt?, operations? }`
+  - `{ kind: "bearer", token, identity?, expiresAt?, operations? }` (also the read-write token for Vercel Blob)
   - `{ kind: "basic", username, password, identity?, operations? }`
   - `{ kind: "accountKey", accountKey, expiresAt?, identity?, operations? }` for Azure
   - `{ kind: "serviceAccount", projectId, clientEmail, privateKey, expiresAt?, identity?, operations? }` for GCS
   - `{ kind: "sas", token, expiresAt?, identity?, operations? }` for Azure
   - `{ kind: "profile", profile, identity?, operations? }` for S3
-  - `{ kind: "identity", identity?, operations? }` for S3, Azure or GCS
+  - `{ kind: "identity", identity?, operations? }` for S3, Azure, GCS or Vercel Blob
   - `{ kind: "key", id, secret, sessionToken?, expiresAt?, identity?, operations? }`
 
 Sources are asked in the order you list them, and the first answer wins.
@@ -300,18 +301,19 @@ Sources are asked in the order you list them, and the first answer wins.
 - `operations` in an answer tells `describe()` which operations the credential permits (see [Scoped keys](recipes.md#show-what-a-scoped-key-permits)).
 - `expiresAt` gives the credential expiry. Reopen an `az` or `gs` store with a fresh credential when its `accountKey`, `serviceAccount` or `sas` answer expires. The `s3` adapter asks its sources for a fresh key once the held one lapses.
 
-What no answer means is up to the adapter. `az`, `gs` and `s3` fail `unauthenticated` when they open; `https` never asks and never sends a credential; `file` and `memory` never ask.
+What no answer means is up to the adapter. `az`, `gs`, `s3` and `vercel-blob` fail `unauthenticated` when they open; `https` never asks and never sends a credential; `file` and `memory` never ask.
 
 ### Profiles and platform identities
 
 Install the [storage SDK](adapters.md) for your store and the additional optional peer below. GroveStore loads the extra package only for these answers. A missing package fails `unsupported` with its name, version range and install command.
 
-| Scheme | What to return from `resolve`                 | SDK credential source                                              | Additional install                                       |
-| ------ | --------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
-| `s3`   | `{ kind: "profile", profile: "development" }` | Named AWS profile, such as a signed-in IAM Identity Center profile | `npm install @aws-sdk/credential-provider-ini@^3.974.2`  |
-| `s3`   | `{ kind: "identity" }`                        | AWS default credential provider chain                              | `npm install @aws-sdk/credential-provider-node@^3.973.2` |
-| `az`   | `{ kind: "identity" }`                        | Azure `DefaultAzureCredential`                                     | `npm install @azure/identity@^4.14.1`                    |
-| `gs`   | `{ kind: "identity" }`                        | Google Application Default Credentials                             | `npm install google-auth-library@^11.4.1`                |
+| Scheme        | What to return from `resolve`                 | SDK credential source                                              | Additional install                                       |
+| ------------- | --------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
+| `s3`          | `{ kind: "profile", profile: "development" }` | Named AWS profile, such as a signed-in IAM Identity Center profile | `npm install @aws-sdk/credential-provider-ini@^3.974.2`  |
+| `s3`          | `{ kind: "identity" }`                        | AWS default credential provider chain                              | `npm install @aws-sdk/credential-provider-node@^3.973.2` |
+| `az`          | `{ kind: "identity" }`                        | Azure `DefaultAzureCredential`                                     | `npm install @azure/identity@^4.14.1`                    |
+| `gs`          | `{ kind: "identity" }`                        | Google Application Default Credentials                             | `npm install google-auth-library@^11.4.1`                |
+| `vercel-blob` | `{ kind: "identity" }`                        | Vercel OIDC token (`VERCEL_OIDC_TOKEN`)                            | none; `@vercel/blob` reads it                            |
 
 Return these answers only for stores you trust to use the selected identity. The SDK can consult local settings, environment variables or the platform's identity service. For a named profile, replace `development` with the name you signed in to.
 

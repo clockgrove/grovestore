@@ -142,7 +142,7 @@ The built-in stores answer from metadata and read nothing: `file` from the file'
 
 ### Guarded removal
 
-Check for both `store.listEntries` and `store.removeIf` before use. They share the `list` and `remove` operations in `describe()` and `withStoreFaults`. Either method in a group makes that operation supported. A guarded deletion that succeeds teaches `remove` as `allowed`, a forbidden deletion teaches `denied`, and a kept result leaves the learned permission unchanged. The file, memory, S3, Azure and GCS adapters offer both. HTTPS offers neither.
+Check for both `store.listEntries` and `store.removeIf` before use. They share the `list` and `remove` operations in `describe()` and `withStoreFaults`. Either method in a group makes that operation supported. A guarded deletion that succeeds teaches `remove` as `allowed`, a forbidden deletion teaches `denied`, and a kept result leaves the learned permission unchanged. The file, memory, S3, Azure, GCS and Vercel Blob adapters offer both. HTTPS offers neither.
 
 Each `StoreEntry` is `{ hash, identity, size? }`; `size` is the blob's length in bytes, given by the `file`, `memory`, `s3`, `az` and `gs` stores and optional for custom adapters. Its `WriteIdentity` has a finite `modifiedAt` number in Unix milliseconds and may include opaque `etag` and `generation` strings. Keep the complete identity with its hash. Listing observes individual writes and does not take a snapshot of the store.
 
@@ -153,7 +153,7 @@ Pass exactly one `RemoveCondition` to `await store.removeIf(hash, condition)`:
 
 The other `RemoveResult` values are `{ status: "removed" }` for success and `{ status: "kept", reason: "missing" }` when the adapter finds no blob. Invalid hashes or malformed conditions raise `invalid_input`.
 
-Only `refresh: true` asks for a refresh; any other value is ignored, as it was before `refresh` existed. It is off by default. With `{ refresh: true }`, a put of a blob the store already holds makes its write time current, so a `removeIf` sweep with an earlier `notWrittenAfter` cutoff keeps it and a guard taken earlier with `unchangedSince` sees it changed. An absent blob is written as usual. Pass it when storing a blob that may be an old orphan about to be swept. A `file` or `memory` store makes the write time current on every put, so `refresh` changes nothing there. On S3, R2, Azure and Google Cloud Storage a put without `refresh` leaves the write time of the first write. `refresh` is off by default because on a versioned bucket (S3, R2) and with Azure blob versioning it adds a version; [adapters](adapters.md) says what each store does. It does not close the gap between `removeIf`'s own check and its delete.
+Only `refresh: true` asks for a refresh; any other value is ignored, as it was before `refresh` existed. It is off by default. With `{ refresh: true }`, a put of a blob the store already holds makes its write time current, so a `removeIf` sweep with an earlier `notWrittenAfter` cutoff keeps it and a guard taken earlier with `unchangedSince` sees it changed. An absent blob is written as usual. Pass it when storing a blob that may be an old orphan about to be swept. A `file` or `memory` store makes the write time current on every put, so `refresh` changes nothing there. On S3, R2, Azure, Google Cloud Storage and Vercel Blob a put without `refresh` leaves the write time of the first write. `refresh` is off by default because on a versioned bucket (S3, R2) and with Azure blob versioning it adds a version; [adapters](adapters.md) says what each store does. It does not close the gap between `removeIf`'s own check and its delete.
 
 **File** checks the modification time and, for identity comparisons, a generation derived from device, inode and nanosecond modification and change times. Checking and unlinking are separate. A concurrent write in that gap can be deleted.
 
@@ -362,22 +362,23 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 
 ## Built-in adapters
 
-| Export                                  | Scheme   | Details                                                                 |
-| --------------------------------------- | -------- | ----------------------------------------------------------------------- |
-| `fileAdapter`                           | `file`   | [file](adapters.md#file-a-local-folder)                                 |
-| `httpsAdapter`                          | `https`  | [https](adapters.md#https-a-web-host-read-only)                         |
-| `memoryAdapter`                         | `memory` | An in-process store: each open is a new, empty store                    |
-| `azAdapter`                             | `az`     | [Azure Blob](adapters.md#azure-blob-and-google-cloud-storage)           |
-| `gsAdapter`                             | `gs`     | [Google Cloud Storage](adapters.md#azure-blob-and-google-cloud-storage) |
-| `s3Adapter`, `createS3Adapter(options)` | `s3`     | [s3](adapters.md#s3-aws-s3-and-cloudflare-r2)                           |
+| Export                                  | Scheme        | Details                                                                 |
+| --------------------------------------- | ------------- | ----------------------------------------------------------------------- |
+| `fileAdapter`                           | `file`        | [file](adapters.md#file-a-local-folder)                                 |
+| `httpsAdapter`                          | `https`       | [https](adapters.md#https-a-web-host-read-only)                         |
+| `memoryAdapter`                         | `memory`      | An in-process store: each open is a new, empty store                    |
+| `azAdapter`                             | `az`          | [Azure Blob](adapters.md#azure-blob-and-google-cloud-storage)           |
+| `gsAdapter`                             | `gs`          | [Google Cloud Storage](adapters.md#azure-blob-and-google-cloud-storage) |
+| `s3Adapter`, `createS3Adapter(options)` | `s3`          | [s3](adapters.md#s3-aws-s3-and-cloudflare-r2)                           |
+| `vercelBlobAdapter`                     | `vercel-blob` | [Vercel Blob](adapters.md#vercel-blob-vercel-blob)                      |
 
-`createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All six are registered by default; you need these exports only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
+`createS3Adapter({ requestHandler })` takes an AWS SDK request handler and returns an `s3` adapter that sends through it. All seven are registered by default; you need these exports only to build a `StoreRegistry` with `builtIns: false`, to wrap one with `withStoreFaults`, or to run `runStoreSuite` against one.
 
 ## Runtimes without a file system
 
 `@clockgrove/grovestore/core` is the entry for runtimes with no disk. Under the `workerd` condition, `@clockgrove/grovestore` resolves to it too, so Wrangler needs no alias. Node keeps the full entry. The core needs the Workers `nodejs_compat` flag, because it uses `node:crypto` for SHA-256. It never loads `node:fs` or `node:fs/promises`.
 
-It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
+It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `vercelBlobAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk. The Vercel Blob adapter stays out too.
 
 `openBlobStore` and `new StoreRegistry()` register `https`, `memory` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`. `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call. `put` of a stream fails `unsupported` too (see [Put sources](#put-sources)). `put` of any other source, `putStream`, `blob`, `readonly`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
 
