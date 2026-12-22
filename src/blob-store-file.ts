@@ -278,10 +278,6 @@ function openRoot(root: string): StoreBackend {
       } catch (error) {
         throw mapError(error, { hash });
       }
-      if (length === 0) {
-        await handle.close();
-        return { stream: new Blob([]).stream(), start: offset };
-      }
       const end = length === undefined ? undefined : offset + length - 1;
       const stream = handle.createReadStream({ start: offset, end });
       return { stream: Readable.toWeb(stream) as ReadableStream<Uint8Array>, start: offset };
