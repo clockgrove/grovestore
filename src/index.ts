@@ -35,6 +35,9 @@ export type {
   EraseOptions,
   SweepFinding,
   SweepOptions,
+  UnzipOptions,
+  ZipItem,
+  ZipOptions,
 } from "./blob-store-files.ts";
 export type {
   AdapterContext,

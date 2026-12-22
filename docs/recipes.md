@@ -12,6 +12,8 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 - [Show what a scoped key permits](#show-what-a-scoped-key-permits)
 - [Find what changed since the last pass](#find-what-changed-since-the-last-pass)
 - [Collect what several subagents saved under one name](#collect-what-several-subagents-saved-under-one-name)
+- [Download a set of files as one ZIP](#download-a-set-of-files-as-one-zip)
+- [Read an uploaded ZIP in as files](#read-an-uploaded-zip-in-as-files)
 - [Read part of a blob](#read-part-of-a-blob)
 - [Show transfer progress](#show-transfer-progress)
 - [Put a deadline on a call](#put-a-deadline-on-a-call)
@@ -577,6 +579,53 @@ for (const { id } of saved) {
 }
 console.log(saved.length); // 3
 console.log(texts.sort().join(", ")); // summary of east, summary of north, summary of south
+```
+
+## Download a set of files as one ZIP
+
+`files.zip` streams named files, or blobs by hash, as one ZIP with one blob open at a time, so a large set costs no more memory than a small one. Hand the stream to a `Response`; a compressed file named by its name is unpacked into the archive, while a hash goes in as the stored bytes.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+await files.put("first", { name: "report/a.txt" });
+await files.put("second", { name: "report/b.txt", compress: true });
+
+const response = new Response(
+  files.zip(["report/a.txt", { name: "report/b.txt", path: "b.txt" }]),
+  {
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": 'attachment; filename="report.zip"',
+    },
+  },
+);
+console.log(response.headers.get("Content-Type")); // application/zip
+console.log((await response.blob()).size > 0); // true
+```
+
+A name with no entry errors the stream with `not_found` after the headers are sent, so check the names first when the client must see a status code.
+
+## Read an uploaded ZIP in as files
+
+`files.unzip` stores each file of a ZIP under its path, after checking the whole directory. Pass a `Blob`: on Node, `openAsBlob(path)` from `node:fs` reads from disk as needed, so memory stays flat for a large upload. `maxEntries` (default 10000, counting folder entries as well as files) and `maxBytes` (default 1 GiB of unpacked bytes) bound what an archive may hold, and a path that climbs refuses the whole archive. Files stored before a failure found while unpacking stay, so give each upload its own `prefix`.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+await files.put("hello", { name: "greeting.txt" });
+const archive = await new Response(files.zip(["greeting.txt"])).blob();
+// With an upload on disk: const archive = await openAsBlob(path) from "node:fs".
+
+const entries = await files.unzip(archive, {
+  prefix: "uploads/42/",
+  maxBytes: 10_000_000,
+  compress: true,
+});
+console.log(entries.map((entry) => entry.name).join()); // uploads/42/greeting.txt
+console.log(await new Response(await files.read(entries[0])).text()); // hello
 ```
 
 ## Read part of a blob
