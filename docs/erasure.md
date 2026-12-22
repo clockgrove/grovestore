@@ -185,7 +185,7 @@ What the tests prove, and where they have run:
 
 ### Versioned buckets
 
-On a versioned bucket a delete adds a delete marker and leaves the earlier versions restorable. `refresh` adds a version too (see [`put`](reference.md#put)).
+On a versioned bucket a delete adds a delete marker and leaves the earlier versions restorable. `refresh` adds a version too (see [`put`](reference.md#blobstore)).
 
 - **S3.** [Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html) keeps noncurrent versions after `erase`. [Delete each version by its version id](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html), or add a [lifecycle rule that expires noncurrent versions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-configuration-examples.html). GroveStore cannot delete a version. [Suspending versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/VersionSuspendedBehavior.html) keeps the versions already written, and `describe().versioning` then reports `off`.
 - **R2.** R2 has [no object versioning in its S3 API](https://developers.cloudflare.com/r2/api/s3/api/), and `describe().versioning` is `off`.
