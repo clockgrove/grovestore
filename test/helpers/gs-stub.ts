@@ -29,6 +29,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     expire: false,
     renewed: 0,
     onSession: undefined as (() => void) | undefined,
+    onCommit: undefined as (() => void) | undefined,
   };
   async function respond(req: IncomingMessage, res: ServerResponse) {
     const { pathname, searchParams } = new URL(req.url ?? "", endpoint);
@@ -102,6 +103,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       await rename(path, join(dir, session.hash));
       objects.add(session.hash);
       stats.writes++;
+      adc.onCommit?.();
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ size: String(session.size), crc32c: session.crc.toString() }));
       return;

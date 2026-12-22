@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
@@ -417,4 +418,90 @@ test("gs does not cut off a download that keeps making progress", async (t) => {
   const started = Date.now();
   assert.deepEqual(Buffer.from(await store.get(hash)), bytes);
   assert.ok(Date.now() - started > 1500);
+});
+
+test("gs succeeds when the abort lands after the final request committed", async (t) => {
+  const { adapter, stats, adc } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const bytes = Buffer.from("committed before the abort");
+  const controller = new AbortController();
+  adc.onCommit = () => controller.abort(reason);
+  assert.equal(await store.put(bytes, { signal: controller.signal }), sha256Hex(bytes));
+  assert.equal(stats.writes, 1);
+  assert.equal(stats.deleted, 0);
+  assert.equal(await store.has(sha256Hex(bytes)), true);
+});
+
+async function tunnel(t: TestContext) {
+  const seen: string[] = [];
+  const proxy = createServer();
+  proxy.on("connect", (req, socket, head) => {
+    seen.push(req.url ?? "");
+    const [host, port] = (req.url ?? "").split(":");
+    const upstream = connect(Number(port), host, () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(async () => {
+    proxy.close();
+    proxy.closeAllConnections();
+    await once(proxy, "close");
+  });
+  const address = proxy.address();
+  if (!address || typeof address === "string") throw new Error("Missing address");
+  const saved = { ...process.env };
+  for (const name of Object.keys(process.env)) if (/proxy/i.test(name)) delete process.env[name];
+  process.env.HTTP_PROXY = "http://127.0.0.1:" + address.port;
+  t.after(() => {
+    for (const name of Object.keys(process.env)) if (/proxy/i.test(name)) delete process.env[name];
+    for (const [name, value] of Object.entries(saved)) {
+      if (/proxy/i.test(name) && value !== undefined) process.env[name] = value;
+    }
+  });
+  return seen;
+}
+
+test("gs sends SDK requests through the proxy agent, not through a custom fetch", async (t) => {
+  const { adapter, stats } = await gsStub(t);
+  const seen = await tunnel(t);
+  const calls: string[] = [];
+  const store = await openBlobStore(uri, {
+    adapters: [adapter],
+    credentialSources,
+    fetch: (input, init) => {
+      calls.push(String(input));
+      return fetch(input, init);
+    },
+  });
+  const bytes = Buffer.from("through the proxy");
+  const hash = await store.put(bytes);
+  assert.equal(await store.has(hash), true);
+  assert.deepEqual(Buffer.from(await store.get(hash)), bytes);
+  assert.ok(seen.length > 0);
+  assert.deepEqual(calls, []);
+  assert.equal(stats.writes, 1);
+});
+
+test("gs keeps the idle timeout on requests that use a proxy agent", async (t) => {
+  const endpoint = await silentServer(t);
+  const seen = await tunnel(t);
+  const store = await openBlobStore(uri, {
+    adapters: [createGsAdapter(endpoint)],
+    credentialSources,
+    idleTimeoutMs: 500,
+  });
+  const started = Date.now();
+  await assert.rejects(store.has("a".repeat(64)), {
+    kind: "unavailable",
+    details: { timeoutMs: 500 },
+  });
+  assert.ok(Date.now() - started < 3000);
+  assert.ok(seen.length > 0);
 });

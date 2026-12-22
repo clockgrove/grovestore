@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeStream } from "node:stream/web";
@@ -7,6 +9,7 @@ import {
   type CallOptions,
   bytesStream,
   collect,
+  DEFAULT_IDLE_TIMEOUT_MS,
   drain,
   type StoreAdapter,
   type StoreErrorKind,
@@ -139,8 +142,135 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
       checkExpiry("open");
       // The SDK's HTTP goes through context.fetch, which watches for idle requests, and ends with the call's signal.
       const calls = new AsyncLocalStorage<AbortSignal>();
+      /** The fetch gaxios uses itself, which honours `agent` (HTTPS_PROXY, mTLS); undici ignores it. */
+      let gaxiosFetch: Promise<typeof fetch | undefined> | undefined;
+      function agentFetch() {
+        gaxiosFetch ??= (async () => {
+          try {
+            const storage = createRequire(
+              createRequire(import.meta.url).resolve("@google-cloud/storage"),
+            );
+            const from = (base: string, name: string) => createRequire(base).resolve(name);
+            const gaxiosPath = (() => {
+              try {
+                return from(from(storage.resolve("."), "google-auth-library"), "gaxios");
+              } catch {
+                return from(storage.resolve("."), "gaxios");
+              }
+            })();
+            const found = from(gaxiosPath, "node-fetch");
+            return (await import(pathToFileURL(found).href)).default as typeof fetch;
+          } catch {
+            return undefined;
+          }
+        })();
+        return gaxiosFetch;
+      }
+      /**
+       * Sends through gaxios's own fetch so the agent is used, failing the request when it waits `idleTimeoutMs` for
+       * request body bytes, response headers or response body bytes.
+       */
+      async function throughAgent(
+        base: typeof fetch,
+        input: string | URL | Request,
+        init: RequestInit,
+      ) {
+        const ms = context.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+        const controller = new AbortController();
+        const outer = init.signal ?? undefined;
+        const forward = () => controller.abort(outer?.reason);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const stop = () => clearTimeout(timer);
+        const arm = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            controller.abort(
+              new StoreError("unavailable", `The store sent or took no bytes for ${ms} ms`, {
+                details: { timeoutMs: ms },
+              }),
+            );
+          }, ms);
+        };
+        const finish = () => {
+          stop();
+          outer?.removeEventListener("abort", forward);
+        };
+        if (outer?.aborted) forward();
+        else outer?.addEventListener("abort", forward, { once: true });
+        const failure = (error: unknown) =>
+          controller.signal.aborted ? controller.signal.reason : error;
+        async function* watch(chunks: AsyncIterable<unknown>, onEnd: () => void) {
+          const iterator = chunks[Symbol.asyncIterator]();
+          try {
+            for (;;) {
+              arm();
+              let result: IteratorResult<unknown>;
+              try {
+                result = await iterator.next();
+              } catch (error) {
+                throw failure(error);
+              }
+              if (result.done) return;
+              stop();
+              yield result.value;
+            }
+          } finally {
+            onEnd();
+            await iterator.return?.();
+          }
+        }
+        const sent = init.body as unknown;
+        const body =
+          sent && typeof sent === "object" && "pipe" in sent
+            ? Readable.from(
+                watch(sent as Readable, () => {}),
+                { objectMode: false },
+              )
+            : sent;
+        let response: Response;
+        try {
+          arm();
+          response = await base(input, {
+            ...init,
+            body,
+            signal: controller.signal,
+          } as RequestInit);
+        } catch (error) {
+          finish();
+          throw failure(error);
+        }
+        stop();
+        if (!response.body) {
+          finish();
+          return response;
+        }
+        const watched = Readable.from(watch(response.body as unknown as Readable, finish), {
+          objectMode: false,
+        });
+        const whole = async () => Buffer.concat(await watched.toArray());
+        Object.defineProperties(response, {
+          body: { get: () => watched, configurable: true },
+          text: { value: async () => (await whole()).toString("utf8"), configurable: true },
+          json: {
+            value: async () => JSON.parse((await whole()).toString("utf8")),
+            configurable: true,
+          },
+          arrayBuffer: {
+            value: async () => {
+              const bytes = await whole();
+              return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+            },
+            configurable: true,
+          },
+        });
+        return response;
+      }
       /** Gaxios hands node streams to a fetch and reads node streams from it; context.fetch speaks web streams. */
       async function nodeBodies(input: string | URL | Request, init: RequestInit = {}) {
+        if ((init as { agent?: unknown }).agent) {
+          const base = await agentFetch();
+          if (base) return throughAgent(base, input, init);
+        }
         const body = init.body as unknown;
         const sent =
           body && typeof body === "object" && "pipe" in body
@@ -370,6 +500,8 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           writer?.destroy();
           const { status, reason } = gsFailure(error);
           const conflict = status === 412 && reason === "conditionNotMet";
+          // The final request may have committed before the abort landed; the call then succeeded.
+          if (signal?.aborted && !conflict && (await holds(hash, size))) return;
           if (!conflict) {
             cancelled = true;
             if (sessionUri) await cancelSession(sessionUri);
