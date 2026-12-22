@@ -254,6 +254,30 @@ describe("adapters written for 1.1", () => {
     }
   });
 
+  it("rejects an aborted write promptly when the backend never settles after the abort", async () => {
+    const store = await customStore({
+      ...slowBackend(),
+      putStream: () => never(),
+    });
+    const writes: Array<[string, (o: CallOptions) => Promise<unknown>]> = [
+      ["put", (o) => store.put(enc("y"), o)],
+      [
+        "putStream",
+        (o) => store.putStream(sha(enc("y")), new Blob([enc("y")]).stream(), { ...o, size: 1 }),
+      ],
+    ];
+    for (const [name, call] of writes) {
+      const controller = new AbortController();
+      const reason = new Error(`aborted ${name}`);
+      const pending = reasonOf(call({ signal: controller.signal }));
+      await sleep(20);
+      const started = Date.now();
+      controller.abort(reason);
+      assert.equal(await pending, reason, name);
+      assert.ok(Date.now() - started < 2000, `${name} took ${Date.now() - started} ms`);
+    }
+  });
+
   it("a backend that reads options.signal gets the caller's signal", async () => {
     const seen: Array<AbortSignal | undefined> = [];
     const store = await customStore({

@@ -13,7 +13,13 @@ import type {
   StreamSource,
   Versioning,
 } from "./blob-store.ts";
-import { checkRemoveCondition, DEFAULT_IDLE_TIMEOUT_MS, drain, StoreError } from "./blob-store.ts";
+import {
+  ABORT_SETTLE_MS,
+  checkRemoveCondition,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  drain,
+  StoreError,
+} from "./blob-store.ts";
 
 import { SDK_PACKAGES, installCommand } from "./sdk.ts";
 
@@ -449,17 +455,40 @@ async function openBackend(
   }
 
   // lib-storage sends without a signal. Parts and single puts get the caller's, so an abort cuts them off;
-  // CreateMultipartUpload, Complete and AbortMultipartUpload do not, so the upload is never left half-known.
-  function uploadClient(signal: AbortSignal | undefined): Client {
+  // CreateMultipartUpload, Complete and AbortMultipartUpload get `settle`, which ends them ABORT_SETTLE_MS after the
+  // abort: the upload is not left half-known while the server answers, and a server that stopped answering cannot
+  // hold the aborted call open. lib-storage takes @aws-sdk/client-s3 as a peer, so its commands are sdk.s3's classes.
+  function uploadClient(signal: AbortSignal | undefined, settle: AbortSignal | undefined): Client {
     if (!signal) return client;
-    const cancellable = new Set(["PutObjectCommand", "UploadPartCommand"]);
     const wrapped = Object.create(client) as Client;
-    wrapped.send = ((command: { constructor: { name: string } }, options?: object) =>
-      client.send(
-        command as never,
-        cancellable.has(command.constructor.name) ? { ...options, abortSignal: signal } : options,
-      )) as never;
+    wrapped.send = ((command: object, options?: object) =>
+      client.send(command as never, {
+        ...options,
+        abortSignal:
+          command instanceof sdk.s3.PutObjectCommand || command instanceof sdk.s3.UploadPartCommand
+            ? signal
+            : settle,
+      })) as never;
     return wrapped;
+  }
+
+  /** A signal that ends ABORT_SETTLE_MS after `signal` aborts, for the requests an aborted write still sends. */
+  function settleAfter(signal: AbortSignal | undefined) {
+    if (!signal) return { settle: undefined, dispose: () => {} };
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = () => {
+      timer = setTimeout(() => controller.abort(signal.reason), ABORT_SETTLE_MS);
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    return {
+      settle: controller.signal,
+      dispose: () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+      },
+    };
   }
 
   async function upload(
@@ -475,8 +504,9 @@ async function openBackend(
     for (let attempt = 1; ; attempt++) {
       signal?.throwIfAborted();
       const body = Readable.fromWeb(source() as unknown as NodeWebStream);
+      const { settle, dispose } = settleAfter(signal);
       const up = new sdk.storage.Upload({
-        client: uploadClient(signal),
+        client: uploadClient(signal, settle),
         params: { Bucket: bucket, Key: key, Body: body, ContentLength: size },
         leavePartsOnError: false,
       });
@@ -487,7 +517,7 @@ async function openBackend(
         body.destroy();
         if (signal?.aborted) {
           // The server may have committed before the abort took effect: an object of this size is success.
-          if ((await storedSize(key)) === size) return;
+          if ((await storedSize(key, AbortSignal.timeout(ABORT_SETTLE_MS))) === size) return;
           throw signal.reason;
         }
         if (error instanceof StoreError) throw fail(error, "put");
@@ -532,6 +562,8 @@ async function openBackend(
           );
         }
         throw fail(error, "put");
+      } finally {
+        dispose();
       }
     }
   }

@@ -77,9 +77,9 @@ export function withStoreFaults(
         share,
       } = backend;
       if (stat) {
-        wrapped.stat = async (hash) => {
+        wrapped.stat = async (hash, options) => {
           check({ operation: "has", hash });
-          return stat.call(backend, hash);
+          return stat.call(backend, hash, options);
         };
       }
       if (putStream) {
@@ -105,9 +105,9 @@ export function withStoreFaults(
         };
       }
       if (getRange) {
-        wrapped.getRange = async (hash, range) => {
+        wrapped.getRange = async (hash, range, options) => {
           check({ operation: "get", hash });
-          return getRange.call(backend, hash, range);
+          return getRange.call(backend, hash, range, options);
         };
       }
       if (put) {
@@ -874,6 +874,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           ["describe", () => store.describe({ signal })],
           ["get", () => store.get(hash, { signal })],
           ["has", () => store.has(hash, { signal })],
+          ["stat", () => store.stat(hash, { signal })],
           ["getStream", () => store.getStream(hash, { signal })],
           ["getFile", () => store.getFile(hash, join(tmpdir(), "grovestore-never"), { signal })],
         ];
@@ -887,7 +888,13 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
             ["putFile", () => store.putFile(join(tmpdir(), "grovestore-never"), { signal })],
           );
         }
-        const { list, listEntries, remove, removeIf, share } = store;
+        const { getRangeUnverified, list, listEntries, remove, removeIf, share } = store;
+        if (getRangeUnverified) {
+          calls.push([
+            "getRangeUnverified",
+            () => getRangeUnverified.call(store, hash, { offset: 0 }, { signal }),
+          ]);
+        }
         if (list) {
           calls.push([
             "list",

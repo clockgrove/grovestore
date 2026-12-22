@@ -12,7 +12,13 @@ import type {
   StoreErrorKind,
   StreamSource,
 } from "./blob-store.ts";
-import { collect, DEFAULT_IDLE_TIMEOUT_MS, drain, StoreError } from "./blob-store.ts";
+import {
+  ABORT_SETTLE_MS,
+  collect,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  drain,
+  StoreError,
+} from "./blob-store.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
@@ -354,7 +360,8 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             });
           } catch (error) {
             // The commit may have landed before the abort took effect: a blob of this size under the name is success.
-            if (signal?.aborted && (await holds(hash, size))) return;
+            if (signal?.aborted && (await holds(hash, size, AbortSignal.timeout(ABORT_SETTLE_MS))))
+              return;
             if (
               sdk.isRestError(error) &&
               ((error.statusCode === 412 && error.code === "ConditionNotMet") ||

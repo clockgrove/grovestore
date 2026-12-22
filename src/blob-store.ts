@@ -413,16 +413,37 @@ function raceAbort<T>(
   });
 }
 
-/** Waits for a write to settle: one the store committed anyway succeeds, any other failure of an aborted call is the abort. */
+/** How long an aborted write may still spend learning whether it committed and cleaning up; a built-in store bounds
+ * its own post-abort requests by it, and the registry rejects a write that has not settled by then. */
+export const ABORT_SETTLE_MS = 1000;
+
+/** Waits for a write to settle: one the store committed anyway succeeds, any other failure of an aborted call is the
+ * abort. After the abort the write gets ABORT_SETTLE_MS more (and a little slack) before the call rejects with the
+ * reason, so a server that stopped answering cannot hold an aborted call open. */
 async function settleWrite(
   signal: AbortSignal | undefined,
   run: () => Promise<void>,
 ): Promise<void> {
   throwIfAborted(signal);
+  if (!signal) return run();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const late = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      timer = setTimeout(() => reject(signal.reason), ABORT_SETTLE_MS + 250);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  late.catch(noop);
+  const running = run();
+  running.catch(noop);
   try {
-    await run();
+    await Promise.race([running, late]);
   } catch (error) {
-    throw signal?.aborted ? signal.reason : error;
+    throw signal.aborted ? signal.reason : error;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 

@@ -86,7 +86,7 @@ Every method takes a trailing `options?: CallOptions`, which is `{ signal?: Abor
 
 A store that uses credentials (`az`, `gs` or `s3`) can also fail any call with `unauthenticated`, `expired` or `credential_failed` when its credential is rejected, lapses or cannot be renewed, and with any `StoreError` a credential source raises.
 
-An aborted `put`, `putStream` or `putFile` leaves nothing under the key and no temporary file; an `s3` multipart upload is aborted and a `gs` resumable session cancelled, and `az` commits no block list. If the store had already committed the write when the abort landed, the call resolves with the hash. An aborted `getFile` leaves `path` untouched.
+An aborted `put`, `putStream` or `putFile` leaves nothing under the key and no temporary file; an `s3` multipart upload is aborted and a `gs` resumable session cancelled, and `az` commits no block list. If the store had already committed the write when the abort landed, the call resolves with the hash. Finding that out and cleaning up gets about one second after the abort; a write that has not settled by then rejects with the abort's reason, so a server that stopped answering cannot hold the aborted call open. An aborted `getFile` leaves `path` untouched.
 
 `getRangeUnverified`, `list`, `remove` and `share` exist only when the adapter offers them. `getRangeUnverified` is on every built-in adapter and returns bytes that are not checked against the hash. Check for the specific method before calling. The operations in `describe()` report permissions for groups of methods.
 

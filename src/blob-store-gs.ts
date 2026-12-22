@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeStream } from "node:stream/web";
 import type { GoogleAuth, gaxios } from "google-auth-library";
 import {
+  ABORT_SETTLE_MS,
   type CallOptions,
   bytesStream,
   collect,
@@ -500,12 +501,29 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           return false;
         }
       }
-      /** Deletes an unfinished resumable session; the session URI needs no abort signal. */
+      /**
+       * Deletes an unfinished resumable session. The session URI is its own credential, so the DELETE goes through
+       * the auth client's gaxios transport without a token, the way the SDK's requests go: gaxios sets the proxy or
+       * mTLS `agent` and nodeBodies sends it through gaxios's own fetch. It gets ABORT_SETTLE_MS; GCS also expires
+       * an unused session after a week. A session that could not be cancelled is left to that expiry.
+       */
       async function cancelSession(uri: string) {
-        await context
-          .fetch(uri, { method: "DELETE", headers: { "Content-Length": "0" } })
-          .then((response) => response.body?.cancel())
-          .catch(() => {});
+        try {
+          const transporter =
+            session.client?.transporter ??
+            (await session.bucket.storage.storageTransport.authClient.getClient()).transporter;
+          await transporter.request({
+            url: uri,
+            method: "DELETE",
+            headers: { "Content-Length": "0" },
+            fetchImplementation: nodeBodies as gaxios.GaxiosOptions["fetchImplementation"],
+            validateStatus: () => true,
+            retry: false,
+            signal: AbortSignal.timeout(ABORT_SETTLE_MS),
+          });
+        } catch {
+          // Best effort: the call already failed or was aborted, and that is what it reports.
+        }
       }
       async function upload(
         hash: string,
@@ -541,7 +559,12 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           const { status, reason } = gsFailure(error);
           const conflict = status === 412 && reason === "conditionNotMet";
           // The final request may have committed before the abort landed; the call then succeeded.
-          if (signal?.aborted && !conflict && (await holds(hash, size))) return;
+          if (
+            signal?.aborted &&
+            !conflict &&
+            (await holds(hash, size, AbortSignal.timeout(ABORT_SETTLE_MS)).catch(() => false))
+          )
+            return;
           if (!conflict) {
             cancelled = true;
             if (sessionUri) await cancelSession(sessionUri);

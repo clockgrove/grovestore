@@ -489,6 +489,32 @@ test("gs sends SDK requests through the proxy agent, not through a custom fetch"
   assert.equal(stats.writes, 1);
 });
 
+test("gs cancels an aborted upload's session through the proxy agent", async (t) => {
+  const { adapter, stats } = await gsStub(t);
+  const seen = await tunnel(t);
+  const calls: string[] = [];
+  const store = await openBlobStore(uri, {
+    adapters: [adapter],
+    credentialSources,
+    fetch: (input, init) => {
+      calls.push(String(input));
+      return fetch(input, init);
+    },
+  });
+  const paused = Promise.withResolvers<void>();
+  const { hash, body } = await pausingSource(big.length, paused);
+  const controller = new AbortController();
+  const result = store.putStream(hash, body, { size: big.length, signal: controller.signal });
+  const settled = assert.rejects(result, (error) => error === reason);
+  await paused.promise;
+  controller.abort(reason);
+  await settled;
+  assert.ok(seen.length > 0);
+  assert.deepEqual(calls, []);
+  assert.equal(stats.created, 1);
+  assert.equal(stats.deleted, 1);
+});
+
 test("gs keeps the idle timeout on requests that use a proxy agent", async (t) => {
   const endpoint = await silentServer(t);
   const seen = await tunnel(t);
