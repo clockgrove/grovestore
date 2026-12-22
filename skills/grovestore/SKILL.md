@@ -137,6 +137,12 @@ server.close();
 - Send the saved size as `Content-Length`. The store holds back the last chunk until the hash checks out, so a damaged blob then reaches the client as a broken download, not a complete one.
 - Serve files from untrusted users as attachments, as here, so that an HTML or SVG file does not run on your site.
 
+## Limit what is stored and shared
+
+Set an app's rules once with `withRules(store, { maxSize, types, matchType, names, checks, maxLinkLifeS, forceDownload })` and use the result in place of the store: `put`, `putFile`, `putStream`, `share` and `uploadLink` follow them, and `openFiles` over it checks names and claimed types. A refusal is a `RuleError` (`isRuleError`; a `StoreError` of kind `invalid_input`) whose `rule` is `"size"`, `"type"`, `"name"`, `"check"` or `"link"`; nothing is stored. Content rules run after the bytes are hashed and before any is sent. `put` takes `{ contentType, name }` as claims for the rules. A check gets `{ hash, size, type, head, stream() }` and returns `false` to refuse. `maxLinkLifeS` refuses a longer link instead of shortening it. `detectType(head)` names a type from the first bytes.
+
+For direct browser uploads, `uploadHandler(store)` is a `(Request) => Promise<Response>`: POST `{ hash, size, type?, name? }` for an upload link, then POST `{ hash, uploaded: true, type?, name? }` to confirm; the confirm reads the blob verified, applies the rules and removes refused content. It does no authentication, so add your own around it. See [Rules](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md#rules) and [Limit what a store takes](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#limit-what-a-store-takes).
+
 ## Check for optional methods
 
 `stat` answers from metadata on the built-in stores, without reading the blob (an `https` host that sends no `Content-Length` fails `unsupported`; a custom adapter without `stat` costs a full read). To copy store to store, `stat` the source for the size and pipe `putStream(hash, await source.getStream(hash), { size })`.

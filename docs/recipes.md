@@ -297,7 +297,52 @@ console.log(await confirm(hash)); // 31
 
 The second upload fails because the key is held: a link never overwrites. A blob of another size, or other bytes where the service checks the SHA-256, is refused the same way. `get` holds the whole blob in memory; for a large blob, drain `await store.getStream(hash)` instead, which errors `hash_mismatch` at its end. Until `confirm` returns, keep your record of the upload pending. `stat(hash)` is a cheap check that the blob is present and its size is right, but it does not check the bytes.
 
+To apply rules to this flow, wrap the store with `withRules` and serve it with `uploadHandler(store)`, a handler from `Request` to `Response`. The page first `POST`s `{ hash, size, type, name }` as JSON and gets the link back, after the size, type and name were checked against the rules. When the upload finishes it `POST`s `{ hash, uploaded: true, type, name }`: the handler reads the blob verified, applies the rules and checks to the bytes that arrived, removes them if they are refused, and answers `{ hash, size, type }`. A refusal answers `{ error: { kind, rule, message } }`. The handler does no authentication, so the app puts its own around it. The protocol and statuses are in [Upload handler](reference.md#upload-handler).
+
 On `az` and `gs` stores `store.uploadLink` is absent and `describe()` reports `upload` as `unsupported`: [why](adapters.md#azure-and-google-cloud-upload-links). Receive the bytes in your app and call `putStream`, or use an `s3` store.
+
+## Limit what a store takes
+
+`withRules` wraps a store with the rules an app sets once. Each refusal is a `RuleError` whose `rule` names what failed, and nothing is stored. This program limits size, type and name, and adds a check:
+
+```ts
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isRuleError, openBlobStore, openFiles, withRules } from "@clockgrove/grovestore";
+
+const dir = await mkdtemp(join(tmpdir(), "grovestore-"));
+const inner = await openBlobStore(pathToFileURL(dir).href);
+const store = withRules(inner, {
+  maxSize: 1024,
+  types: ["image/*", "text/plain"],
+  names: /^[a-z0-9-]+\.(png|txt)$/,
+  checks: [(file) => file.size > 0],
+});
+
+async function refusal(work: Promise<unknown>): Promise<string> {
+  try {
+    await work;
+    return "stored";
+  } catch (error) {
+    if (!isRuleError(error)) throw error;
+    return error.rule;
+  }
+}
+
+const note = new TextEncoder().encode("a short note");
+console.log(await refusal(store.put(note, { contentType: "text/plain" }))); // stored
+console.log(await refusal(store.put(new Uint8Array(2048), { contentType: "text/plain" }))); // size
+console.log(await refusal(store.put(note, { contentType: "application/zip" }))); // type
+console.log(await refusal(store.put(new Uint8Array(0), { contentType: "text/plain" }))); // check
+
+const files = openFiles(store);
+console.log(await refusal(files.put(note, { name: "notes.txt", contentType: "text/plain" }))); // stored
+console.log(await refusal(files.put(note, { name: "Notes.TXT", contentType: "text/plain" }))); // name
+```
+
+The type check and the checks read the content after it is hashed and before any byte reaches the store, so a stream waits in `put`'s temporary file and memory stays flat. The type used is the claimed one when the bytes agree with it, and the detected one when they do not; add `matchType: true` to refuse a claim the bytes contradict. A store with `maxLinkLifeS` refuses a longer `share` or `uploadLink`, and `forceDownload: true` makes every share link `attachment`. [Rules](reference.md#rules) lists every option.
 
 ## Store a stream whose hash is not known yet
 

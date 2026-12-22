@@ -18,6 +18,7 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 - [Built-in adapters](#built-in-adapters)
 - [runStoreSuite](#runstoresuite)
 - [withStoreFaults](#withstorefaults)
+- [Rules](#rules)
 - [Versioning](#versioning)
 
 ## Exports
@@ -48,10 +49,15 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 | `getFiles`                 | function | Writes many blobs to files with `getFile`                                                                      |
 | `hasMany`                  | function | Checks many hashes with `has`                                                                                  |
 | `removeMany`               | function | Removes many blobs with `remove` or `removeIf`                                                                 |
+| `withRules`                | function | Wraps a store so put, putFile, putStream, share and uploadLink keep to your rules                              |
+| `RuleError`                | class    | The `StoreError` (`invalid_input`) a rule throws, with `rule` naming it                                        |
+| `isRuleError`              | function | `true` when a value is a `RuleError`                                                                           |
+| `detectType`               | function | Names a media type from the first bytes of content, or returns `undefined`                                     |
+| `uploadHandler`            | function | A `Request` to `Response` handler for direct uploads under a store's rules                                     |
 | `runStoreSuite`            | function | Runs the conformance checks against an adapter                                                                 |
 | `withStoreFaults`          | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                 |
 
-Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `BulkInputs`, `BulkOptions`, `BulkResult`, `BulkWorkOptions`, `ByteRange`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `EraseOptions`, `EraseResult`, `FaultCall`, `FileEntry`, `FilePutOptions`, `FileQuery`, `FileRef`, `FileStore`, `FileTarget`, `HashInput`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `OutgoingPart`, `PartUpload`, `ProgressCallback`, `PutFileOptions`, `PutFilesOptions`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `R2BucketBinding`, `RangeRead`, `ReadOptions`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveManyOptions`, `RemoveResult`, `RemoveTarget`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreCallEnd`, `StoreCallEvent`, `StoreCallOperation`, `StoreCallStart`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreObserver`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StoredPart`, `StreamSource`, `SweepFinding`, `SweepOptions`, `TransferProgress`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
+Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `BulkInputs`, `BulkOptions`, `BulkResult`, `BulkWorkOptions`, `ByteRange`, `CallOptions`, `CheckedContent`, `ContentCheck`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `EraseOptions`, `EraseResult`, `FaultCall`, `FileEntry`, `FilePutOptions`, `FileQuery`, `FileRef`, `FileStore`, `FileTarget`, `HashInput`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `OutgoingPart`, `PartUpload`, `ProgressCallback`, `PutFileOptions`, `PutFilesOptions`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `R2BucketBinding`, `RangeRead`, `ReadOptions`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveManyOptions`, `RemoveResult`, `RemoveTarget`, `RuleName`, `RulePutOptions`, `RulesStore`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreCallEnd`, `StoreCallEvent`, `StoreCallOperation`, `StoreCallStart`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreObserver`, `StoreOperation`, `StoreRegistryOptions`, `StoreRules`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StoredPart`, `StreamSource`, `SweepFinding`, `SweepOptions`, `TransferProgress`, `UploadHandlerOptions`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
 
 For `s3`, `az` and `gs`, `SDK_PACKAGES[scheme].base` lists the packages needed to open a store. Each entry has a package `name` and a `version` expressed as a caret range. The `identity` property on each scheme and `SDK_PACKAGES.s3.profile` each give one additional package in the same format for that credential kind. See [storage SDK installs](adapters.md) and [credential SDK installs](concepts.md#profiles-and-platform-identities).
 
@@ -564,6 +570,71 @@ declare function withStoreFaults(
 ```
 
 Before each call, the wrapper calls `inject({ operation, hash? })`. `operation` is `open`, `describe`, `put`, `get`, `has`, `list`, `remove`, `share` or `upload`; `put` covers the backend's `put` and `putStream`, and `get` covers `get`, `getStream` and `getRange`. When `inject` returns a kind, the call throws a `StoreError` of that kind with `details.injected: true`. For `hash_mismatch` on `get`, it returns altered bytes instead, so the store's own check raises the error. Example: [Test your error handling](recipes.md#test-your-error-handling).
+
+## Rules
+
+```ts
+import type { BlobStore, RulesStore, StoreRules } from "@clockgrove/grovestore";
+
+declare function withRules(store: BlobStore, rules: StoreRules): RulesStore;
+```
+
+Returns a store that keeps to `rules` on every call. It reads, lists and removes as `store` does. `put`, `putFile`, `putStream`, `share` and `uploadLink` check the rules first, and `openFiles` over it checks each name and claimed `contentType`. A refusal is a `RuleError` and nothing is stored or signed. A `RulesStore` is a `BlobStore` whose `put` also takes `RulePutOptions`: `contentType`, the type the caller claims, and `name`, the name the content will have; both are used only for the rules. `withRules` throws `invalid_input` for a rules object that is not valid.
+
+| Rule            | Type                                    | Effect                                                                                              |
+| --------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `maxSize`       | `number`                                | The most bytes one blob may carry; a non-negative safe integer                                      |
+| `types`         | `readonly string[]`                     | Allowed media types such as `image/png`; `image/*` allows a family; case and parameters are ignored |
+| `matchType`     | `boolean`                               | Refuse a claimed type that the first bytes contradict                                               |
+| `names`         | `RegExp \| ((name: string) => boolean)` | Allowed names, checked wherever a name is given                                                     |
+| `checks`        | `readonly ContentCheck[]`               | Run in order after the other rules and before any byte is sent                                      |
+| `maxLinkLifeS`  | `number`                                | The longest `expiresInS` of a share or upload link; a positive safe integer                         |
+| `forceDownload` | `boolean`                               | Every share link is made `attachment`                                                               |
+
+The rules that read the content (`types`, `matchType`, `checks`, and `maxSize` for a stream) run after the content is hashed and before any byte is sent. A stream waits in `put`'s temporary file, so memory stays flat. `putStream` with a size and a content rule goes through that file too, so it needs a file system; it fails `hash_mismatch` when the bytes do not match the hash or size.
+
+The type used against `types` is the claimed type when the bytes agree with it or show no known format, and the detected type otherwise. With `types` set, content of no known type and no claim is refused. With `matchType`, a claim that the bytes contradict is refused. `maxLinkLifeS` refuses a longer link; it does not shorten it. `forceDownload` on a store that cannot set response headers makes `share` fail `unsupported`. `readonly()` is the inner store's read-only view.
+
+An observer on the inner store sees a refused `put` or `putFile` as a failed call with `errorKind` `invalid_input`. A refused `share` or `uploadLink` sends nothing and is not observed.
+
+### RuleError
+
+`RuleError` is a `StoreError` of kind `invalid_input`. Its `rule` (also `details.rule`) is `"size"`, `"type"`, `"name"`, `"check"` or `"link"`, and `RuleName` is that union. `isRuleError(value)` is `true` for one.
+
+### Checks
+
+```ts
+type ContentCheck = (
+  file: CheckedContent,
+  options: CallOptions,
+) => boolean | undefined | Promise<boolean | undefined>;
+```
+
+A check returns `false` to refuse the content with rule `"check"` (`details.index` is its place in the list). Any other result lets it pass. A check that throws rejects the call with that error unchanged. `CheckedContent` is `{ hash, size, type?, claimedType?, name?, head, stream() }`: `type` is the detected type, `head` the first bytes (at most 4096) and `stream()` the whole content from its start, which may be called again.
+
+### detectType
+
+`detectType(head: Uint8Array): string | undefined` names a media type from the first bytes of content, or returns `undefined` when none is recognised. It knows `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/bmp`, `image/x-icon`, `image/tiff`, `image/avif`, `image/heic`, `video/mp4`, `audio/mp4`, `video/quicktime`, `video/webm`, `video/x-matroska`, `audio/ogg`, `audio/mpeg`, `audio/wav`, `audio/flac`, `application/pdf`, `application/zip`, `application/gzip`, `application/x-7z-compressed`, `application/vnd.rar`, `application/wasm`, `font/woff`, `font/woff2`, `font/ttf` and `font/otf`. Text formats have no signature and give `undefined`.
+
+### Upload handler
+
+```ts
+import type { BlobStore, UploadHandlerOptions } from "@clockgrove/grovestore";
+
+declare function uploadHandler(
+  store: BlobStore,
+  options?: UploadHandlerOptions,
+): (request: Request) => Promise<Response>;
+```
+
+`UploadHandlerOptions` is `{ expiresInS? }`, how long a link lasts (default 900). The handler answers `POST` with a JSON body and does no authentication: wrap it in the app's own. Pass a `withRules` store and its rules apply.
+
+| Request body                             | Does                                                                                                         | Answer                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| `{ hash, size, type?, name? }`           | Checks size, type and name against the rules, then makes an upload link                                      | `{ hash, url, method, headers, expiresAt, expiresInS }`     |
+| `{ hash, uploaded: true, type?, name? }` | Reads the blob verified, applies the rules and checks, and removes content that is refused or does not match | `{ hash, size, type? }`, with the type the rules settled on |
+
+A failure answers `{ error: { kind, rule?, message } }`. A `RuleError` is 422 with its `rule`. Other kinds map `invalid_input` 400, `not_found` 404, `forbidden` and `unauthenticated` 403, `unsupported` 501, `hash_mismatch` 422, and `expired`, `credential_failed` and `unavailable` 503; anything else is 500. A method other than `POST` is 405 with `allow: POST`, and a body that is not a JSON object or a bad `hash`, `size`, `type` or `name` is 400. A store with no `uploadLink` answers the first request 501. A report that fails on a read or a check, rather than on the content, leaves the blob so the report can be sent again.
 
 ## Agent tools
 

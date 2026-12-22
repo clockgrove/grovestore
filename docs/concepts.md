@@ -312,6 +312,14 @@ The link signs three conditions. What each service does with them differs:
 
 Confirm the bytes before you use them. When your app learns the browser finished, read the blob with a verified read: `store.get(hash)`, or for a large blob drain `store.getStream(hash)`, which errors `hash_mismatch` at its end. On `hash_mismatch`, call `store.remove(hash)` so the key is free again. Until the read passes, treat the upload as unverified, for example by keeping your record of it pending. On a service that enforces SHA-256 the read still guards against a misconfiguration. `stat(hash)` confirms the blob is present and its size cheaply, but not its bytes. A runnable program: [Let a browser upload a blob](recipes.md#let-a-browser-upload-a-blob).
 
+## Rules
+
+`withRules(store, rules)` returns a store that keeps to the rules an app sets once, so every call follows them: `maxSize`, allowed `types`, `names`, `checks` that read the content, a longest life for links (`maxLinkLifeS`), and `forceDownload` for share links. A call that breaks a rule throws a `RuleError`, a `StoreError` of kind `invalid_input` whose `rule` is `"size"`, `"type"`, `"name"`, `"check"` or `"link"`, and nothing is stored or signed.
+
+The rules that read content run after the bytes are hashed and before any are sent, so a stream waits in `put`'s temporary file and memory stays flat. The type judged against `types` is what the first bytes show (`detectType` knows the common image, audio, video, archive, font and document formats), and a claimed type counts only when the bytes agree with it or show no known format. With `types` set, content whose type is unknown and unclaimed is refused. A check returns `false` to refuse, or throws to fail the call with its own error.
+
+Rules bound what one store takes and shares; they hold only for calls through the wrapped store, and a link made before the rules, or by another store over the same place, is not covered. For a direct upload the bytes never pass through the app, so `uploadHandler(store)` confirms them after they arrive: it reads the blob verified, applies the rules and removes content they refuse. The app puts its own authentication in front of the handler. See [Rules](reference.md#rules) and [Limit what a store takes](recipes.md#limit-what-a-store-takes).
+
 ## describe(): what this store lets you do
 
 `describe()` reports who the store acts as and the state of each operation, so an app can hide an upload button the caller cannot use.
