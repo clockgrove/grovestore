@@ -241,7 +241,7 @@ describe("files paging", () => {
         scheme: fileAdapter.scheme,
         async open(uri, context) {
           const backend = await fileAdapter.open(uri, context);
-          const records = new Proxy(backend.records, {
+          const records = new Proxy(backend.records as RecordStore, {
             get(target, name, receiver) {
               const member = Reflect.get(target, name, receiver);
               if (typeof member !== "function") return member;
