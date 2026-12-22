@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import { createRequire, registerHooks } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1099,4 +1100,140 @@ test("S3 renews the SDK identity during multipart put and bounds expiry retries"
   assert.equal(error.kind, "expired");
   assert.match(error.message, /Restore the AWS platform identity/);
   assert.equal(stub.calls("PutObject").length, 2);
+});
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !check(); i++) await pause(25);
+  assert.ok(check(), "the condition never held");
+}
+
+for (const profile of PROFILES) {
+  test(`${profile}: aborting a multipart putStream leaves no object and no open upload`, async () => {
+    const { store, stub } = await open(profile);
+    const big = data(12 * MIB, 41);
+    const hash = sha(big);
+    const reason = new Error("stop the upload");
+    const controller = new AbortController();
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (let i = 0; i < 11; i++) c.enqueue(big.subarray(i * MIB, (i + 1) * MIB));
+      },
+      pull: () => new Promise(() => {}),
+    });
+    const pending = store.putStream(hash, source, { size: big.length, signal: controller.signal });
+    const settled = pending.then(
+      () => undefined,
+      (error) => error,
+    );
+    await until(() => stub.calls("UploadPart").length > 0);
+    controller.abort(reason);
+    assert.equal(await settled, reason);
+    assert.equal(stub.objects.has(objectKey(hash)), false);
+    assert.equal(stub.uploads.size, 0);
+    assert.equal(stub.calls("AbortMultipartUpload").length, 1);
+  });
+
+  test(`${profile}: aborting a put before it starts sends nothing`, async () => {
+    const { store, stub } = await open(profile);
+    const reason = new Error("never mind");
+    const controller = new AbortController();
+    controller.abort(reason);
+    await assert.rejects(
+      store.put(data(64, 3), { signal: controller.signal }),
+      (e) => e === reason,
+    );
+    assert.equal(stub.objects.size, 0);
+  });
+
+  test(`${profile}: aborting a getStream mid-body rejects the read with the reason`, async () => {
+    const { store, stub } = await open(profile);
+    const big = data(6 * MIB, 42);
+    const hash = sha(big);
+    stub.plant(objectKey(hash), big);
+    const reason = new Error("stop the read");
+    const controller = new AbortController();
+    const body = await store.getStream(hash, { signal: controller.signal });
+    const reader = body.getReader();
+    assert.ok((await reader.read()).value);
+    controller.abort(reason);
+    await assert.rejects(
+      (async () => {
+        for (;;) if ((await reader.read()).done) return;
+      })(),
+      (e) => e === reason,
+    );
+  });
+
+  test(`${profile}: aborting a list ends the iteration with the reason`, async () => {
+    const { store, stub } = await open(profile);
+    stub.pageSize = 1;
+    for (let i = 0; i < 3; i++) {
+      const bytes = data(16, 50 + i);
+      stub.plant(objectKey(sha(bytes)), bytes);
+    }
+    assert.ok(store.list);
+    const reason = new Error("stop listing");
+    const controller = new AbortController();
+    let seen = 0;
+    await assert.rejects(
+      (async () => {
+        for await (const _ of store.list?.({ signal: controller.signal }) ?? []) {
+          seen++;
+          controller.abort(reason);
+        }
+      })(),
+      (e) => e === reason,
+    );
+    assert.equal(seen, 1);
+  });
+}
+
+async function localServer(
+  t: { after(fn: () => void): void },
+  handler: Parameters<typeof createServer>[1],
+) {
+  const server: Server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const { port } = server.address() as { port: number };
+  const registry = new StoreRegistry({ builtIns: false, idleTimeoutMs: 500 })
+    .registerAdapter(createS3Adapter())
+    .registerCredentialSource(keySource());
+  return registry.open(`s3://bucket?endpoint=http://127.0.0.1:${port}&forcePathStyle=true`);
+}
+
+test("a server that never answers fails has and get as unavailable at the idle timeout", async (t) => {
+  const store = await localServer(t, () => {});
+  const hash = sha(data(8, 1));
+  for (const run of [() => store.has(hash), () => store.get(hash)]) {
+    const started = Date.now();
+    const error = await failure(run());
+    assert.equal(error.kind, "unavailable");
+    assert.equal(error.details.timeoutMs, 500);
+    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  }
+});
+
+test("a body that keeps arriving is not cut off by the idle timeout", async (t) => {
+  const bytes = data(1400, 7);
+  const store = await localServer(t, (_req, res) => {
+    res.writeHead(200, { "content-length": String(bytes.length) });
+    let sent = 0;
+    const timer = setInterval(() => {
+      res.write(bytes.subarray(sent, sent + 100));
+      sent += 100;
+      if (sent >= bytes.length) {
+        clearInterval(timer);
+        res.end();
+      }
+    }, 150);
+    res.on("close", () => clearInterval(timer));
+  });
+  const got = await store.get(sha(bytes));
+  assert.equal(sha(got), sha(bytes));
 });
