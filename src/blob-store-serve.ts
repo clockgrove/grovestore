@@ -162,7 +162,8 @@ export function serveStore(
   const store = blobs;
   const fileStore = target as FileStore;
   const origins = options.origins ?? [];
-  const base = (options.basePath ?? "/").replace(/\/+$/, "");
+  let base = options.basePath ?? "/";
+  while (base.endsWith("/")) base = base.slice(0, -1);
   const expiresInS = options.uploadExpiresInS ?? 900;
   if (!Number.isSafeInteger(expiresInS) || expiresInS <= 0)
     throw invalid("uploadExpiresInS is a positive integer");

@@ -520,7 +520,7 @@ A file that passes through your server is limited by its time and memory. On an 
 
 1. `POST <path>?upload` with the JSON `{ "hash", "size", "contentType" }`. The `authorize` function is asked about a `put` with that size and type. The answer holds `link` (`url`, `method`, `headers`, `expiresAt`) and a `token`.
 2. `PUT` the file to `link.url` with exactly `link.headers`, as in [Let a browser upload a blob](#let-a-browser-upload-a-blob).
-3. `POST <path>?complete` with `{ "token" }`. The server asks `authorize` again, checks the stored size, reads the blob to check its hash, and only then adds the entry to the files. A blob with the wrong size or hash is removed and the call fails 422 `hash_mismatch`; no entry is made.
+3. `POST <path>?complete` with `{ "token" }`. The server asks `authorize` again, checks the stored size, reads the blob to check its hash, and only then adds the entry to the files. A blob with the wrong size or hash fails the call 422 `hash_mismatch`, and no entry is made. The blob is removed only when its bytes fail their own hash and no entry points at it; a valid blob of another size, or one an existing entry references, is kept.
 
 The program plays the page. The status 501 `unsupported` means the store cannot take a direct upload (it has no `uploadLink`, no `uploadSecret` is set, or the blob is already held): send the file through the server with `PUT` instead.
 

@@ -180,6 +180,8 @@ describe("file routes", () => {
     const bad = await send(handler, "GET", "/files/%E0%A4%A");
     assert.equal(bad.status, 400);
     assert.equal((await errorOf(bad)).kind, "invalid_input");
+    const slashes = await setup({ basePath: `/files${"/".repeat(50_000)}` });
+    assert.equal((await send(slashes.handler, "PUT", "/files/x", { body: "x" })).status, 201);
   });
 });
 
@@ -764,6 +766,32 @@ describe("direct uploads", () => {
     assert.equal((await start(up, "ok/a", "payload")).status, 415);
     assert.equal((await start(up, "ok/a", "payload", { contentType: "text/plain" })).status, 200);
     assert.equal((await send(up.handler, "POST", "/ok/a?upload", { body: "nope" })).status, 400);
+  });
+
+  it("asks authorize again on completion with a valid token", async () => {
+    let grant: unknown = { prefix: "ok/", contentTypes: ["text/plain"] };
+    const up = await direct({ authorize: () => grant as boolean });
+    const started = await start(up, "ok/a", "payload", { contentType: "text/plain" });
+    assert.equal(started.status, 200);
+    const { token } = (await started.json()) as { token: string };
+    await up.browser(sha("payload"), new TextEncoder().encode("payload"));
+
+    for (const [changed, status, reason] of [
+      [false, 403, "not_allowed"],
+      [{ prefix: "other/" }, 403, "outside_prefix"],
+      [{ prefix: "ok/", contentTypes: ["image/png"] }, 415, undefined],
+      [{ prefix: "ok/", maxSize: 3 }, 413, undefined],
+    ] as const) {
+      grant = changed;
+      const response = await complete(up, "ok/a", token);
+      assert.equal(response.status, status, JSON.stringify(changed));
+      if (reason) assert.equal((await errorOf(response)).reason, reason);
+      assert.deepEqual(await names(up.files), []);
+    }
+
+    grant = { prefix: "ok/", contentTypes: ["text/plain"] };
+    assert.equal((await complete(up, "ok/a", token)).status, 201);
+    assert.deepEqual(await names(up.files), ["ok/a"]);
   });
 
   it("works on a blob store, answering the hash and size", async () => {
