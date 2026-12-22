@@ -165,6 +165,22 @@ export async function azStub(
         return { request, headers, status: 202 };
       }
       const blocks = objects.get(key);
+      if (request.method === "GET" && url.searchParams.get("comp") === "blocklist") {
+        const prefix = `${key}\0`;
+        const items = [...staged]
+          .filter(([name]) => name.startsWith(prefix))
+          .map(
+            ([name, block]) =>
+              `<Block><Name>${escape(name.slice(prefix.length))}</Name><Size>${block.size}</Size></Block>`,
+          );
+        headers.set("content-type", "application/xml");
+        return {
+          request,
+          headers,
+          status: 200,
+          bodyAsText: `<?xml version="1.0" encoding="utf-8"?><BlockList><UncommittedBlocks>${items.join("")}</UncommittedBlocks></BlockList>`,
+        };
+      }
       if (request.method === "PUT" && url.searchParams.get("comp") === "metadata") {
         state.metadataCalls++;
         state.onMetadata?.();
@@ -183,9 +199,10 @@ export async function azStub(
         const body = typeof request.body === "function" ? request.body() : request.body;
         if (url.searchParams.get("comp") === "block") {
           const parts: Buffer[] = [];
-          for await (const part of body as AsyncIterable<Buffer>) parts.push(part);
+          if (body instanceof Uint8Array) parts.push(Buffer.from(body));
+          else for await (const part of body as AsyncIterable<Buffer>) parts.push(part);
           const data = Buffer.concat(parts);
-          staged.set(url.searchParams.get("blockid") ?? "", await save(data));
+          staged.set(`${key}\0${url.searchParams.get("blockid") ?? ""}`, await save(data));
           state.received += data.length;
         } else {
           if (state.onCommit?.(state.auth)) {
@@ -201,7 +218,7 @@ export async function azStub(
           if (blocks && state.condition === "*") return fail(412, "ConditionNotMet");
           const committed: Block[] = [];
           for (const match of String(body).matchAll(/<Latest>([^<]+)<\/Latest>/g)) {
-            const block = staged.get(match[1] ?? "");
+            const block = staged.get(`${key}\0${match[1] ?? ""}`);
             if (!block) return fail(400, "InvalidBlockList");
             committed.push(block);
           }
