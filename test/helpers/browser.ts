@@ -323,8 +323,9 @@ export async function serveHandler(
       await pipeline(Readable.fromWeb(response.body as never), res);
     } catch (e) {
       if (!res.headersSent) {
+        console.error(e);
         res.writeHead(500, { "content-type": "text/plain" });
-        res.end(String(e));
+        res.end("internal error");
       } else res.destroy();
     }
   });
