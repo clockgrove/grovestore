@@ -416,6 +416,8 @@ export interface RecordListOptions extends CallOptions {
 export interface RecordStore {
   /** The longest key, in UTF-8 bytes, the backend keeps under its own prefix; absent when it sets no limit. */
   maxKeyLength?: number;
+  /** When set, `put` first writes a temporary sibling whose last part is this many bytes, so a key whose last part is shorter needs that much more room under `maxKeyLength`. */
+  tempPartLength?: number;
   put(key: string, bytes: Uint8Array, options?: CallOptions): Promise<void>;
   /** undefined when the key is absent. */
   get(key: string, options?: CallOptions): Promise<Uint8Array | undefined>;
@@ -962,7 +964,7 @@ export async function drain(stream: ReadableStream<Uint8Array>): Promise<void> {
 }
 
 /** A stream the caller gave broke: retrying the store cannot help. */
-function sourceFailure(error: unknown, details: Record<string, unknown>): StoreError {
+export function sourceFailure(error: unknown, details: Record<string, unknown>): StoreError {
   if (isStoreError(error)) return error;
   const message = error instanceof Error ? error.message : String(error);
   return new StoreError("invalid_input", `The source could not be read: ${message}`, {
@@ -983,7 +985,7 @@ const PATH_CODES = [
   "EROFS",
 ];
 
-function tempFailure(error: unknown, tempDir: string): StoreError {
+export function tempFailure(error: unknown, tempDir: string): StoreError {
   if (isStoreError(error)) return error;
   const code = (error as NodeJS.ErrnoException).code;
   return new StoreError(
@@ -1148,7 +1150,7 @@ function checkedStart(start: unknown, offset: number): number {
 const RESUMES = 3;
 
 /** Passes the chunks through while hashing, holding back the last one until the end checks out. */
-function verified(
+export function verified(
   source: ReadableStream<Uint8Array>,
   hash: string,
   size?: number,
@@ -1283,6 +1285,95 @@ function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
     );
   }
   return platform.files;
+}
+
+/** A stream of unknown size spooled into a temporary file, hashed on the way. */
+export interface Spooled {
+  temp: TempFile;
+  hash: string;
+  size: number;
+  dir: string;
+}
+
+/**
+ * Reads a stream into a temporary file, hashing it and refusing it past maxSize; the caller removes the file.
+ * Unsupported where the runtime has no file system: holding the stream would take memory as large as it is.
+ * On failure the stream is cancelled and the file removed.
+ */
+export async function spoolStream(
+  source: ReadableStream<Uint8Array>,
+  options: {
+    operation: string;
+    tempDir?: string;
+    maxSize?: number;
+    signal?: AbortSignal;
+    onChunk?: (count: number) => void;
+  },
+): Promise<Spooled> {
+  const { operation, tempDir, maxSize, signal, onChunk } = options;
+  if (source.locked) {
+    throw new StoreError("invalid_input", "put takes a stream that is not locked", {
+      details: { operation },
+    });
+  }
+  const files = platform.files;
+  const createTemp = files?.createTemp;
+  const tempDirOf = files?.tempDir;
+  if (!files || !createTemp || !tempDirOf) {
+    throw new StoreError(
+      "unsupported",
+      "put of a stream needs a file system; pass bytes, a string, an ArrayBuffer or a Blob, or use putStream with the hash",
+      { details: { operation } },
+    );
+  }
+  const reader = source.getReader();
+  let temp: TempFile | undefined;
+  let dir = "";
+  try {
+    dir = tempDirOf.call(files, tempDir);
+    try {
+      temp = await createTemp.call(files, dir);
+    } catch (error) {
+      throw tempFailure(error, dir);
+    }
+    const digest = createHash("sha256");
+    let count = 0;
+    for (;;) {
+      let result: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        result = await raceAbort(signal, () => reader.read());
+      } catch (error) {
+        throwIfAborted(signal);
+        throw sourceFailure(error, { operation });
+      }
+      if (result.done) break;
+      count += result.value.length;
+      if (maxSize !== undefined && count > maxSize) {
+        throw new StoreError("invalid_input", "The source is longer than maxSize", {
+          details: { operation, maxSize },
+        });
+      }
+      onChunk?.(count);
+      digest.update(result.value);
+      try {
+        await temp.write(result.value);
+      } catch (error) {
+        throw tempFailure(error, dir);
+      }
+    }
+    const file = temp;
+    await file.close().catch((error) => {
+      throw tempFailure(error, dir);
+    });
+    return { temp: file, hash: digest.digest("hex"), size: count, dir };
+  } catch (error) {
+    // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
+    reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+    await temp?.close().catch(noop);
+    await temp?.remove().catch(noop);
+    throwIfAborted(signal);
+    throw error;
+  }
 }
 
 type Learned = Partial<Record<StoreOperation, OperationReport>>;
@@ -1859,60 +1950,19 @@ function wrapBackendAsStore(
       }
 
       if (source instanceof ReadableStream) {
-        if (source.locked) {
-          throw new StoreError("invalid_input", "put takes a stream that is not locked", {
-            details: { operation },
-          });
-        }
-        const files = platform.files;
-        const createTemp = files?.createTemp;
-        const tempDirOf = files?.tempDir;
-        if (!createTemp || !tempDirOf) {
-          // A stream of unknown size waits in a temporary file while it is hashed; with no file system,
-          // holding it would take memory as large as the stream, so put refuses it before reading.
-          throw new StoreError(
-            "unsupported",
-            "put of a stream needs a file system; pass bytes, a string, an ArrayBuffer or a Blob, or use putStream with the hash",
-            { details: { operation } },
-          );
-        }
         const progress = progressReporter(options?.onProgress);
-        const reader = source.getReader();
-        let temp: TempFile | undefined;
-        let dir = "";
+        const {
+          temp: file,
+          hash,
+          size: count,
+        } = await spoolStream(source, {
+          operation,
+          tempDir,
+          maxSize,
+          signal,
+          onChunk: (count) => progress?.update(count),
+        });
         try {
-          dir = tempDirOf(tempDir);
-          try {
-            temp = await createTemp(dir);
-          } catch (error) {
-            throw tempFailure(error, dir);
-          }
-          const digest = createHash("sha256");
-          let count = 0;
-          for (;;) {
-            let result: Awaited<ReturnType<typeof reader.read>>;
-            try {
-              result = await raceAbort(signal, () => reader.read());
-            } catch (error) {
-              throwIfAborted(signal);
-              throw sourceFailure(error, { operation });
-            }
-            if (result.done) break;
-            count += result.value.length;
-            if (maxSize !== undefined && count > maxSize) throw tooLong();
-            progress?.update(count);
-            digest.update(result.value);
-            try {
-              await temp.write(result.value);
-            } catch (error) {
-              throw tempFailure(error, dir);
-            }
-          }
-          const hash = digest.digest("hex");
-          const file = temp;
-          await file.close().catch((error) => {
-            throw tempFailure(error, dir);
-          });
           // Sent under the stream's hash and size, so bytes that differ from them fail hash_mismatch;
           // each call to the source reopens the file, so a backend can restart the write.
           await send(
@@ -1926,13 +1976,11 @@ function wrapBackendAsStore(
           );
           return hash;
         } catch (error) {
-          // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
-          reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
           throwIfAborted(signal);
           throw error;
         } finally {
-          await temp?.close().catch(noop);
-          await temp?.remove().catch(noop);
+          await file.close().catch(noop);
+          await file.remove().catch(noop);
         }
       }
 
@@ -2493,6 +2541,7 @@ function wrapBackendAsStore(
   if (records) {
     recordStores.set(store, {
       ...(records.maxKeyLength === undefined ? {} : { maxKeyLength: records.maxKeyLength }),
+      ...(records.tempPartLength === undefined ? {} : { tempPartLength: records.tempPartLength }),
       async put(key, bytes, options) {
         throwIfAborted(options?.signal);
         checkRecordKey(key);

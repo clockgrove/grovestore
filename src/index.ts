@@ -14,6 +14,17 @@ export {
   StoreRegistry,
 } from "./blob-store.ts";
 export { openFiles } from "./blob-store-files.ts";
+export { readStoreEvents } from "./blob-store-events.ts";
+export type {
+  StoreEvent,
+  StoreEventAction,
+  StoreEventOptions,
+  StoreEventSource,
+} from "./blob-store-events.ts";
+export { receiveStoreEvents } from "./blob-store-events-webhook.ts";
+export type { StoreWebhookOptions, StoreWebhookResult } from "./blob-store-events-webhook.ts";
+export { syncStores } from "./blob-store-sync.ts";
+export type { SyncOptions, SyncPlan, SyncResult } from "./blob-store-sync.ts";
 export type {
   EraseResult,
   FileEntry,
@@ -24,6 +35,9 @@ export type {
   EraseOptions,
   SweepFinding,
   SweepOptions,
+  UnzipOptions,
+  ZipItem,
+  ZipOptions,
 } from "./blob-store-files.ts";
 export type {
   AdapterContext,

@@ -40,6 +40,17 @@ export { createR2Adapter } from "./blob-store-r2.ts";
 export type { R2BucketBinding } from "./blob-store-r2.ts";
 export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
 export { openFiles } from "./blob-store-files.ts";
+export { readStoreEvents } from "./blob-store-events.ts";
+export type {
+  StoreEvent,
+  StoreEventAction,
+  StoreEventOptions,
+  StoreEventSource,
+} from "./blob-store-events.ts";
+export { receiveStoreEvents } from "./blob-store-events-webhook.ts";
+export type { StoreWebhookOptions, StoreWebhookResult } from "./blob-store-events-webhook.ts";
+export { syncStores } from "./blob-store-sync.ts";
+export type { SyncOptions, SyncPlan, SyncResult } from "./blob-store-sync.ts";
 export type {
   EraseOptions,
   EraseResult,
@@ -50,6 +61,9 @@ export type {
   FileStore,
   SweepFinding,
   SweepOptions,
+  UnzipOptions,
+  ZipItem,
+  ZipOptions,
 } from "./blob-store-files.ts";
 export type {
   AdapterContext,

@@ -163,7 +163,9 @@ export async function gsStub(t: TestContext, prefix = "pre") {
           .update(toSign)
           .verify(key, searchParams.get("X-Goog-Signature") ?? "", "hex");
       if (!valid || Date.now() > start + expires * 1000) return fail(403, "forbidden");
-      const hash = pathname.match(/^\/my-bucket\/pre\/sha256\/([a-f0-9]{64})$/)?.[1];
+      const hash = pathname.startsWith(`/my-bucket/${prefix}/sha256/`)
+        ? pathname.slice(`/my-bucket/${prefix}/sha256/`.length).match(/^([a-f0-9]{64})$/)?.[1]
+        : undefined;
       if (!hash || !objects.has(hash)) return fail(404);
       stats.shared++;
       const type = searchParams.get("response-content-type");
@@ -424,9 +426,11 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify(describe(otherName, bytes.length)));
     }
-    const hash = decodeURIComponent(pathname).match(
-      /^\/storage\/v1\/b\/my-bucket\/o\/pre\/sha256\/([a-f0-9]{64})$/,
-    )?.[1];
+    const objectPath = decodeURIComponent(pathname);
+    const blobPath = `/storage/v1/b/my-bucket/o/${prefix}/sha256/`;
+    const hash = objectPath.startsWith(blobPath)
+      ? objectPath.slice(blobPath.length).match(/^([a-f0-9]{64})$/)?.[1]
+      : undefined;
     const partName = decodeURIComponent(pathname).match(
       /^\/storage\/v1\/b\/my-bucket\/o\/(.+)$/,
     )?.[1];
