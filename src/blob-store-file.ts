@@ -5,6 +5,7 @@ import {
   lstat,
   mkdir,
   open,
+  opendir,
   readdir,
   readFile,
   rm,
@@ -26,6 +27,7 @@ import {
   checkRemoveCondition,
   drain,
   type CallOptions,
+  type ListOptions,
   type WriteIdentity,
   type OperationReport,
   type StoreAdapter,
@@ -282,18 +284,23 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     }
   }
 
-  async function* list(options?: CallOptions) {
+  async function* list(options?: ListOptions) {
     const signal = options?.signal;
+    const after = options?.after;
     signal?.throwIfAborted();
-    let names: string[];
+    const names: string[] = [];
     try {
-      names = await readdir(dir);
+      for await (const entry of await opendir(dir)) {
+        if (HASH.test(entry.name) && (after === undefined || entry.name > after)) {
+          names.push(entry.name);
+        }
+      }
     } catch (error) {
       const code = codeOf(error);
       if (code === "ENOENT" || code === "ENOTDIR") return;
       throw mapError(error, { path: dir });
     }
-    for (const name of names.filter((n) => HASH.test(n)).sort()) {
+    for (const name of names.sort()) {
       signal?.throwIfAborted();
       yield name;
     }
@@ -469,6 +476,7 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
       return { stream: Readable.toWeb(stream) as ReadableStream<Uint8Array>, start: offset };
     },
     list,
+    resumesList: true,
     remove,
     async *listEntries(options) {
       for await (const hash of list(options)) {
