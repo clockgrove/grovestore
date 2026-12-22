@@ -27,6 +27,49 @@ import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
 const ASK_FIRST_BYTES = 5 * 1024 * 1024;
 const HASH = /^[0-9a-f]{64}$/;
+/**
+ * GCS requires every part but the last to be a multiple of 256 KiB. Sending one bounded request per part keeps
+ * a fetch that holds a streamed body for the whole request from holding the blob; 4 MiB keeps the in-flight
+ * bytes within 8 MiB.
+ */
+const PART_BYTES = 4 * 1024 * 1024;
+
+/** Splits a stream into parts of PART_BYTES, the last one holding the rest; a part is last only once the stream ended. */
+async function* parts(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  const held: Buffer[] = [];
+  let heldBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      held.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      heldBytes += value.byteLength;
+      while (heldBytes > PART_BYTES) {
+        const buffers: Buffer[] = [];
+        let need = PART_BYTES;
+        while (need > 0) {
+          const next = held[0] as Buffer;
+          if (next.length <= need) {
+            buffers.push(next);
+            held.shift();
+            need -= next.length;
+          } else {
+            buffers.push(next.subarray(0, need));
+            held[0] = next.subarray(need);
+            need = 0;
+          }
+        }
+        heldBytes -= PART_BYTES;
+        yield { buffers, bytes: PART_BYTES, last: false };
+      }
+    }
+    yield { buffers: held, bytes: heldBytes, last: true };
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
 
 /**
  * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
@@ -587,22 +630,32 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           // Ask first for a large blob: a held name is refused only after every byte was sent.
           if (size > ASK_FIRST_BYTES && (await holds(hash, size, signal)))
             return await drain(source());
-          // A single streaming request avoids retaining previous chunk requests for retries.
-          const target = file(hash, "put").createWriteStream({
-            resumable: true,
-            preconditionOpts: { ifGenerationMatch: 0 },
-            metadata: { contentType: "application/octet-stream" },
-          });
-          writer = target;
-          target.on("uri", (uri: string) => {
-            sessionUri = uri;
-            if (cancelled) void cancelSession(uri);
-          });
-          await scoped(signal, () =>
-            pipeline(Readable.fromWeb(source() as NodeStream<Uint8Array>), target, {
-              ...(signal ? { signal } : {}),
-            }),
-          );
+          let sent = 0;
+          let crc: string | undefined;
+          for await (const { buffers, bytes, last } of parts(source())) {
+            const partial = last ? {} : { chunkSize: PART_BYTES, isPartialUpload: true };
+            const target = file(hash, "put").createWriteStream({
+              resumable: true,
+              preconditionOpts: { ifGenerationMatch: 0 },
+              metadata: { contentType: "application/octet-stream" },
+              ...(sessionUri ? { uri: sessionUri, offset: sent, resumeCRC32C: crc } : {}),
+              ...partial,
+            });
+            writer = target;
+            target.on("uri", (uri: string) => {
+              sessionUri = uri;
+              if (cancelled) void cancelSession(uri);
+            });
+            target.on("crc32c", (value: string) => {
+              crc = value;
+            });
+            await scoped(signal, () =>
+              pipeline(Readable.from(buffers, { objectMode: false }), target, {
+                ...(signal ? { signal } : {}),
+              }),
+            );
+            sent += bytes;
+          }
         } catch (error) {
           writer?.destroy();
           const { status, reason } = gsFailure(error);
