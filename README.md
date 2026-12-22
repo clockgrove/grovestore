@@ -164,6 +164,8 @@ const saved = await files.put("# Summary", { name: "reports/summary.md" });
 console.log((await files.get(saved.id)).name); // reports/summary.md
 ```
 
+`files.erase(id)` keeps a file written in the last day unless told otherwise; `files.erase(id, { keepWrittenWithinMs: 0 })` erases at once.
+
 Costs, limits and sweeping: [Files with names](docs/concepts.md#files-with-names).
 
 To move, check or remove many blobs in one call, use `putFiles`, `getFiles`, `hasMany` and `removeMany`: they run several calls at once, take any iterable or async iterable (so `hasMany` and `removeMany` take `store.list()` straight in) and keep memory flat. See [Bulk calls](docs/reference.md#bulk-calls).

@@ -9,6 +9,12 @@ import {
 } from "../src/core.ts";
 import type { RecordStore } from "../src/blob-store-core.ts";
 
+const all = async <T>(items: AsyncIterable<T>) => {
+  const out: T[] = [];
+  for await (const item of items) out.push(item);
+  return out;
+};
+
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 /** Wraps the memory backend: every backend and record call is counted, and a records page holds at most `page` keys. */
@@ -74,7 +80,7 @@ async function counts(entries: number) {
   return {
     get: await count(() => files.get((probes[0] as { id: string }).id)),
     latest: await count(() => files.latest("probe/report")),
-    withHash: await count(() => files.withHash(hash)),
+    withHash: await count(() => all(files.withHash(hash))),
     remove: await count(() => files.remove(lone.id)),
     erase: await count(() => files.erase(lone2.id, { keepWrittenWithinMs: 0 })),
   };
@@ -88,13 +94,21 @@ describe("files requests", () => {
     assert.deepEqual(small.get, ["records.get"]);
     assert.deepEqual(small.latest, ["records.list", "records.get"]);
     assert.deepEqual(small.withHash, ["records.list"]);
-    assert.deepEqual(small.remove, ["records.get", "records.remove", "records.remove"]);
+    assert.deepEqual(small.remove, [
+      "records.get",
+      "records.put",
+      "records.remove",
+      "records.remove",
+      "records.remove",
+    ]);
     assert.deepEqual(small.erase, [
       "records.get",
+      "records.put",
       "records.remove",
       "records.remove",
       "records.list",
       "removeIf",
+      "records.remove",
     ]);
   });
 
@@ -104,7 +118,7 @@ describe("files requests", () => {
       const hash = (await files.put(bytes(name), { name })).hash;
       for (let i = 1; i < matches; i++) await files.put(bytes(name), { name });
       calls.length = 0;
-      const refs = await files.withHash(hash);
+      const refs = await all(files.withHash(hash));
       assert.equal(refs.length, matches);
       return calls.filter((call) => call === "records.list").length;
     };

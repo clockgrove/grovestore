@@ -14,6 +14,12 @@ import {
 } from "../src/core.ts";
 import type { RecordListOptions, RecordStore } from "../src/blob-store-core.ts";
 
+const all = async <T>(items: AsyncIterable<T>) => {
+  const out: T[] = [];
+  for await (const item of items) out.push(item);
+  return out;
+};
+
 const DAY = 86_400_000;
 const bytes = (text: string) => new TextEncoder().encode(text);
 const hashOf = (i: number) => i.toString(16).padStart(64, "0");
@@ -178,12 +184,12 @@ describe("files sweep over listings", () => {
 
   it("withHash reads listings only", async () => {
     const { files, seen } = await openSynthetic(100);
-    const refs = await files.withHash(hashOf(10));
+    const refs = await all(files.withHash(hashOf(10)));
     assert.deepEqual(
       refs.map((r) => r.id),
       [tid(10)],
     );
-    assert.deepEqual(await files.withHash(hashOf(12)), []);
+    assert.deepEqual(await all(files.withHash(hashOf(12))), []);
     assert.equal(seen.reads, 0);
   });
 });
@@ -236,7 +242,7 @@ describe("files sweep policy", () => {
       files.get(old.expired.id),
       (e: { kind?: string }) => e.kind === "not_found",
     );
-    assert.deepEqual(await files.withHash(old.expired.hash), []);
+    assert.deepEqual(await all(files.withHash(old.expired.hash)), []);
     assert.equal((await files.get(old.used.id)).id, old.used.id);
   });
 

@@ -9,6 +9,7 @@ import {
   StoreError,
   type StoreEntry,
 } from "./blob-store-core.ts";
+import { checkName, decode, globOf, invalid, listingPrefixes } from "./blob-store-files-names.ts";
 
 /** A stored file as its record tells it. */
 export interface FileEntry {
@@ -56,6 +57,8 @@ export interface SweepOptions extends CallOptions {
   keep?: ReadonlySet<string> | ((hash: string) => boolean | Promise<boolean>);
   /** A blob written within this many milliseconds is never reported unused; default 86_400_000. */
   keepWrittenWithinMs?: number;
+  /** Read the entry of each unexpired marker older than `keepWrittenWithinMs` and report markers with none; default false. Costs one read per such marker. */
+  checkMarkers?: boolean;
   /** Lowest hash to visit (a hex prefix is fine). */
   from?: string;
   /** First hash not visited (a hex prefix is fine). */
@@ -66,6 +69,7 @@ export interface SweepOptions extends CallOptions {
 
 export type SweepFinding =
   | { kind: "expired"; hash: string; entry: FileRef; deleted: boolean }
+  | { kind: "orphan"; hash: string; entry: FileRef; deleted: boolean }
   | { kind: "unused"; hash: string; size?: number; writtenAt: Date; deleted: boolean };
 
 export interface EraseResult {
@@ -77,9 +81,9 @@ export interface FileStore {
   put(source: PutSource, options?: FilePutOptions): Promise<FileEntry>;
   get(id: string, options?: CallOptions): Promise<FileEntry>;
   latest(name: string, options?: CallOptions): Promise<FileEntry | undefined>;
-  byName(name: string, options?: CallOptions): Promise<FileEntry[]>;
-  find(query: FileQuery, options?: CallOptions): Promise<FileEntry[]>;
-  withHash(hash: string, options?: CallOptions): Promise<FileRef[]>;
+  byName(name: string, options?: CallOptions): AsyncIterable<FileEntry>;
+  find(query: FileQuery, options?: CallOptions): AsyncIterable<FileEntry>;
+  withHash(hash: string, options?: CallOptions): AsyncIterable<FileRef>;
   remove(id: string, options?: CallOptions): Promise<boolean>;
   removeName(name: string, options?: CallOptions): Promise<number>;
   erase(id: string, options?: EraseOptions): Promise<EraseResult>;
@@ -93,57 +97,6 @@ const HEX_BOUND = /^[0-9a-f]{0,64}$/;
 const DAY_MS = 86_400_000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
-
-const invalid = (message: string, reason: string, extra: Record<string, unknown> = {}) =>
-  new StoreError("invalid_input", message, { details: { reason, ...extra } });
-
-function encodePart(part: string): string {
-  let out = "";
-  for (const byte of encoder.encode(part)) {
-    const c = String.fromCharCode(byte);
-    out += /[a-z0-9._-]/.test(c) ? c : `~${byte.toString(16).padStart(2, "0")}`;
-  }
-  return out.startsWith(".") ? `~2e${out.slice(1)}` : out;
-}
-
-const encode = (name: string): string => name.split("/").map(encodePart).join("/");
-
-function decode(encoded: string): string | undefined {
-  try {
-    const parts = encoded.split("/").map((part) => {
-      const bytes: number[] = [];
-      for (let i = 0; i < part.length; i++) {
-        if (part[i] === "~") {
-          const hex = part.slice(i + 1, i + 3);
-          if (!/^[0-9a-f]{2}$/.test(hex)) throw new Error("bad escape");
-          bytes.push(Number.parseInt(hex, 16));
-          i += 2;
-        } else bytes.push(part.charCodeAt(i));
-      }
-      return decoder.decode(new Uint8Array(bytes));
-    });
-    const name = parts.join("/");
-    return encode(name) === encoded ? name : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function checkName(name: unknown): string {
-  if (typeof name !== "string" || name === "")
-    throw invalid("A name is a non-empty string", "empty");
-  if (!name.isWellFormed() || name.includes("\0"))
-    throw invalid("A name holds a character that cannot be stored", "invalid");
-  const parts = name.split("/");
-  for (const part of parts) {
-    if (part === "") throw invalid("A name has an empty part", "empty");
-    if (part === "." || part === "..") throw invalid("A name may not climb", "climbs");
-  }
-  const encoded = parts.map(encodePart);
-  if (encoded.some((part) => part.length > 240) || encoded.join("/").length > 900)
-    throw invalid("The name is too long", "too_long");
-  return encoded.join("/");
-}
 
 interface ParsedId {
   id: string;
@@ -181,6 +134,8 @@ function newTid(): string {
   for (const byte of random) tail += (byte & 31).toString(32);
   return `${(36 ** 9 - 1 - lastTick).toString(36).padStart(9, "0")}-${tail}`;
 }
+
+const tidTime = (id: string): number => 36 ** 9 - 1 - Number.parseInt(id.slice(0, 9), 36);
 
 const entryKey = ({ tid, encoded }: ParsedId): string =>
   encoded === undefined ? `unnamed/${tid}` : `names/${encoded}/@/${tid}`;
@@ -259,25 +214,13 @@ function entryFrom(bytes: Uint8Array): FileEntry {
   return entry;
 }
 
-function globOf(pattern: string): { literal: string; regex: RegExp } {
-  const first = pattern.search(/[*?]/);
-  const literal = first === -1 ? pattern : pattern.slice(0, first);
-  let source = "";
-  for (const char of pattern)
-    source +=
-      char === "*"
-        ? "[\\s\\S]*"
-        : char === "?"
-          ? "[\\s\\S]"
-          : char.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
-  return { literal, regex: new RegExp(`^${source}$`, "u") };
-}
-
 /** The 64-hex hash just below a bound padded with zeros: a listing after it starts at the bound; none when the bound is all zeros. */
 function justBelow(bound: string): string | undefined {
   const low = BigInt(`0x${bound.padEnd(64, "0")}`);
   return low === 0n ? undefined : (low - 1n).toString(16).padStart(64, "0");
 }
+
+const READ_CONCURRENCY = 8;
 
 /** Opens named files over a store whose backend keeps records. */
 export function openFiles(store: BlobStore): FileStore {
@@ -318,25 +261,72 @@ export function openFiles(store: BlobStore): FileStore {
     return bytes === undefined ? undefined : entryFrom(bytes);
   };
 
-  async function readAll(keys: AsyncIterable<string>, options?: CallOptions): Promise<FileEntry[]> {
-    const out: FileEntry[] = [];
-    for await (const key of keys) {
-      const entry = await readEntry(key, options);
-      if (entry) out.push(entry);
+  async function* readAll(
+    keys: AsyncIterable<string>,
+    options?: CallOptions,
+  ): AsyncGenerator<FileEntry> {
+    const iterator = keys[Symbol.asyncIterator]();
+    const pending: Promise<FileEntry | undefined>[] = [];
+    let exhausted = false;
+    try {
+      for (;;) {
+        options?.signal?.throwIfAborted();
+        while (!exhausted && pending.length < READ_CONCURRENCY) {
+          const next = await iterator.next();
+          if (next.done) {
+            exhausted = true;
+            break;
+          }
+          const read = readEntry(next.value, options);
+          read.catch(() => {});
+          pending.push(read);
+        }
+        const head = pending.shift();
+        if (!head) return;
+        const entry = await head;
+        if (entry) yield entry;
+      }
+    } finally {
+      await iterator.return?.();
     }
-    return out;
   }
 
+  interface Removal {
+    hash: string;
+    journal: string;
+  }
+
+  /** Removes the entry and its marker after journaling them; the caller removes the journal last. A journal left by an interrupted removal lets a repeat finish it. */
   async function removeEntry(
     parsed: ParsedId,
     options?: CallOptions,
-  ): Promise<FileEntry | undefined> {
+  ): Promise<Removal | undefined> {
     const key = entryKey(parsed);
+    const journal = `removing/${key}`;
     const entry = await readEntry(key, options);
-    if (!entry) return undefined;
+    let hash: string;
+    let expiresAt: Date | undefined;
+    if (entry) {
+      ({ hash, expiresAt } = entry);
+      const body = encoder.encode(
+        JSON.stringify({ id: entry.id, hash, expiresAt: expiresAt?.toISOString() }),
+      );
+      await records().put(journal, body, options);
+    } else {
+      const bytes = await records().get(journal, options);
+      if (bytes === undefined) return undefined;
+      const raw = JSON.parse(decoder.decode(bytes)) as {
+        id: string;
+        hash: string;
+        expiresAt?: string;
+      };
+      if (raw.id !== parsed.id) return undefined;
+      hash = raw.hash;
+      expiresAt = raw.expiresAt === undefined ? undefined : new Date(raw.expiresAt);
+    }
     await records().remove(key, options);
-    await records().remove(markerKey(entry.hash, entry.expiresAt, entry.id), options);
-    return entry;
+    await records().remove(markerKey(hash, expiresAt, parsed.id), options);
+    return { hash, journal };
   }
 
   async function* markersOf(
@@ -422,22 +412,13 @@ export function openFiles(store: BlobStore): FileStore {
       const marker = markerKey(hash, entry.expiresAt, id);
       signal?.throwIfAborted();
       await records().put(marker, new Uint8Array(0), { signal });
-      try {
-        signal?.throwIfAborted();
-        await records().put(entryKey(parsed), body, { signal });
-      } catch (error) {
-        // The entry may have landed anyway; only without it is removing the marker safe.
-        const entryGone = await records()
-          .remove(entryKey(parsed))
-          .then(() => true)
-          .catch(() => false);
-        if (entryGone)
-          await records()
-            .remove(marker)
-            .catch(() => {});
-        throw error;
+      // A failed or aborted write may still land, so the marker stays and a checkMarkers sweep removes it.
+      signal?.throwIfAborted();
+      await records().put(entryKey(parsed), body, { signal });
+      if (old) {
+        const removal = await removeEntry(old, { signal });
+        if (removal) await records().remove(removal.journal, { signal });
       }
-      if (old) await removeEntry(old, { signal });
       return entry;
     },
 
@@ -458,11 +439,11 @@ export function openFiles(store: BlobStore): FileStore {
       return undefined;
     },
 
-    async byName(name, options) {
-      return readAll(keysUnder(`names/${checkName(name)}/@/`, options), options);
+    async *byName(name, options) {
+      yield* readAll(keysUnder(`names/${checkName(name)}/@/`, options), options);
     },
 
-    async find(query, options) {
+    async *find(query, options) {
       let literal: string;
       let accept: (name: string) => boolean;
       if ("prefix" in query) {
@@ -480,39 +461,56 @@ export function openFiles(store: BlobStore): FileStore {
           throw invalid("A pattern is a string", "invalid");
         const glob = globOf(query.pattern);
         literal = glob.literal;
-        accept = (name) => glob.regex.test(name);
+        accept = glob.matches;
       }
       const matches = async function* () {
-        for await (const key of keysUnder(`names/${encode(literal)}`, options)) {
-          const match = NAME_KEY.exec(key);
-          const name = match ? decode(match[1] as string) : undefined;
-          if (name !== undefined && accept(name)) yield key;
+        for (const prefix of listingPrefixes(literal)) {
+          for await (const key of keysUnder(`names/${prefix}`, options)) {
+            const match = NAME_KEY.exec(key);
+            const name = match ? decode(match[1] as string) : undefined;
+            if (name !== undefined && accept(name)) yield key;
+          }
         }
       };
-      return readAll(matches(), options);
+      yield* readAll(matches(), options);
     },
 
-    async withHash(hash, options) {
-      const refs: FileRef[] = [];
+    async *withHash(hash, options) {
       for await (const key of keysUnder(`hashes/${parseHash(hash)}/`, options)) {
         const marker = parseMarker(key);
-        if (marker) refs.push(refOf(marker));
+        if (marker) yield refOf(marker);
       }
-      return refs;
     },
 
     async remove(id, options) {
       records();
-      return (await removeEntry(parseId(id), options)) !== undefined;
+      const removal = await removeEntry(parseId(id), options);
+      if (!removal) return false;
+      await records().remove(removal.journal, options);
+      return true;
     },
 
     async removeName(name, options) {
       let count = 0;
-      for await (const key of keysUnder(`names/${checkName(name)}/@/`, options)) {
+      const encoded = checkName(name);
+      for await (const key of keysUnder(`names/${encoded}/@/`, options)) {
         const match = NAME_KEY.exec(key);
         if (!match) continue;
-        const entry = await removeEntry(parseId(`${match[2]}/${match[1]}`), options);
-        if (entry) count++;
+        const removal = await removeEntry(parseId(`${match[2]}/${match[1]}`), options);
+        if (removal) {
+          await records().remove(removal.journal, options);
+          count++;
+        }
+      }
+      const journals = `removing/names/${encoded}/@/`;
+      for await (const key of keysUnder(journals, options)) {
+        const tid = key.slice(journals.length);
+        if (!TID.test(tid)) continue;
+        const removal = await removeEntry(parseId(`${tid}/${encoded}`), options);
+        if (removal) {
+          await records().remove(removal.journal, options);
+          count++;
+        }
       }
       return count;
     },
@@ -524,17 +522,23 @@ export function openFiles(store: BlobStore): FileStore {
       if (!Number.isFinite(keepMs) || keepMs < 0)
         throw invalid("keepWrittenWithinMs is a non-negative number", "invalid");
       const cutoff = Date.now() - keepMs;
-      const entry = await removeEntry(parsed, options);
-      if (!entry) return { removed: false, fileDeleted: false };
-      for await (const _ of keysUnder(`hashes/${entry.hash}/`, options)) {
-        return { removed: true, fileDeleted: false };
+      const removal = await removeEntry(parsed, options);
+      if (!removal) return { removed: false, fileDeleted: false };
+      let fileDeleted = false;
+      let shared = false;
+      for await (const _ of keysUnder(`hashes/${removal.hash}/`, options)) {
+        shared = true;
+        break;
       }
-      options?.signal?.throwIfAborted();
-      if (store.removeIf) {
-        const result = await store.removeIf(entry.hash, { notWrittenAfter: cutoff }, options);
-        return { removed: true, fileDeleted: result.status === "removed" };
+      if (!shared) {
+        options?.signal?.throwIfAborted();
+        if (store.removeIf) {
+          const result = await store.removeIf(removal.hash, { notWrittenAfter: cutoff }, options);
+          fileDeleted = result.status === "removed";
+        }
       }
-      return { removed: true, fileDeleted: false };
+      await records().remove(removal.journal, options);
+      return { removed: true, fileDeleted };
     },
 
     async *sweep(options = {}) {
@@ -600,7 +604,22 @@ export function openFiles(store: BlobStore): FileStore {
               entry: refOf(item),
               deleted: options.delete === true,
             };
-          } else live++;
+            continue;
+          }
+          if (options.checkMarkers && tidTime(item.id) <= cutoff) {
+            const parsed = parseId(item.id);
+            if ((await records().get(entryKey(parsed), { signal })) === undefined) {
+              if (options.delete) await records().remove(item.key, { signal });
+              yield {
+                kind: "orphan",
+                hash,
+                entry: refOf(item),
+                deleted: options.delete === true,
+              };
+              continue;
+            }
+          }
+          live++;
         }
         if (held && live === 0 && held.identity.modifiedAt <= cutoff && !(await kept(hash))) {
           let deleted = false;

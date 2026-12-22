@@ -20,6 +20,12 @@ import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 import { createS3Stub } from "./helpers/s3-stub.ts";
 
+const all = async <T>(items: AsyncIterable<T>) => {
+  const out: T[] = [];
+  for await (const item of items) out.push(item);
+  return out;
+};
+
 const bytes = (text: string) => new TextEncoder().encode(text);
 const source = (answer: CredentialAnswer): CredentialSource[] => [
   { name: "test", resolve: async () => answer },
@@ -116,7 +122,7 @@ for (const [label, open] of backends) {
     const entries = await Promise.all(writes);
     const texts = [...different, ...Array(5).fill(sameText)] as string[];
 
-    const listed = await files.byName(name);
+    const listed = await all(files.byName(name));
     assert.equal(new Set(listed.map((e) => e.id)).size, 25);
     assert.deepEqual(listed.map((e) => e.id).sort(), entries.map((e) => e.id).sort());
     for (const [i, entry] of entries.entries()) {
@@ -124,7 +130,7 @@ for (const [label, open] of backends) {
       assert.equal(await store.blob(read.hash).text(), texts[i]);
     }
     const sameHash = (entries[20] as { hash: string }).hash;
-    assert.equal((await files.withHash(sameHash)).length, 5);
+    assert.equal((await all(files.withHash(sameHash))).length, 5);
     const hashes = new Set<string>();
     for await (const hash of store.list?.() ?? []) hashes.add(hash);
     assert.equal(hashes.size, 21);
@@ -140,11 +146,11 @@ for (const [label, open] of backends) {
     const lower = await files.put(bytes("lower"), { name: "Readme" });
     const upper = await files.put(bytes("upper"), { name: "README" });
     assert.deepEqual(
-      (await files.byName("Readme")).map((e) => e.id),
+      (await all(files.byName("Readme"))).map((e) => e.id),
       [lower.id],
     );
     assert.deepEqual(
-      (await files.byName("README")).map((e) => e.id),
+      (await all(files.byName("README"))).map((e) => e.id),
       [upper.id],
     );
     assert.equal(await files.latest("readme"), undefined);
@@ -218,7 +224,7 @@ test("file: markers fan out by hash so a listing page reads no folder that grows
   const after = await records.list("hashes/", { after: middle, limit: 1000 });
   assert.deepEqual(after.keys, keys.slice(31));
   const hash = (entries[0] as { hash: string }).hash;
-  assert.equal((await files.withHash(hash)).length, 1);
+  assert.equal((await all(files.withHash(hash))).length, 1);
   const findings = [];
   for await (const finding of files.sweep()) findings.push(finding);
   assert.deepEqual(findings, []);

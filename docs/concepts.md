@@ -108,17 +108,17 @@ const second = await files.put("hello", { name: "notes/a.txt" });
 
 console.log(first.hash === second.hash); // true
 console.log(first.id === second.id); // false
-console.log((await files.byName("notes/a.txt")).length); // 2
+console.log((await Array.fromAsync(files.byName("notes/a.txt"))).length); // 2
 console.log((await files.get(first.id)).metadata?.author); // ana
 ```
 
 - Saving a name again adds an entry; it never replaces one. Identical content is stored once, with an entry per save.
-- `get` takes an id and refuses a name. Lookups by name, prefix, pattern and hash return every match and never pick one. `byName` lists newest first.
-- A pattern is a glob: `*` matches any run of characters, including `/`, and `?` matches one character.
+- `get` takes an id and refuses a name. Lookups by name, prefix, pattern and hash stream every match page by page and never pick one: each returns an async iterable, reading up to 8 entries at a time and yielding them in order, so stopping early stops the requests. `byName` lists newest first.
+- A pattern is a glob over the parts of a name: `*` matches any run of characters within one part and `?` one character within one part, neither crossing a `/`; a part that is exactly `**` matches any number of parts, including none, so `runs/**/*.md` finds `runs/a.md` and `runs/1/a.md` while `runs/*.md` does not find `runs/1/a.md`.
 - `latest(name)` is the only call that chooses.
 - `replaces` removes the old entry only once the new one is stored. A crash leaves the old entry, the new one or both, never neither.
-- `remove(id)` removes one entry and `removeName(name)` every entry of a name. Neither deletes the file. `erase(id, { keepWrittenWithinMs? })` removes the entry and deletes the file when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day, as for `sweep`), so a concurrent `put` of the same file cannot lose it; a fresh file is kept (`fileDeleted: false`). Pass `keepWrittenWithinMs: 0` to delete it at once when you know no write of the same file is in flight.
-- An interrupted `remove` can leave a hash marker with no entry. The marker keeps the file from sweeps and from `erase`, and the file still shows in `withHash`.
+- `remove(id)` removes one entry and `removeName(name)` every entry of a name. Neither deletes the file. `erase(id)` also deletes the file, but keeps a recent one (see [Erase a file](#erase-a-file)).
+- Calling `remove`, `erase` or `removeName` again after an interruption finishes the work (see [Layout](#layout), `metadata/removing/`). A failed `put` leaves a marker with no entry, and so does a `remove`, `erase` or `removeName` that stops after deleting the entry: its marker and its `metadata/removing/` record stay until the call is repeated. Such a marker keeps its file from sweeps and from `erase`, and the file still shows in `withHash`, until a `checkMarkers` sweep removes it (see [Expiry and sweeping](#expiry-and-sweeping)).
 
 ```ts
 import { openBlobStore, openFiles } from "@clockgrove/grovestore";
@@ -128,10 +128,30 @@ await files.put("a", { name: "logs/2024/app.txt" });
 await files.put("b", { name: "logs/2025/app.txt" });
 await files.put("c", { name: "logs/2025/db.txt" });
 
-console.log((await files.find({ prefix: "logs/2025/" })).length); // 2
-console.log((await files.find({ pattern: "logs/*/app.txt" })).length); // 2
-console.log((await files.find({ pattern: "logs/????/db.txt" })).length); // 1
+console.log((await Array.fromAsync(files.find({ prefix: "logs/2025/" }))).length); // 2
+console.log((await Array.fromAsync(files.find({ pattern: "logs/*/app.txt" }))).length); // 2
+console.log((await Array.fromAsync(files.find({ pattern: "logs/????/db.txt" }))).length); // 1
 ```
+
+### Erase a file
+
+`erase` keeps a file written in the last day unless you tell it otherwise. It always removes the entry, but deletes the file only when no other entry uses it and the file was not written within `keepWrittenWithinMs` (default 86 400 000, one day). To erase at once, pass `keepWrittenWithinMs: 0`.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const files = openFiles(store);
+
+const entry = await files.put("fresh", { name: "tmp/a.txt" });
+console.log((await files.erase(entry.id)).fileDeleted); // false
+
+const other = await files.put("gone", { name: "tmp/b.txt" });
+console.log((await files.erase(other.id, { keepWrittenWithinMs: 0 })).fileDeleted); // true
+console.log(await store.has(other.hash)); // false
+```
+
+The delay is there so that a concurrent `put` of the same file cannot lose it: the put may have stored the file but not yet its entry, and a delete in that gap would leave an entry without a file. Use `0` only when no write of the same file can be in flight. Calling `erase` again after an interruption finishes the work.
 
 ### Do not use `latest` to pick a save you need
 
@@ -142,7 +162,8 @@ Several writers may save under one name at once, and "latest" is by write time t
 Files add records under `metadata/`, beside the blobs under `sha256/`:
 
 - `metadata/names/<encoded name>/@/<tid>`: one entry per save, each its own object, never rewritten. The `<tid>` sorts newest first.
-- `metadata/hashes/<hash>/<expiry>/<id>`: an empty marker per entry. It is written after the file and before the entry, so a crash between the two leaves at worst a marker with no entry and never an entry whose file is missing. A sweep reads listings only and counts a marker with no expiry as a live entry, so such a marker is never reported: it keeps its file from every sweep and from `erase`, and the file still shows in `withHash`, as after an interrupted `remove`. A marker with an expiry lets its file go once that expiry passes.
+- `metadata/hashes/<hash>/<expiry>/<id>`: an empty marker per entry. It is written after the file and before the entry, so a crash between the two leaves at worst a marker with no entry and never an entry whose file is missing. A `put` whose entry write fails or is aborted keeps its marker, because the write may still land. A default sweep reads listings only and counts a marker with no expiry as a live entry, so a marker with no entry is never reported: it keeps its file from every sweep and from `erase`, and the file still shows in `withHash`, until a sweep with `checkMarkers: true` removes it (see [Expiry and sweeping](#expiry-and-sweeping)). A marker with an expiry lets its file go once that expiry passes.
+- `metadata/removing/<entry key>`: a short record that `remove`, `erase`, `removeName` and `put` with `replaces` write before they delete the entry and its marker, and delete last. It outlives the marker, so a removal that stopped half way can be finished: call `remove`, `erase` or `removeName` again with the same id or name, and the marker goes and, for `erase`, the file goes where no other entry uses it.
 
 A store used only by hash is unchanged. A backend keeps records through its optional `records` member (see [Adapters](reference.md#files-with-names)); `memory`, `file`, `s3`, `az` and `gs` have it. Without it, `openFiles` calls fail `unsupported`.
 
@@ -152,24 +173,26 @@ Names are case-sensitive on every platform. A name is refused with `invalid_inpu
 
 Length is counted in the encoded form: the lowercase ASCII letters, digits, `.`, `_` and `-` count one each, and every other byte of the UTF-8 form counts three. Each part between slashes may be up to 240 and the whole name up to 900.
 
+The encoding keeps names that Windows treats as equal or reserved apart: `a` and `a.` are different names, as are `con` and `nul` and every other device name, so a store folder reads back the same on every platform.
+
 On `s3`, `az` and `gs` a key is at most 1024 bytes, and the longest key a save writes is its marker: the store's prefix, `metadata/`, then 109 characters plus the encoded name (110 or more with an expiry past the year 5188). So on those stores a name may be at most 1024 − 109 − the length of `<prefix>/metadata/` characters long: 898 on `s3://bucket/pre/fix`, while with no prefix or one of up to 5 characters the general 900 is the lower limit. `put` refuses a longer name with `invalid_input` before it stores the file. A store with a long prefix lowers the limit by as much, so keep prefixes short.
 
 ### What each call costs
 
 Requests per call, where a page is up to 1000 keys:
 
-| Call             | Requests                                                                                  |
-| ---------------- | ----------------------------------------------------------------------------------------- |
-| `get`            | 1                                                                                         |
-| `latest`         | 2: one listing, one read                                                                  |
-| `withHash`       | 1 listing per page                                                                        |
-| `byName`, `find` | 1 listing per page, plus 1 read per match                                                 |
-| `remove`         | 3: one read, two deletes                                                                  |
-| `erase`          | 3, plus 1 listing and 1 conditional delete (kept if written within `keepWrittenWithinMs`) |
-| `put`            | the blob put and 2 writes (and `remove`'s 3 with `replaces`)                              |
-| `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal  |
+| Call             | Requests                                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------------------------- |
+| `get`            | 1                                                                                                     |
+| `latest`         | 2: one listing, one read                                                                              |
+| `withHash`       | 1 listing per page                                                                                    |
+| `byName`, `find` | 1 listing per page, plus 1 read per match                                                             |
+| `remove`         | 5: one read, one write, three deletes                                                                 |
+| `erase`          | 5 as `remove`, plus 1 listing and 1 conditional delete (kept if written within `keepWrittenWithinMs`) |
+| `put`            | the blob put and 2 writes (and `remove`'s 5 with `replaces`)                                          |
+| `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal              |
 
-`find` by prefix or pattern lists everything under the literal prefix before the first wildcard, so give it a long one. A store of 10 million entries and files takes about 20,000 list requests per full sweep.
+`find` by prefix or pattern lists everything under the literal prefix before the first wildcard, so give it a long one. When the last part of that prefix could begin a device name (`a`, `co`, `lpt1`), it is two listings, one for each encoded form. A store of 10 million entries and files takes about 20,000 list requests per full sweep.
 
 On a `file` store a listing is a walk of folders, not a request: the markers fan out as `metadata/hashes/<2 hex>/<2 hex>/<hash>/`, so a page reads folders of at most 256 names plus one folder per hash it passes, and a sweep holds no more than one page and those folders in memory. Its time grows with the number of hashes, one folder read each: about 0.2 ms per hash on a local disk, so about 3 minutes per million. A name with many entries is one folder, read whole for each page of `byName` or `latest` on it.
 
@@ -201,10 +224,12 @@ console.log((await files.get(entry.id)).name); // tmp/x
 
 for await (const _ of files.sweep({ delete: true, keep: new Set([byHashOnly]) })) {
 }
-console.log(await files.withHash(entry.hash).then((refs) => refs.length)); // 0
+console.log((await Array.fromAsync(files.withHash(entry.hash))).length); // 0
 ```
 
 An expired entry's file is reported unused too once no live entry holds it and it is older than `keepWrittenWithinMs`.
+
+A `put` whose entry write failed, or a removal that stopped after deleting the entry and was not called again, can leave a marker with no entry, which keeps its file. Pass `checkMarkers: true` to find them: for each marker that has no expiry or an unexpired one, and whose id is older than `keepWrittenWithinMs`, the sweep reads its entry and, when there is none, reports `{ kind: "orphan" }` and with `delete: true` removes the marker. It does not remove a `metadata/removing/` record; calling the removal again does. The file is then reported unused in the same pass if nothing else uses it. `checkMarkers` is off by default because it costs one entry read per unexpired marker older than `keepWrittenWithinMs`, about one read per entry in the store on a full sweep, on top of the listings. Only markers older than `keepWrittenWithinMs` are checked, so a write still landing is not mistaken for an orphan; do not use `keepWrittenWithinMs: 0` with it while writes may be in flight.
 
 To run a big sweep in parallel, give each worker a hash range with `from` and `before` (hex prefixes are fine). To resume one that stopped, pass `after`, the hash of the last finding you handled.
 
