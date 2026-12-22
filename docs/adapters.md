@@ -276,7 +276,7 @@ Every `memory:` URI opens a new, empty store held in the process's memory. The r
 import { openBlobStore } from "@clockgrove/grovestore";
 
 const store = await openBlobStore("memory:");
-const hash = await store.put(new TextEncoder().encode("hello"));
+const hash = await store.put("hello");
 console.log(await store.has(hash)); // true
 
 const other = await openBlobStore("memory:");
@@ -321,7 +321,7 @@ const hash = await store.put(bytes);
 console.log(hash); // 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
 bytes[0] = 0;
 (await store.get(hash))[0] = 0;
-console.log(new TextDecoder().decode(await store.get(hash))); // hello
+console.log(await store.blob(hash).text()); // hello
 console.log(await store.remove?.(hash)); // true
 console.log((await store.describe()).operations.share.state); // unsupported
 ```
@@ -465,7 +465,7 @@ The suite needs a `uri` it may write to when the adapter takes writes. Give `pla
 | `stream mismatch`       | wrong bytes or a wrong size fail `hash_mismatch` and leave the key empty or unchanged                                                                                                                                                                                                                                                                                                           |
 | `upload in progress`    | a 12 MiB blob is absent until its upload ends, then reads back the same                                                                                                                                                                                                                                                                                                                         |
 | `broken upload`         | a source that breaks part-way fails `invalid_input` and leaves nothing under the key                                                                                                                                                                                                                                                                                                            |
-| `put unhashed`          | `putStreamUnhashed` stores 0 B and 1 MiB streams and returns their hash and size; a stream that breaks, passes `maxSize` or is aborted leaves nothing under the key and no temporary file                                                                                                                                                                                                       |
+| `put unhashed`          | `put` of a stream stores 0 B and 1 MiB streams under their hash; a stream that breaks, passes `maxSize` or is aborted leaves nothing under the key and no temporary file                                                                                                                                                                                                                        |
 | `share`                 | a shared link reads back the exact bytes; an absent hash fails `not_found`; an `expiresInS` of 0, or above `maxExpiresInS`, fails `invalid_input` ; an unknown option and `disposition: "download"` fail `invalid_input`; when the store takes the options, a link made with a content type, a file name and `attachment` answers with those headers (skipped when the store offers no `share`) |
 | `upload link`           | a link stores the exact bytes; a body of another size is refused and leaves nothing; a second upload through a link is refused; an `expiresInS` of 0, or above `maxExpiresInS`, or a negative `size` fails `invalid_input` (skipped when the store offers no `uploadLink`). The suite's `fetch` option also serves upload links                                                                 |
 | `get stream`            | `getStream` returns the bytes, fails `not_found` when absent, and errors on planted wrong bytes                                                                                                                                                                                                                                                                                                 |

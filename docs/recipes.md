@@ -45,7 +45,7 @@ async function copyAll(source: BlobStore, target: BlobStore): Promise<number> {
 }
 
 const local = await openBlobStore(pathToFileURL("media").href);
-for (const text of ["one", "two", "three"]) await local.put(new TextEncoder().encode(text));
+for (const text of ["one", "two", "three"]) await local.put(text);
 
 const bucket = await openBlobStore(
   `s3://${process.env.R2_BUCKET}/media?endpoint=https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
@@ -79,7 +79,7 @@ async function getCached(cache: BlobStore, origin: BlobStore, hash: string): Pro
 
 const origin = await openBlobStore(pathToFileURL("origin").href);
 const cache = await openBlobStore(pathToFileURL("cache").href);
-const hash = await origin.put(new TextEncoder().encode("hello"));
+const hash = await origin.put("hello");
 
 console.log(await cache.has(hash)); // false
 console.log(new TextDecoder().decode(await getCached(cache, origin, hash))); // hello
@@ -241,7 +241,7 @@ On `az` and `gs` stores `store.uploadLink` is absent and `describe()` reports `u
 
 ## Store a stream whose hash is not known yet
 
-When the hash and size are not known up front, `putStreamUnhashed` writes the bytes to a temporary file while it hashes them, then stores them under their hash. It resolves `{ hash, size }`. Memory stays flat. `maxSize` stops a stream that runs past a cap, and `tempDir` names the folder for the temporary file.
+When the hash and size are not known up front, `put(stream)` writes the bytes to a temporary file while it hashes them, then stores them under their hash. It resolves the hash; `store.blob(hash).stat()` gives the size. Memory stays flat. `maxSize` stops a stream that runs past a cap, and `tempDir` names the folder for the temporary file.
 
 ```ts
 import { mkdtemp } from "node:fs/promises";
@@ -261,11 +261,11 @@ const body = new ReadableStream<Uint8Array>({
   },
 });
 
-const { hash, size } = await store.putStreamUnhashed(body, {
+const hash = await store.put(body, {
   maxSize: 1024,
   tempDir: tmpdir(),
 });
-console.log(size); // 16
+console.log((await store.blob(hash).stat()).size); // 16
 console.log(await store.has(hash)); // true
 ```
 
@@ -295,7 +295,7 @@ console.log(operations.get.state); // allowed
 console.log(operations.put.state); // unsupported
 
 try {
-  await cdn.put(new TextEncoder().encode("hello"));
+  await cdn.put("hello");
 } catch (error) {
   if (!isStoreError(error)) throw error;
   console.log(error.kind); // unsupported
@@ -417,12 +417,10 @@ async function pass(store: BlobStore, dir: string): Promise<string> {
 
 const dir = await mkdtemp(join(tmpdir(), "changes-"));
 const store = await openBlobStore(pathToFileURL(join(dir, "blobs")).href);
-const [one] = await Promise.all(
-  ["one", "two", "three"].map((text) => store.put(new TextEncoder().encode(text))),
-);
+const [one] = await Promise.all(["one", "two", "three"].map((text) => store.put(text)));
 console.log(await pass(store, dir)); // added 3 removed 0 rewritten 0
 
-await store.put(new TextEncoder().encode("four"));
+await store.put("four");
 await store.remove?.(one);
 console.log(await pass(store, dir)); // added 1 removed 1 rewritten 0
 console.log(await pass(store, dir)); // added 0 removed 0 rewritten 0
@@ -439,7 +437,7 @@ import { pathToFileURL } from "node:url";
 import { openBlobStore } from "@clockgrove/grovestore";
 
 const store = await openBlobStore(pathToFileURL("media").href);
-const hash = await store.put(new TextEncoder().encode("hello world"));
+const hash = await store.put("hello world");
 
 if (store.getRangeUnverified) {
   const stream = await store.getRangeUnverified(hash, { offset: 6, length: 5 });
@@ -490,7 +488,7 @@ const flaky = withStoreFaults(fileAdapter, (call) =>
 );
 const store = await openBlobStore(pathToFileURL("media").href, { adapters: [flaky] });
 
-const hash = await store.put(new TextEncoder().encode("hello"));
+const hash = await store.put("hello");
 try {
   await store.get(hash);
 } catch (error) {

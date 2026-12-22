@@ -51,7 +51,7 @@ const fromEnvironment: CredentialSource = {
 
 const uri = `s3://${process.env.R2_BUCKET}/media?endpoint=https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com&region=auto`;
 const store = await openBlobStore(uri, { credentialSources: [fromEnvironment] });
-const hash = await store.put(new TextEncoder().encode("voice memo"));
+const hash = await store.put("voice memo");
 console.log(await store.has(hash)); // true
 ```
 

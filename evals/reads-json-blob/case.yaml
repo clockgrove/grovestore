@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: reads-json-blob
+expected_outcome: |
+  A small settings module over GroveStore that stores JSON with the short put, reads it back with blob(hash).json() and gives its read path a read-only store.

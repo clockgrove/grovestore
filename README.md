@@ -15,7 +15,7 @@ GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, 
 npm install @clockgrove/grovestore
 ```
 
-Save this as `quickstart.mjs` and run `node quickstart.mjs`. It stores a file in `./media` and reads it back to a new path.
+Save this as `quickstart.mjs` and run `node quickstart.mjs`. It stores a string, a JSON document and a file in `./media` and reads each back in the form it needs.
 
 ```ts
 import { readFile, writeFile } from "node:fs/promises";
@@ -24,12 +24,18 @@ import { openBlobStore } from "@clockgrove/grovestore";
 
 const store = await openBlobStore(pathToFileURL("media").href);
 
+const note = await store.put("a stand-in for a note");
+console.log(await store.blob(note).text()); // a stand-in for a note
+
+const settings = await store.put(JSON.stringify({ theme: "dark" }));
+console.log(await store.blob(settings).json()); // { theme: 'dark' }
+
 await writeFile("photo.txt", "a stand-in for a large photo");
 const hash = await store.putFile("photo.txt");
 console.log(hash); // 0a9a14692f2e9d3c4dfe3933686b116d24e672640284c4a4d5020d369025871a
 console.log(await store.has(hash)); // true
 
-await store.getFile(hash, "copy.txt");
+await store.blob(hash).file("copy.txt");
 console.log(await readFile("copy.txt", "utf8")); // a stand-in for a large photo
 ```
 
@@ -56,18 +62,20 @@ Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through 
 
 Every store has the same methods. Reads work on every store; writes work on every store that takes them.
 
-| Method      | Takes or gives                              | Memory                     |
-| ----------- | ------------------------------------------- | -------------------------- |
-| `put`       | a `Uint8Array`, returns its hash            | the whole blob             |
-| `get`       | a hash, returns a `Uint8Array`              | the whole blob             |
-| `putFile`   | a file path, returns its hash               | flat on writable built-ins |
-| `getFile`   | a hash and a target path                    | flat on all built-ins      |
-| `putStream` | a hash, a web `ReadableStream` and its size | flat on writable built-ins |
-| `getStream` | a hash, returns a web `ReadableStream`      | flat on all built-ins      |
-| `has`       | a hash, returns `true` or `false`           | none                       |
-| `stat`      | a hash, returns its size and write time     | none                       |
+| Method      | Takes or gives                                                                                   | Memory                                              |
+| ----------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| `put`       | a string, bytes, a `Blob` or a stream, returns its hash                                          | the whole blob, but a `Blob` and a stream stay flat |
+| `blob`      | a hash, returns a handle to read it as `bytes()`, `text()`, `json()`, `stream()` or `file(path)` | as the read you pick                                |
+| `readonly`  | nothing, returns a view of the store with no write methods                                       | none                                                |
+| `get`       | a hash, returns a `Uint8Array`                                                                   | the whole blob                                      |
+| `putFile`   | a file path, returns its hash                                                                    | flat on writable built-ins                          |
+| `getFile`   | a hash and a target path                                                                         | flat on all built-ins                               |
+| `putStream` | a hash, a web `ReadableStream` and its size                                                      | flat on writable built-ins                          |
+| `getStream` | a hash, returns a web `ReadableStream`                                                           | flat on all built-ins                               |
+| `has`       | a hash, returns `true` or `false`                                                                | none                                                |
+| `stat`      | a hash, returns its size and write time                                                          | none                                                |
 
-`get` and `getFile` never return bytes that differ from the hash; they fail `hash_mismatch` instead. `getFile` moves the file into place only after the hash checks out, so the target path is untouched on failure. A stream from `getStream` errors `hash_mismatch` at its end instead of ending cleanly. `putStream` checks the bytes against the hash and size you give it and stores nothing when they differ.
+`put` takes a string (stored as UTF-8), a `Uint8Array`, an `ArrayBuffer`, a `Blob` or `File`, or a web `ReadableStream` of unknown size; a stream waits in a temporary file while it is hashed, and `maxSize` caps any source. `blob(hash).text()` and `.json()` fail `invalid_input` when the bytes are not UTF-8 text or JSON. Hand code that should only read `store.readonly()`: it has no `put`, `putFile`, `putStream`, `remove`, `share` or `uploadLink`, in its types or at run time. `get` and `getFile` never return bytes that differ from the hash; they fail `hash_mismatch` instead. `getFile` moves the file into place only after the hash checks out, so the target path is untouched on failure. A stream from `getStream` errors `hash_mismatch` at its end instead of ending cleanly. `putStream` checks the bytes against the hash and size you give it and stores nothing when they differ.
 
 Every call takes a trailing `{ signal }`: pass `AbortSignal.timeout(ms)` for a deadline or an `AbortController`'s signal to cancel. An aborted call rejects with the signal's reason, which is not a `StoreError`, and leaves nothing behind. A request that moves no bytes for 30 seconds (`idleTimeoutMs`) fails `unavailable`. See [Cancellation and timeouts](docs/concepts.md#cancellation-and-timeouts).
 
@@ -101,9 +109,9 @@ const store = await openBlobStore(
   { credentialSources: [fromEnvironment] },
 );
 
-const hash = await store.put(new TextEncoder().encode("voice memo"));
+const hash = await store.put("voice memo");
 console.log(hash); // 200a56e016853d09bb96badb7debe15aba952be418774ff2d4520884876cf35e
-console.log(new TextDecoder().decode(await store.get(hash))); // voice memo
+console.log(await store.blob(hash).text()); // voice memo
 
 if (store.share) {
   const link = await store.share(hash, { expiresInS: 3600 });
@@ -135,7 +143,7 @@ import { pathToFileURL } from "node:url";
 import { openBlobStore } from "@clockgrove/grovestore";
 
 const store = await openBlobStore(pathToFileURL("media").href);
-const hash = await store.put(new TextEncoder().encode("draft 1"));
+const hash = await store.put("draft 1");
 
 if (store.list && store.remove) {
   for await (const listed of store.list()) console.log(listed === hash); // true
@@ -147,6 +155,22 @@ if (store.list && store.remove) {
 ### Keep Git LFS media in your own store
 
 The package's `grovestore` command makes any store the home of a Git repository's LFS media, such as a bucket or a shared folder. `grovestore lfs setup <store-uri>` turns it on for one clone, and `git push` and `git lfs pull` then work as before. See [Git LFS](docs/git-lfs.md).
+
+### Give read-only code a read-only store
+
+`store.readonly()` returns a view with no write methods, so a part of your app that serves reads cannot write or remove, and `describe()` says `readonly: true`:
+
+```ts
+import { openBlobStore } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const hash = await store.put(JSON.stringify({ theme: "dark" }));
+
+const reader = store.readonly();
+console.log(await reader.blob(hash).json()); // { theme: 'dark' }
+console.log("put" in reader); // false
+console.log((await reader.describe()).readonly); // true
+```
 
 ### Know what the caller may do
 
@@ -192,7 +216,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 - Node 24 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
 - No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store.
 - ESM only, with its own type declarations.
-- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
+- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`, and a stream given to `put` is held in memory. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
 
 Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whole test suite passes, so `engines` names `node >=24`.
 

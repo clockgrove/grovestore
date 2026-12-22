@@ -18,7 +18,7 @@ try {
   console.log(`stored ${hash}`);
   console.log(`has ${await store.has(hash)}`);
 
-  const back = await store.get(hash);
+  const back = await store.blob(hash).bytes();
   assert.deepEqual(back, bytes);
   console.log(`read ${back.length} bytes, same`);
 
