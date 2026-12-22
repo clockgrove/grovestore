@@ -38,11 +38,12 @@ A store URI has the same form as everywhere else ([Stores](../README.md#stores))
 
 ## Commands
 
-| Command                            | What it does                                                                         |
-| ---------------------------------- | ------------------------------------------------------------------------------------ |
-| `grovestore lfs setup <store-uri>` | Points this clone's Git LFS at the store. Run it again to change the store.          |
-| `grovestore lfs remove`            | Removes the settings `setup` wrote. Git LFS uses the host again.                     |
-| `grovestore lfs agent <store-uri>` | The Git LFS custom transfer agent. Git LFS starts it; you do not run it by yourself. |
+| Command                            | What it does                                                                                 |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- |
+| `grovestore lfs setup <store-uri>` | Points this clone's Git LFS at the store. Run it again to change the store.                  |
+| `grovestore lfs repair`            | Rewrites the three settings for the Node and command that run it, and keeps the saved store. |
+| `grovestore lfs remove`            | Removes the settings `setup` wrote. Git LFS uses the host again.                             |
+| `grovestore lfs agent <store-uri>` | The Git LFS custom transfer agent. Git LFS starts it; you do not run it by yourself.         |
 
 `setup` writes three settings to the clone's local Git config and prints each one:
 
@@ -50,7 +51,9 @@ A store URI has the same form as everywhere else ([Stores](../README.md#stores))
 - `lfs.customtransfer.grovestore.path`: the Node program that ran `setup`.
 - `lfs.customtransfer.grovestore.args`: the command's own path, `lfs agent` and the store URI.
 
-It writes nothing else, and it fails if the clone already names another standalone transfer agent. Run `setup` again if you move Node or the package.
+It writes nothing else, and it fails if the clone already names another standalone transfer agent.
+
+A version manager keeps each Node version in its own folder. When Node or `grovestore` sits inside the folder of one version of nvm (nvm-windows too, including its `NVM_SYMLINK` folder), fnm or Volta, `setup` and `repair` print a note on stderr: removing that version stops Git LFS in this clone. Setup cannot write a path that outlives the version, because with nvm the global package is removed with it. Install `@clockgrove/grovestore` with the Node you keep and run `grovestore lfs repair` in the clone. `repair` takes no arguments. It fails if the clone has no GroveStore settings (run `setup` with the store URI then) or if the saved command line is not one that `setup` wrote.
 
 ## Credentials
 
@@ -95,5 +98,7 @@ Git LFS prints the store's [error kind](reference.md#storeerror) and message bes
 | `unauthenticated` | The store got no usable credential. Check the variables above.                              |
 | `hash_mismatch`   | The stored bytes are not the ones committed. The pull fails and the pointer stays in place. |
 | `unsupported`     | The store takes no writes, or an SDK package is missing; the message says which.            |
+
+If Git LFS cannot start the agent, the Node or the command that `setup` saved is gone, as after a removed Node version or a moved install. Windows is the same. Install `@clockgrove/grovestore` globally under the Node you use now, with the store's SDK, then run `grovestore lfs repair` in each affected clone. `GIT_TRACE=1 git lfs pull` shows the saved command line.
 
 Transfers stream, so a large file does not need memory of its size, and Git LFS shows its usual progress.
