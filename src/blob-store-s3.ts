@@ -736,7 +736,7 @@ async function openBackend(
 
   const directoryBucket = bucket.endsWith("--x-s3");
 
-  async function* objects(prefix = listPrefix, signal?: AbortSignal) {
+  async function* objects(prefix = listPrefix, signal?: AbortSignal, startAfter?: string) {
     let token: string | undefined;
     do {
       signal?.throwIfAborted();
@@ -747,6 +747,10 @@ async function openBackend(
             Bucket: bucket,
             Prefix: prefix,
             ContinuationToken: token,
+            // Directory buckets do not support StartAfter; callers skip client-side.
+            ...(token === undefined && startAfter !== undefined && !directoryBucket
+              ? { StartAfter: startAfter }
+              : {}),
           }),
           { abortSignal: signal },
         );
@@ -822,6 +826,7 @@ async function openBackend(
 
   return {
     shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
+    resumesList: true,
     async describe({ signal } = {}) {
       signal?.throwIfAborted();
       if (provider) await credentials();
@@ -893,12 +898,17 @@ async function openBackend(
       }
     },
     putStream: (hash, source, { size, signal }) => upload(hash, source, size, signal),
-    async *list({ signal } = {}) {
-      for await (const { hash } of objects(listPrefix, signal)) yield hash;
+    async *list({ signal, after } = {}) {
+      const startAfter = after === undefined ? undefined : `${listPrefix}${after}`;
+      for await (const { hash } of objects(listPrefix, signal, startAfter))
+        if (after === undefined || hash > after) yield hash;
     },
-    async *listEntries({ signal } = {}) {
-      for await (const { hash, item } of objects(listPrefix, signal))
+    async *listEntries({ signal, after } = {}) {
+      const startAfter = after === undefined ? undefined : `${listPrefix}${after}`;
+      for await (const { hash, item } of objects(listPrefix, signal, startAfter)) {
+        if (after !== undefined && hash <= after) continue;
         yield { hash, identity: writeIdentity(item, "list"), size: item.Size };
+      }
     },
     async removeIf(hash, condition, { signal } = {}) {
       const identity = await currentIdentity(hash, signal);
