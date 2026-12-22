@@ -3,7 +3,7 @@ import { httpsAdapter } from "./blob-store-https.ts";
 import { s3Adapter } from "./blob-store-s3.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 
-export const STORE_OPERATIONS = ["put", "get", "has", "list", "remove", "share"] as const;
+export const STORE_OPERATIONS = ["put", "get", "has", "list", "remove", "share", "upload"] as const;
 export type StoreOperation = (typeof STORE_OPERATIONS)[number];
 
 export const STORE_ERROR_KINDS = [
@@ -44,7 +44,7 @@ export type LearnedBy = "adapter" | "probe" | "credential";
 export interface OperationReport {
   state: OperationState;
   learnedBy: LearnedBy;
-  /** Only on `share`: the longest link, in seconds, the store can sign. */
+  /** Only on `share` and `upload`: the longest link, in seconds, the store can sign. */
   maxExpiresInS?: number;
 }
 export type CredentialKind = CredentialAnswer["kind"];
@@ -82,6 +82,25 @@ export interface SharedLink {
   /** The life the link was signed for, in seconds. */
   expiresInS: number;
   /** Present only when the link is shorter than asked because the credential that signs it expires sooner; the link then expires with the credential. */
+  limitedBy?: "credential";
+}
+
+export interface UploadLinkOptions extends CallOptions {
+  /** The blob's exact length in bytes: a non-negative safe integer. */
+  size: number;
+  /** How long the link should last, in seconds: a positive safe integer. */
+  expiresInS: number;
+}
+
+/** A time-limited link a browser or any HTTP client can upload one blob through, without the bytes passing the app. */
+export interface UploadLink {
+  url: string;
+  /** Always "PUT". */
+  method: "PUT";
+  /** Send exactly these headers with the body; the body's own Content-Length must equal `size`. */
+  headers: Record<string, string>;
+  expiresAt: Date;
+  expiresInS: number;
   limitedBy?: "credential";
 }
 
@@ -201,6 +220,8 @@ export interface BlobStore {
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
   remove?(hash: string, options?: CallOptions): Promise<boolean>;
   share?(hash: string, options: ShareOptions): Promise<SharedLink>;
+  /** Present only when the adapter offers it. The service, not this process, receives the bytes, so confirm them with a verified read before use. */
+  uploadLink?(hash: string, options: UploadLinkOptions): Promise<UploadLink>;
 }
 
 /** What an adapter returns from open(); the registry wraps it into a BlobStore. */
@@ -242,6 +263,9 @@ export interface StoreBackend {
   share?(hash: string, options: ShareOptions): Promise<SharedLink>;
   /** The longest link, in seconds, the backend can sign. */
   shareMaxExpiresInS?: number;
+  uploadLink?(hash: string, options: UploadLinkOptions): Promise<UploadLink>;
+  /** The longest upload link, in seconds, the backend can sign. */
+  uploadMaxExpiresInS?: number;
 }
 
 export interface CredentialRequest {
@@ -984,6 +1008,7 @@ function wrapBackendAsStore(
         list: backend.list !== undefined || backend.listEntries !== undefined,
         remove: backend.remove !== undefined || backend.removeIf !== undefined,
         share: backend.share !== undefined,
+        upload: backend.uploadLink !== undefined,
       };
       const operations = {} as Record<StoreOperation, OperationReport>;
       for (const op of STORE_OPERATIONS) {
@@ -995,6 +1020,9 @@ function wrapBackendAsStore(
           : (seen ?? said ?? { state: "unknown", learnedBy: "adapter" });
         if (op === "share" && implemented[op] && backend.shareMaxExpiresInS !== undefined) {
           operations[op] = { ...operations[op], maxExpiresInS: backend.shareMaxExpiresInS };
+        }
+        if (op === "upload" && implemented[op] && backend.uploadMaxExpiresInS !== undefined) {
+          operations[op] = { ...operations[op], maxExpiresInS: backend.uploadMaxExpiresInS };
         }
       }
       return {
@@ -1284,7 +1312,7 @@ function wrapBackendAsStore(
     };
   }
 
-  const { list, listEntries, remove, removeIf, share } = backend;
+  const { list, listEntries, remove, removeIf, share, uploadLink } = backend;
   function wrapList<T>(iterate: (options?: CallOptions) => AsyncIterable<T>) {
     return (options?: CallOptions): AsyncIterableIterator<T> => {
       const signal = options?.signal;
@@ -1407,6 +1435,35 @@ function wrapBackendAsStore(
       }
       return raceAbort(options.signal, () =>
         learn("share", () => guarded(() => share.call(backend, hash, options))),
+      );
+    };
+  }
+  if (uploadLink) {
+    store.uploadLink = async (hash, options) => {
+      throwIfAborted(options?.signal);
+      checkHash(hash);
+      const size = options?.size;
+      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+        throw new StoreError("invalid_input", "uploadLink takes size, a non-negative integer", {
+          details: { operation: "upload", size },
+        });
+      }
+      const expiresInS = options.expiresInS;
+      if (typeof expiresInS !== "number" || !Number.isSafeInteger(expiresInS) || expiresInS < 1) {
+        throw new StoreError("invalid_input", "uploadLink takes expiresInS, a positive integer", {
+          details: { operation: "upload", expiresInS },
+        });
+      }
+      const max = backend.uploadMaxExpiresInS;
+      if (max !== undefined && expiresInS > max) {
+        throw new StoreError(
+          "invalid_input",
+          `uploadLink cannot sign a link longer than ${max} seconds`,
+          { details: { operation: "upload", expiresInS, maxExpiresInS: max } },
+        );
+      }
+      return raceAbort(options.signal, () =>
+        learn("upload", () => guarded(() => uploadLink.call(backend, hash, options))),
       );
     };
   }
