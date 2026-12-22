@@ -76,6 +76,7 @@ test("the package entry exports the documented runtime values", async () => {
     "httpsAdapter",
     "isStoreError",
     "openBlobStore",
+    "parseHash",
     "runStoreSuite",
     "s3Adapter",
     "withStoreFaults",

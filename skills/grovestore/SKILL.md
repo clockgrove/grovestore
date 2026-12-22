@@ -41,6 +41,8 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 - **An edit is a new hash.** Store the new bytes, then update the record. There is no overwrite.
 - **Equal files share one blob.** Two records can point at the same hash, so deleting one record must not delete the blob while another needs it. See [Delete safely](#delete-safely).
 
+`parseHash(text)` turns uppercase hex, `sha256:<hex>` or `sha256-<base64>` (the integrity form other tools print) into the store's lowercase hex hash. Malformed input fails `invalid_input`. Store methods take only the lowercase form, so convert before the call.
+
 ## Pick a method
 
 | You have                               | Use                                              | Memory         |
@@ -141,7 +143,7 @@ server.close();
 
 When an app must work on stores without `share`, stream the blob through its own route instead.
 
-`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. The longest life is 604800 seconds, and 43200 seconds on a `gs` store with an `identity` credential. Use the returned `expiresAt`: a temporary credential can shorten the link. On `az` a SAS token cannot share (`forbidden`); an account key or an identity can. A `gs` credential that cannot sign (user credentials from `gcloud auth application-default login`) fails `unsupported`. See [references/cloud-stores.md](references/cloud-stores.md).
+`share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. Options `contentType` (such as `image/png`), `fileName` and `disposition` (`"inline"` or `"attachment"`) set the headers the link answers with; a `fileName` alone means `attachment`. Any other option, or a malformed one, fails `invalid_input` with `details.option`. A browser shows an inline file from the bucket's origin, where HTML or SVG can run script, so share untrusted uploads with `disposition: "attachment"`, and use `inline` only for trusted content with a fixed safe type, never a type from the uploader and never `text/html` or `image/svg+xml` for user content. The longest life is 604800 seconds, and 43200 seconds on a `gs` store with an `identity` credential. Use the returned `expiresAt`: a temporary credential can shorten the link. On `az` a SAS token cannot share (`forbidden`); an account key or an identity can. A `gs` credential that cannot sign (user credentials from `gcloud auth application-default login`) fails `unsupported`. See [references/cloud-stores.md](references/cloud-stores.md).
 
 ## Workers and runtimes with no disk
 

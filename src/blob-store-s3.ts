@@ -822,6 +822,7 @@ async function openBackend(
 
   return {
     shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
+    shareResponseHeaders: true,
     async describe({ signal } = {}) {
       signal?.throwIfAborted();
       if (provider) await credentials();
@@ -924,7 +925,7 @@ async function openBackend(
       }
       return { status: "removed" };
     },
-    async share(hash, { expiresInS, signal }) {
+    async share(hash, { expiresInS, signal, contentType, contentDisposition }) {
       if (!(await exists(hash, "share", signal))) {
         throw new StoreError("not_found", `The blob ${hash} is not in ${shown}`, {
           details: { store: shown, operation: "share", identity: current.id, hash },
@@ -954,7 +955,14 @@ async function openBackend(
       try {
         url = await sdk.presigner.getSignedUrl(
           client,
-          new sdk.s3.GetObjectCommand({ Bucket: bucket, Key: keyOf(hash) }),
+          new sdk.s3.GetObjectCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            ...(contentType !== undefined && { ResponseContentType: contentType }),
+            ...(contentDisposition !== undefined && {
+              ResponseContentDisposition: contentDisposition,
+            }),
+          }),
           { expiresIn: granted, signingDate: new Date(now) },
         );
       } catch (error) {

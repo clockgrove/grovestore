@@ -725,7 +725,8 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
       }
       return {
         shareMaxExpiresInS: answer.kind === "serviceAccount" ? 604800 : 43200,
-        async share(hash, { expiresInS, signal }) {
+        shareResponseHeaders: true,
+        async share(hash, { expiresInS, signal, contentType, contentDisposition }) {
           const target = file(hash, "share");
           let found: boolean;
           try {
@@ -772,6 +773,10 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
                   expires: end,
                   accessibleAt: new Date(start),
                   ...(signingEndpoint ? { signingEndpoint } : {}),
+                  ...(contentType === undefined ? {} : { responseType: contentType }),
+                  ...(contentDisposition === undefined
+                    ? {}
+                    : { responseDisposition: contentDisposition }),
                 }),
               ),
             );
