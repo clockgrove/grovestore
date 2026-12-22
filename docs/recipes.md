@@ -12,8 +12,10 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 - [Find what changed since the last pass](#find-what-changed-since-the-last-pass)
 - [Collect what several subagents saved under one name](#collect-what-several-subagents-saved-under-one-name)
 - [Read part of a blob](#read-part-of-a-blob)
+- [Show transfer progress](#show-transfer-progress)
 - [Put a deadline on a call](#put-a-deadline-on-a-call)
 - [Test your error handling](#test-your-error-handling)
+- [Give an agent a store](#give-an-agent-a-store)
 - [Check your own S3 endpoint](#check-your-own-s3-endpoint)
 
 ## Copy every blob to another store
@@ -539,6 +541,41 @@ if (store.getRangeUnverified) {
 
 `withStoreFaults` treats a range read as `get`, so `inject` reaches it the same way.
 
+## Show transfer progress
+
+`onProgress` takes `{ bytes, total?, skipped? }`. `putFile` and `putStream` know `total` on every call; `getFile` gives it on the last call. Every successful transfer ends with a call where `bytes` equals `total`.
+
+```ts
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { openBlobStore, type TransferProgress } from "@clockgrove/grovestore";
+
+const dir = await mkdtemp(join(tmpdir(), "grovestore-"));
+const store = await openBlobStore(pathToFileURL(join(dir, "store")).href);
+const source = join(dir, "source.bin");
+await writeFile(source, new Uint8Array(1024 * 1024));
+
+let last: TransferProgress | undefined;
+const hash = await store.putFile(source, {
+  onProgress(progress) {
+    last = progress;
+    if (progress.total) console.error(`${Math.floor((progress.bytes / progress.total) * 100)}%`);
+  },
+});
+console.log(last?.bytes === last?.total); // true
+
+await store.getFile(hash, join(dir, "copy.bin"), {
+  onProgress(progress) {
+    last = progress;
+  },
+});
+console.log(last?.bytes === 1024 * 1024); // true
+```
+
+Calls come at most one per 100 ms, plus the first and the last. A callback that throws is dropped for the rest of that call and the transfer goes on.
+
 ## Put a deadline on a call
 
 Pass `AbortSignal.timeout(ms)` to bound a whole call. A call that runs out of time rejects with the signal's `TimeoutError`, which is not a `StoreError`; a store failure still is. Aborting a write leaves nothing under the key.
@@ -563,6 +600,122 @@ try {
   if (isStoreError(error)) console.log(`store failed: ${error.kind}`);
   else if (signal.aborted) console.log("out of time");
   else throw error;
+}
+```
+
+## Trace each call with OpenTelemetry
+
+Pass an `observer` to `openBlobStore` and it is told when each call starts and ends. This one opens a span on `start` and closes it on `end`; `id` pairs the two. OpenTelemetry is your app's dependency, not the package's. A simple span processor exports in the background, so the program flushes the provider before it reads the spans.
+
+```ts
+import { SpanStatusCode, trace } from "@opentelemetry/api";
+import type { Span } from "@opentelemetry/api";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const exporter = new InMemorySpanExporter();
+const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+const tracer = provider.getTracer("grovestore-recipe");
+
+const open = new Map<number, Span>();
+const store = await openBlobStore("memory://traced", {
+  observer(event) {
+    if (event.phase === "start") {
+      open.set(
+        event.id,
+        tracer.startSpan(`grovestore ${event.operation}`, {
+          attributes: {
+            "store.scheme": event.scheme,
+            ...(event.hash && { "store.hash": event.hash }),
+          },
+        }),
+      );
+      return;
+    }
+    const span = open.get(event.id);
+    open.delete(event.id);
+    if (!span) return;
+    span.setAttribute("store.bytes", event.bytes);
+    span.setAttribute("store.outcome", event.outcome);
+    if (event.errorKind) span.setAttribute("store.error_kind", event.errorKind);
+    if (event.outcome === "failed") span.setStatus({ code: SpanStatusCode.ERROR });
+    span.end();
+  },
+});
+
+const hash = await store.put("hello");
+await store.get(hash);
+for await (const chunk of await store.getStream(hash)) void chunk;
+try {
+  await store.get("0".repeat(64));
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+}
+
+await provider.forceFlush();
+const rows = exporter.getFinishedSpans().map((span) => {
+  const {
+    "store.bytes": bytes,
+    "store.outcome": outcome,
+    "store.error_kind": kind,
+  } = span.attributes;
+  return `${span.name} ${bytes} ${outcome} ${kind ?? "-"}`;
+});
+console.log(rows[0]); // grovestore put 5 ok -
+console.log(rows[1]); // grovestore get 5 ok -
+console.log(rows[2]); // grovestore getStream 5 ok -
+console.log(rows[3]); // grovestore get 0 failed not_found
+```
+
+## Keep an append-only audit log
+
+The observer is called synchronously and its result is not awaited, so this one chains each write onto a queue and waits for the queue before reading the log. Events never hold credentials, URLs or bytes, so the log is safe to keep.
+
+```ts
+import { appendFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
+
+const folder = await mkdtemp(join(tmpdir(), "audit-"));
+const logPath = join(folder, "audit.log");
+let queue: Promise<void> = Promise.resolve();
+
+try {
+  const store = await openBlobStore("memory://audited", {
+    observer(event) {
+      if (event.phase !== "end") return;
+      const { phase, id, durationMs, ...rest } = event;
+      const line = `${JSON.stringify({ time: new Date().toISOString(), ...rest })}\n`;
+      queue = queue.then(() => appendFile(logPath, line, { flag: "a" }));
+    },
+  });
+
+  const hash = await store.put("hello");
+  await store.get(hash);
+  try {
+    await store.get("0".repeat(64));
+  } catch (error) {
+    if (!isStoreError(error)) throw error;
+  }
+
+  await queue;
+  const rows = (await readFile(logPath, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const { operation, scheme, bytes, outcome, errorKind } = JSON.parse(line);
+      return `${operation} ${scheme} ${bytes} ${outcome} ${errorKind ?? "-"}`;
+    });
+  console.log(rows[0]); // put memory 5 ok -
+  console.log(rows[1]); // get memory 5 ok -
+  console.log(rows[2]); // get memory 0 failed not_found
+} finally {
+  await rm(folder, { recursive: true, force: true });
 }
 ```
 
@@ -602,6 +755,61 @@ try {
 ```
 
 `inject` receives `{ operation, hash? }`, where `operation` is `open`, `describe`, `put`, `get`, `has`, `list`, `remove`, `share` or `upload`, and returns an error kind or `undefined`. `put` covers `putStream` and `putFile`; `get` covers `getStream` and `getFile`.
+
+## Give an agent a store
+
+`aiSdkTools` gives the Vercel AI SDK tools over a store: read, range, check and list by default. Install the SDK first (see [Agent tools](reference.md#agent-tools)). This program scripts the model so it runs with no provider: it calls `read_blob` with a hash, then answers. A real app passes its provider's model in place of `MockLanguageModelV4`.
+
+```ts
+import { generateText, stepCountIs } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { openBlobStore } from "@clockgrove/grovestore";
+import { aiSdkTools } from "@clockgrove/grovestore/ai-sdk";
+
+const store = await openBlobStore("memory:");
+const hash = await store.put("hello grove");
+
+const usage = {
+  inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+  outputTokens: { total: 1, text: 1, reasoning: undefined },
+};
+const steps = [
+  {
+    content: [
+      {
+        type: "tool-call" as const,
+        toolCallId: "a",
+        toolName: "read_blob",
+        input: JSON.stringify({ hash }),
+      },
+    ],
+    finishReason: { unified: "tool-calls" as const, raw: undefined },
+    usage,
+    warnings: [],
+  },
+  {
+    content: [{ type: "text" as const, text: "The blob says hello grove." }],
+    finishReason: { unified: "stop" as const, raw: undefined },
+    usage,
+    warnings: [],
+  },
+];
+let next = 0;
+const model = new MockLanguageModelV4({ doGenerate: async () => steps[next++] ?? steps[1]! });
+
+const agent = aiSdkTools(store);
+console.log(Object.keys(agent.tools).join(" ")); // read_blob read_range check_blob list_blobs
+
+const result = await generateText({
+  model,
+  prompt: "What is in the blob?",
+  ...agent,
+  stopWhen: stepCountIs(3),
+});
+console.log(result.text); // The blob says hello grove.
+```
+
+The tools return a blob's text, or for binary a description with its type, size and hash. Content the model reads is untrusted: keep `put`, `share` and `remove` off, or set them to `"approval"`, wherever a blob's text could steer the agent.
 
 ## Check your own S3 endpoint
 

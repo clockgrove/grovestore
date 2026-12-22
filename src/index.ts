@@ -46,9 +46,11 @@ export type {
   PutStreamOptions,
   ReadonlyBlobHandle,
   ReadonlyBlobStore,
+  ProgressCallback,
   PutSource,
   PutSourceOptions,
   RangeRead,
+  ReadOptions,
   RemoveCondition,
   RemoveResult,
   SharedLink,
@@ -56,13 +58,19 @@ export type {
   ShareDisposition,
   BackendShareOptions,
   StoreAdapter,
+  StoreCallEnd,
+  StoreCallEvent,
+  StoreCallOperation,
+  StoreCallStart,
   StoreBackend,
   StoreDescription,
   StoreEntry,
   StoreErrorKind,
+  StoreObserver,
   StoreOperation,
   StoreRegistryOptions,
   StreamSource,
+  TransferProgress,
   UploadLink,
   UploadLinkOptions,
   Versioning,
@@ -74,6 +82,8 @@ export const gsAdapter: StoreAdapter = google;
 export { fileAdapter } from "./blob-store-file.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
 export { memoryAdapter } from "./blob-store-memory.ts";
+export { createR2Adapter } from "./blob-store-r2.ts";
+export type { R2BucketBinding } from "./blob-store-r2.ts";
 export {
   createS3Adapter,
   s3Adapter,

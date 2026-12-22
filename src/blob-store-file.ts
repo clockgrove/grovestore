@@ -232,19 +232,21 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     }
   }
 
-  /** Runs `write` with a temporary path to fill, or with none when the store already holds the blob. */
+  /** Runs `write` with a temporary path to fill, or with none when the store already holds the blob; resolves whether it held it. */
   async function store(
     hash: string,
     write: (temp?: string) => Promise<void>,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const target = join(dir, hash);
     const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
+    let held = false;
     try {
       signal?.throwIfAborted();
       await makeFolder(signal);
       await sweep(temp, signal);
       if (await renew(hash, signal)) {
+        held = true;
         await write();
       } else {
         const timer = setInterval(() => {
@@ -278,6 +280,7 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
         }
       }
       await syncFolder(dir);
+      return held;
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {});
       if (signal?.aborted) throw signal.reason;
@@ -548,17 +551,19 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     },
     async put(hash, bytes, options) {
       const signal = options?.signal;
-      await store(
+      return (await store(
         hash,
         async (temp) => {
           if (temp) await writeFile(temp, bytes, { flag: "wx", flush: true, signal });
         },
         signal,
-      );
+      ))
+        ? "held"
+        : undefined;
     },
     async putStream(hash, source, options) {
       const signal = options.signal;
-      await store(
+      return (await store(
         hash,
         async (temp) => {
           // Even a held key reads the verified stream to its end, so a difference still fails hash_mismatch.
@@ -575,7 +580,9 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
           }
         },
         signal,
-      );
+      ))
+        ? "held"
+        : undefined;
     },
     async getStream(hash, options) {
       const signal = options?.signal;

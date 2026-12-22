@@ -1,12 +1,13 @@
 # Adapters
 
-An adapter serves one URI scheme. GroveStore has six built in, `az`, `file`, `gs`, `https`, `memory` and `s3`, and you can register your own. This page gives each built-in adapter's exact behavior, then shows how to write an adapter and prove it.
+An adapter serves one URI scheme. GroveStore has six built in, `az`, `file`, `gs`, `https`, `memory` and `s3`, plus `r2` for a Worker's R2 binding, which you register, and you can register your own. This page gives each built-in adapter's exact behavior, then shows how to write an adapter and prove it.
 
 - [file://](#file-a-local-folder)
 - [https://](#https-a-web-host-read-only)
 - [Azure Blob and Google Cloud Storage](#azure-blob-and-google-cloud-storage)
 - [memory:](#memory-one-processs-memory)
 - [s3://](#s3-aws-s3-and-cloudflare-r2)
+- [r2://](#r2-an-r2-binding-in-a-worker)
 - [Write your own adapter](#write-your-own-adapter)
 - [Prove an adapter](#prove-an-adapter)
 
@@ -261,6 +262,62 @@ Errors mapped from an S3 answer carry `store`, `operation`, `identity`, `status`
 
 The repository's tests run this adapter offline against a scripted stub that answers as AWS and as R2 do, and against a pinned Versity Gateway binary that serves a real S3 API. The release suite also runs it against a live Cloudflare R2 bucket.
 
+## r2: an R2 binding in a Worker
+
+A Worker reaches its R2 bucket through a binding, with no S3 keys. `createR2Adapter(bucket)` turns the binding into a store adapter with scheme `r2`. It is not registered by default: pass it in `adapters`. Declare the binding under `r2_buckets` in the Worker's Wrangler config, and turn on the `nodejs_compat` flag.
+
+`r2://files/uploads` keeps each blob as the object `uploads/sha256/<hash>`. The host is a label that errors and `describe()` show; the binding decides the bucket. The prefix is optional. The key layout is the `s3` adapter's, so an `s3` store over the same bucket and prefix, through R2's S3 API from Node, reads blobs the Worker wrote, and the reverse.
+
+This Worker stores a file on `PUT` and serves it on `GET /<hash>`:
+
+```ts
+import {
+  createR2Adapter,
+  isStoreError,
+  openBlobStore,
+  type R2BucketBinding,
+} from "@clockgrove/grovestore";
+
+interface Env {
+  FILES: R2BucketBinding;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const store = await openBlobStore("r2://files/uploads", {
+      adapters: [createR2Adapter(env.FILES)],
+    });
+    if (request.method === "PUT") {
+      const hash = await store.put(await request.blob());
+      return new Response(hash, { status: 201 });
+    }
+    try {
+      return new Response(await store.getStream(new URL(request.url).pathname.slice(1)));
+    } catch (error) {
+      if (isStoreError(error) && (error.kind === "not_found" || error.kind === "invalid_input"))
+        return new Response("Not found", { status: 404 });
+      throw error;
+    }
+  },
+};
+```
+
+A malformed hash fails `invalid_input`; an absent blob fails `not_found`.
+
+| Aspect     | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Operations | `get`, `has`, `list`, `put` and `remove`, with streams and range reads. `list` takes `after`. `share` and `uploadLink` are absent: a binding cannot presign, so use an `s3` store with R2 keys for links.                                                                                                                                                                                                                                                                                                     |
+| Auth       | `identity`. It needs no credential.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Writes     | Create-only (`onlyIf: { etagDoesNotMatch: "*" }`): a held blob is never overwritten. A held blob of the same size counts as stored; one of a different size fails `hash_mismatch`. `put({ refresh: true })` rewrites a held blob, conditioned on its upload time.                                                                                                                                                                                                                                             |
+| `removeIf` | The binding's `delete` has no condition. The adapter retires the checked object with a conditional put of a 16-byte removal marker (custom metadata `grovestore-removing`), conditioned on the object's exact upload time, then deletes the marker. A write after the check makes it keep the blob (`kept`, `changed`). No write replaces a marker, so the delete takes only the marker.                                                                                                                      |
+| Markers    | Reads, listings, `remove` and `removeIf` treat a marker as absent and leave it to the removal that put it there. A writer waits up to 12 s for a marker to go, then fails `unavailable`. A marker stays if the Worker died between the two calls; writes of that blob then fail until you delete its key (`<prefix>/sha256/<hash>`) from the bucket, with `env.BUCKET.delete(key)` or the dashboard. An `s3` store on the same bucket sees a marker as an object with other bytes. `remove` is unconditional. |
+
+### Size limits
+
+- Writes through a binding are single-part, so a blob is at most 5 GiB. Above that the adapter fails `unsupported` before any call. See [R2 limits](https://developers.cloudflare.com/r2/platform/limits/).
+- A request body a Worker receives is at most 100 MB on the Free and Pro plans, 200 MB on Business and 500 MB on Enterprise by default. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/).
+- A Worker has 128 MB of memory. `put` of a `Blob` or bytes holds the file in memory, so for a large file use `putStream` (hash and size known) and serve it with `getStream`, which streams.
+
 ## memory: one process's memory
 
 Every `memory:` URI opens a new, empty store held in the process's memory. The rest of the URI is ignored (`memory:` and `memory://x` behave alike). Two opened stores share nothing, even from the same URI, and nothing outlives the store object.
@@ -399,7 +456,7 @@ interface StoreBackend {
 
 ### In Workers
 
-An adapter that needs no disk also works in Cloudflare Workers and other runtimes with no file system. Open it through the core entry (`@clockgrove/grovestore/core`, or `@clockgrove/grovestore` under the `workerd` condition) and pass it in `adapters`. The adapter must not import Node's file modules. The core registers `https`, `memory` and `s3`. See [Runtimes without a file system](reference.md#runtimes-without-a-file-system).
+An adapter that needs no disk also works in Cloudflare Workers and other runtimes with no file system. Open it through the core entry (`@clockgrove/grovestore/core`, or `@clockgrove/grovestore` under the `workerd` condition) and pass it in `adapters`. The adapter must not import Node's file modules. The core registers `https`, `memory` and `s3`; `createR2Adapter(env.BUCKET)` builds the `r2` adapter for a binding (see [r2](#r2-an-r2-binding-in-a-worker)). See [Runtimes without a file system](reference.md#runtimes-without-a-file-system).
 
 ### What the store does for you
 
@@ -409,6 +466,7 @@ The store wraps your backend, so every adapter behaves the same:
 - `put` computes the hash and calls `backend.put(hash, bytes)`. Store the bytes under that hash.
 - `get` and `getStream` results are checked against the hash ([Integrity](concepts.md#integrity)).
 - `putStream(hash, source, { size })` gets a `source` that opens the verified body from its start. Call it again to restart a write. Its streams error `hash_mismatch` at their end instead of ending, so make nothing visible under the key unless a stream ended cleanly.
+- `put` and `putStream` may resolve `"held"` when the store already held the blob and wrote none of its bytes, which lets `onProgress` report `skipped`; resolving nothing reports a plain transfer.
 - A backend with only `put` still serves `putStream` and `putFile` (the store collects the verified bytes). A backend with only `putStream` still serves `put`. A backend without `getStream` serves `getStream` and `getFile` from `get`.
 - `getRange(hash, { offset, length? })` returns `{ stream, start }`, where `start` is the byte the stream actually begins at: at most `offset`, and `0` when the server sent the whole blob. An `offset` at or past the end gives an empty stream with `start` equal to `offset`. An absent blob throws `not_found`. The store skips and trims to the range and does not verify it; a `start` past `offset` fails `unavailable`. With it, the store offers `getRangeUnverified` and `getFile` resumes a broken body.
 - A backend without `stat` still serves `stat`: the store reads the blob through the verified stream (`getStream`, or `get`) and counts its bytes, with no `modifiedAt`, so it costs a full read. Add `stat` to answer from metadata. The store rejects an answer whose `size` is not a non-negative integer or whose `modifiedAt` is not finite as `unavailable`. A call to `stat` counts as `has` for what the store learns.

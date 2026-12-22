@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { contentDispositionFor } from "./blob-store-core.ts";
+import { contentDispositionFor, hasLocalFiles } from "./blob-store-core.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
 import {
   type BlobStore,
@@ -17,7 +17,7 @@ import {
   type StoreErrorKind,
   type StoreOperation,
   StoreRegistry,
-} from "./blob-store.ts";
+} from "./blob-store-core.ts";
 
 export interface FaultCall {
   operation: StoreOperation | "open" | "describe";
@@ -928,6 +928,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       "put unhashed",
       async () => {
         const store = await open();
+        if (!hasLocalFiles()) throw new Skip("the runtime has no file system");
         if (!(await putSupported(store))) throw new Skip("the store accepts no put");
         const tempDir = await mkdtemp(join(tmpdir(), "grovestore-suite-"));
         const noTempLeft = async (what: string) =>
@@ -1086,6 +1087,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       "files",
       async () => {
         const store = await open();
+        if (!hasLocalFiles()) throw new Skip("the runtime has no file system");
         const folder = await mkdtemp(join(tmpdir(), "grovestore-suite-"));
         try {
           if (await putSupported(store)) {
@@ -1277,6 +1279,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       "abort get file",
       async () => {
         const store = await open();
+        if (!hasLocalFiles()) throw new Skip("the runtime has no file system");
         const bytes = dataFor("abort get file", 4 * 1024 * 1024);
         const hash = await seed(store, bytes);
         const folder = await mkdtemp(join(tmpdir(), "grovestore-suite-"));

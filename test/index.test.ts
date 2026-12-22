@@ -84,6 +84,7 @@ test("the package entry exports the documented runtime values", async () => {
     "StoreError",
     "StoreRegistry",
     "azAdapter",
+    "createR2Adapter",
     "createS3Adapter",
     "fileAdapter",
     "gsAdapter",
