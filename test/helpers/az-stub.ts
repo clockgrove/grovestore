@@ -33,6 +33,7 @@ export async function azStub(
     condition: "",
     pageSize: 1000,
     listPages: 0,
+    startFroms: [] as string[],
     deleteIfMatch: "",
     delegationKeys: [] as { start: string; expiry: string; value: string }[],
     onDelete: undefined as ((key: string) => Promise<void> | void) | undefined,
@@ -112,11 +113,13 @@ export async function azStub(
         const container = key.slice(1);
         const prefix = url.searchParams.get("prefix") ?? "";
         const marker = url.searchParams.get("marker") ?? "";
+        const startFrom = url.searchParams.get("startFrom") ?? "";
+        if (startFrom) state.startFroms.push(startFrom);
         const limit = Math.min(Number(url.searchParams.get("maxresults") ?? 5000), state.pageSize);
         const names = [...objects.keys()]
           .filter((k) => k.startsWith(`${key}/`))
           .map((k) => k.slice(key.length + 1))
-          .filter((name) => name.startsWith(prefix) && name > marker)
+          .filter((name) => name.startsWith(prefix) && name > marker && name >= startFrom)
           .sort();
         const page = names.slice(0, limit);
         const items = page.map((name) => {
