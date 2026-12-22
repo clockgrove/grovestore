@@ -92,7 +92,7 @@ describe("browser entry points in a real browser", { skip }, () => {
       return response;
     };
     const app = await bundle(`
-      import * as grove from "${root}src/browser.ts";
+      import * as grove from "./src/browser.ts";
       window.grove = grove;
       window.client = grove.createFileClient({ baseUrl: "/files" });
     `);
@@ -381,9 +381,9 @@ describe("browser entry points in a real browser", { skip }, () => {
       import { createElement as h, useEffect } from "react";
       import { createRoot } from "react-dom/client";
       import { createApp, h as vh } from "vue";
-      import { createFileClient as reactClient, useFileTransfer as useRT, useFileListing as useRL } from "${root}src/react.ts";
-      import { createFileClient as vueClient, useFileTransfer as useVT, useFileListing as useVL } from "${root}src/vue.ts";
-      import { createFileClient as svelteClient, fileTransfer, fileListing } from "${root}src/svelte.ts";
+      import { createFileClient as reactClient, useFileTransfer as useRT, useFileListing as useRL } from "./src/react.ts";
+      import { createFileClient as vueClient, useFileTransfer as useVT, useFileListing as useVL } from "./src/vue.ts";
+      import { createFileClient as svelteClient, fileTransfer, fileListing } from "./src/svelte.ts";
 
       const file = (name) => new File([new TextEncoder().encode("hello " + name)], name, { type: "text/plain" });
       const names = (entries) => entries.map((e) => e.name);

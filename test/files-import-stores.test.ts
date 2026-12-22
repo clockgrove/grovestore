@@ -165,7 +165,8 @@ describe("file store over a real folder", () => {
     await plant(dir);
     const long = "a".repeat(250);
     await writeFile(join(dir, long), "long");
-    const locked = process.getuid?.() !== 0;
+    // Neither root nor Windows is refused by a file mode.
+    const locked = process.platform !== "win32" && process.getuid?.() !== 0;
     if (locked) {
       await writeFile(join(dir, "locked"), "secret");
       await chmod(join(dir, "locked"), 0o000);
