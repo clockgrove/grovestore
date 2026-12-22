@@ -87,6 +87,7 @@ const sdkCommands = {
   "ai-sdk.base": installCommand(AGENT_SDK_PACKAGES["ai-sdk"]),
   "openai-agents.base": installCommand(AGENT_SDK_PACKAGES["openai-agents"]),
   "claude-agent-sdk.base": installCommand(AGENT_SDK_PACKAGES["claude-agent-sdk"]),
+  "mcp.base": installCommand(AGENT_SDK_PACKAGES.mcp),
 };
 
 /** Each agent entry point's specifier and the source file behind its built file. */
