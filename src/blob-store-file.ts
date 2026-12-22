@@ -35,6 +35,7 @@ import {
   StoreError,
   type StoreOperation,
 } from "./blob-store.ts";
+import type { RecordListOptions, RecordPage, RecordStore } from "./blob-store-core.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
 const TEMP_NAME =
@@ -353,7 +354,111 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
     return (await observeSized(hash, signal))?.identity;
   }
 
+  const metaDir = join(root, "metadata");
+  const pathOf = (key: string) => join(metaDir, ...key.split("/"));
+  const missing = (error: unknown) => codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR";
+  const recordFailure = (error: unknown, key: string, signal?: AbortSignal) => {
+    if (signal?.aborted) return signal.reason;
+    if (error instanceof StoreError) return error;
+    const code = codeOf(error);
+    if (code === "EACCES" || code === "EPERM") return mapError(error, { key });
+    return new StoreError("unavailable", "The store folder could not be used", {
+      details: { key, code },
+      cause: error,
+    });
+  };
+
+  async function walk(base: string, rel: string, out: string[], signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    let entries;
+    try {
+      entries = await readdir(base, { withFileTypes: true });
+    } catch (error) {
+      if (missing(error)) return;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      if (entry.isDirectory())
+        await walk(join(base, entry.name), `${rel}${entry.name}/`, out, signal);
+      else if (entry.isFile()) out.push(rel + entry.name);
+    }
+  }
+
+  const records: RecordStore = {
+    async put(key, bytes, options) {
+      const signal = options?.signal;
+      const target = pathOf(key);
+      const temp = join(dirname(target), `.${randomUUID()}.tmp`);
+      try {
+        for (let attempt = 0; ; attempt++) {
+          signal?.throwIfAborted();
+          await mkdir(dirname(target), { recursive: true });
+          try {
+            await writeFile(temp, bytes, { flag: "wx", flush: true, signal });
+            signal?.throwIfAborted();
+            await fsp.rename(temp, target);
+            break;
+          } catch (error) {
+            if (codeOf(error) !== "ENOENT" || attempt > 0) throw error;
+          }
+        }
+        signal?.throwIfAborted();
+        await syncFolder(dirname(target));
+      } catch (error) {
+        await rm(temp, { force: true }).catch(() => {});
+        throw recordFailure(error, key, signal);
+      }
+    },
+    async get(key, options) {
+      const signal = options?.signal;
+      try {
+        signal?.throwIfAborted();
+        return new Uint8Array(await readFile(pathOf(key), { signal }));
+      } catch (error) {
+        if (missing(error)) return undefined;
+        throw recordFailure(error, key, signal);
+      }
+    },
+    async list(prefix, options?: RecordListOptions): Promise<RecordPage> {
+      const signal = options?.signal;
+      const limit = Math.min(options?.limit ?? 1000, 1000);
+      const from = options?.cursor ?? options?.after;
+      const slash = prefix.lastIndexOf("/");
+      const head = prefix.slice(0, slash + 1);
+      const keys: string[] = [];
+      try {
+        await walk(
+          head ? join(metaDir, ...head.split("/").slice(0, -1)) : metaDir,
+          head,
+          keys,
+          signal,
+        );
+      } catch (error) {
+        throw recordFailure(error, prefix, signal);
+      }
+      const found = keys
+        .filter((key) => key.startsWith(prefix) && (from === undefined || key > from))
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const page = found.slice(0, Math.max(limit, 0));
+      return found.length > page.length && page.length > 0
+        ? { keys: page, cursor: page[page.length - 1] }
+        : { keys: page };
+    },
+    async remove(key, options) {
+      const signal = options?.signal;
+      try {
+        signal?.throwIfAborted();
+        await fsp.unlink(pathOf(key));
+      } catch (error) {
+        if (missing(error)) return;
+        throw recordFailure(error, key, signal);
+      }
+    },
+  };
+
   return {
+    records,
     async describe(options) {
       options?.signal?.throwIfAborted();
       const read = await probe(dir, constants.R_OK | constants.X_OK);
