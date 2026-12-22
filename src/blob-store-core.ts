@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { httpsAdapter } from "./blob-store-https.ts";
+import { meterOf, observeStore } from "./blob-store-observe.ts";
 import { memoryAdapter } from "./blob-store-memory.ts";
 import { s3Adapter } from "./blob-store-s3.ts";
 import { sha256Hex as sha256 } from "./sha256.ts";
@@ -480,6 +481,52 @@ export interface StoreAdapter {
   open(uri: URL, context: AdapterContext): StoreBackend | Promise<StoreBackend>;
 }
 
+/** The store method a call came through. */
+export type StoreCallOperation =
+  | "describe"
+  | "put"
+  | "putStream"
+  | "putFile"
+  | "get"
+  | "getStream"
+  | "getRangeUnverified"
+  | "getFile"
+  | "has"
+  | "stat"
+  | "list"
+  | "listEntries"
+  | "remove"
+  | "removeIf"
+  | "share"
+  | "uploadLink";
+
+/** Told when a call starts; `id` pairs it with its end. `hash` is the call's hash argument, when it has one. */
+export interface StoreCallStart {
+  readonly phase: "start";
+  readonly id: number;
+  readonly operation: StoreCallOperation;
+  readonly scheme: string;
+  readonly hash?: string;
+}
+
+/** Told when a call ends. `bytes` is what moved (0 for a failed call that is not a stream); a stream ends when it ends, fails or is cancelled, a listing when it completes, fails or is returned early. `errorKind` is set when a StoreError failed the call. */
+export interface StoreCallEnd {
+  readonly phase: "end";
+  readonly id: number;
+  readonly operation: StoreCallOperation;
+  readonly scheme: string;
+  readonly hash?: string;
+  readonly bytes: number;
+  readonly durationMs: number;
+  readonly outcome: "ok" | "failed" | "cancelled";
+  readonly errorKind?: StoreErrorKind;
+}
+
+export type StoreCallEvent = StoreCallStart | StoreCallEnd;
+
+/** Called synchronously for each event; it never receives a URI, credential, error or bytes. What it throws or returns is ignored. */
+export type StoreObserver = (event: StoreCallEvent) => void;
+
 export interface StoreRegistryOptions {
   builtIns?: boolean;
   fetch?: typeof fetch;
@@ -487,6 +534,8 @@ export interface StoreRegistryOptions {
   idleTimeoutMs?: number;
   /** The largest blob `get` reads into memory, a positive safe integer; default no limit. */
   maxGetBytes?: number;
+  /** Told when each store call starts and ends; see StoreObserver. */
+  observer?: StoreObserver;
 }
 
 export interface OpenBlobStoreOptions {
@@ -495,6 +544,7 @@ export interface OpenBlobStoreOptions {
   fetch?: typeof fetch;
   idleTimeoutMs?: number;
   maxGetBytes?: number;
+  observer?: StoreObserver;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -630,6 +680,16 @@ function checkIdleTimeout(ms: unknown): number {
     });
   }
   return ms;
+}
+
+function checkObserver(observer: unknown): StoreObserver | undefined {
+  if (observer === undefined) return undefined;
+  if (typeof observer !== "function") {
+    throw new StoreError("invalid_input", "observer is a function", {
+      details: { observer: typeof observer },
+    });
+  }
+  return observer as StoreObserver;
 }
 
 function checkMaxGetBytes(n: unknown): number | undefined {
@@ -1155,6 +1215,7 @@ function wrapBackendAsStore(
   backend: StoreBackend,
   learned: Learned = {},
   maxGetBytes?: number,
+  observer?: StoreObserver,
 ): BlobStore {
   const scheme = uri.protocol.slice(0, -1);
   const shown = publicUri(uri);
@@ -1581,6 +1642,7 @@ function wrapBackendAsStore(
         refresh,
         progressReporter(options?.onProgress, size),
       );
+      meterOf(options)?.(size);
       return hash;
     },
     async getFile(hash, path, options) {
@@ -1667,6 +1729,7 @@ function wrapBackendAsStore(
         throwIfAborted(signal);
         await target.commit();
         progress?.finish(count, count);
+        meterOf(options)?.(count);
       } catch (error) {
         await reader.cancel(signal?.aborted ? signal.reason : undefined).catch(noop);
         await target?.discard().catch(noop);
@@ -1745,7 +1808,7 @@ function wrapBackendAsStore(
       throwIfAborted(signal);
       checkHash(hash);
       if (!backend.stat) {
-        const reader = (await store.getStream(hash, { signal })).getReader();
+        const reader = (await openVerified(hash, signal)).getReader();
         let size = 0;
         for (let next = await reader.read(); !next.done; next = await reader.read())
           size += next.value.byteLength;
@@ -2025,6 +2088,9 @@ function wrapBackendAsStore(
       );
     };
   }
+  if (observer) {
+    observeStore(store, scheme, observer);
+  }
   senders.set(store, (hash, open, size, signal, refresh) =>
     send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal, refresh),
   );
@@ -2115,8 +2181,10 @@ export class StoreRegistry {
   readonly #fetch: typeof fetch;
   readonly #idleTimeoutMs: number;
   readonly #maxGetBytes: number | undefined;
+  readonly #observer: StoreObserver | undefined;
 
   constructor(options: StoreRegistryOptions = {}) {
+    this.#observer = checkObserver(options.observer);
     this.#maxGetBytes = checkMaxGetBytes(options.maxGetBytes);
     this.#idleTimeoutMs = checkIdleTimeout(options.idleTimeoutMs);
     this.#fetch = withIdleTimeout(
@@ -2185,7 +2253,7 @@ export class StoreRegistry {
     } catch (error) {
       throw wrapBackend(error);
     }
-    return wrapBackendAsStore(url, backend, learned, this.#maxGetBytes);
+    return wrapBackendAsStore(url, backend, learned, this.#maxGetBytes, this.#observer);
   }
 
   async #credential(request: CredentialRequest): Promise<CredentialAnswer | undefined> {
@@ -2229,6 +2297,7 @@ export async function openBlobStore(
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
     ...(options.maxGetBytes === undefined ? {} : { maxGetBytes: options.maxGetBytes }),
+    ...(options.observer === undefined ? {} : { observer: options.observer }),
   });
   for (const adapter of options.adapters ?? []) registry.registerAdapter(adapter);
   for (const source of options.credentialSources ?? []) registry.registerCredentialSource(source);
