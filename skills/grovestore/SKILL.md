@@ -68,8 +68,11 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | many hashes to write to files          | `getFiles(store, [{ hash, path }])`              | flat           |
 | many hashes to check                   | `hasMany(store, hashes)`                         | flat           |
 | many hashes to remove                  | `removeMany(store, hashes, { condition? })`      | flat           |
+| a second store to bring up to date     | `syncStores(source, target, { mirror?, dryRun? })` | grows with the number of entries and blobs |
 
-The four bulk calls take any iterable or async iterable (`hasMany` and `removeMany` take `store.list()` and `store.listEntries()` as they are; `putFiles` takes file paths and `getFiles` takes `{ hash, path }`) and yield `{ input, ok: true, value }` or `{ input, ok: false, error }` in completion order, so check `ok` and match by `input`. They run `concurrency` calls at once (default 8) and pull inputs only as slots free, so memory stays flat. `stopOnError: true` stops at the first failure and rejects with it; `signal` aborts the running calls and rejects with `signal.reason`. `runMany(inputs, work)` runs your own per-input work the same way.
+The four bulk calls take any iterable or async iterable (`hasMany` and `removeMany` take `store.list()` and `store.listEntries()` as they are; `putFiles` takes file paths and `getFiles` takes `{ hash, path }`) and yield `{ input, ok: true, value }` or `{ input, ok: false, error }` in completion order, so check `ok` and match by `input`. They run `concurrency` calls at once (default 8) and pull inputs only as slots free, so memory stays flat (`syncStores` is not one of them: it holds every source entry and hash while it plans). `stopOnError: true` stops at the first failure and rejects with it; `signal` aborts the running calls and rejects with `signal.reason`. `runMany(inputs, work)` runs your own per-input work the same way.
+
+`syncStores(source, target)` copies the blobs and named-file entries the target lacks (a file is skipped when `target.has(hash)`); it stores every file before any entry, so an interrupted call leaves no entry without its file and a second call finishes. `mirror: true` (default false) also removes target entries and blobs the source lacks, and fails `invalid_input` on an empty source unless `allowEmptySource: true`. `dryRun: true` returns the `{ plan }` and changes nothing.
 
 `az`, `gs`, `s3`, `file` and `memory` stores take writes. An `https` store is read only.
 
@@ -220,6 +223,8 @@ A hash is not permission. Anyone who can reach the store and knows a hash can re
 ## Files with names: `openFiles` or plain hashes
 
 Use plain hashes when your own records hold the hash. Use `openFiles(store)` when a file needs a name, content type, metadata or expiry kept with it: `put` returns an entry with its own `id` and `hash`, and saving a name again adds an entry, never replaces one. `get` takes an id; `byName`, `find({ prefix })`, `find({ pattern })` and `withHash` return every match as an async iterable that fetches pages as you read, so `for await` and `break` when you have enough; `Array.fromAsync` collects all.
+
+A name is at most 900 encoded characters, and fewer where the store's keys or paths are short: on `s3`, `az` and `gs`, 1024 less 109 and the length of `<prefix>/metadata/`, so a long prefix lowers it; on `file`, the platform's longest path (4095 bytes on Linux, 1023 on macOS) less 116 and the length of `<folder>/metadata`, and up to 40 less again when the name's last part is shorter than 41 characters. `put` refuses a longer name before it stores the file, with `invalid_input`, `details.reason` `too_long` and `details.maxLength`, the limit for that name in that store; a part over 240 encoded characters gives `details.maxPartLength` (240) instead. Keep prefixes short and folders shallow when names are long.
 
 `latest(name)` is the only call that chooses. Do not use it when several writers save under one name or when you need a particular save: it goes by write time to the millisecond across machines' clocks. Keep the `id` that `put` returned, or iterate `byName` and read each by id.
 

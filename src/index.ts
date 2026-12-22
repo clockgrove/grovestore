@@ -23,6 +23,8 @@ export type {
 } from "./blob-store-events.ts";
 export { receiveStoreEvents } from "./blob-store-events-webhook.ts";
 export type { StoreWebhookOptions, StoreWebhookResult } from "./blob-store-events-webhook.ts";
+export { syncStores } from "./blob-store-sync.ts";
+export type { SyncOptions, SyncPlan, SyncResult } from "./blob-store-sync.ts";
 export type {
   EraseResult,
   FileEntry,
