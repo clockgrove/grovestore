@@ -202,21 +202,28 @@ import { openBlobStore } from "@clockgrove/grovestore";
 
 const store = await openBlobStore(pathToFileURL("media").href);
 const kept = await store.put(new TextEncoder().encode("still referenced"));
-await store.put(new TextEncoder().encode("orphan"));
+const orphan = await store.put(new TextEncoder().encode("orphan"));
+await store.put(new TextEncoder().encode("abandoned"));
 const referenced = new Set([kept]); // from the app's database
 
 const graceMs = 0; // in production, longer than the slowest upload: a day, say
 const cutoff = Date.now() - graceMs;
+await new Promise((resolve) => setTimeout(resolve, 50));
+// An upload reuses the orphan before its record is saved; refresh makes its write time current.
+await store.put(new TextEncoder().encode("orphan"), { refresh: true });
+
 if (!store.listEntries || !store.removeIf) throw new Error(`${store.uri} cannot be swept`);
+const removed: string[] = [];
 for await (const { hash } of store.listEntries()) {
   if (referenced.has(hash)) continue;
   const result = await store.removeIf(hash, { notWrittenAfter: cutoff });
-  console.log(result.status); // removed
+  if (result.status === "removed") removed.push(hash);
 }
+console.log(removed.length, removed.includes(orphan)); // 1 false
 console.log(await store.has(kept)); // true
 ```
 
-On a `file` store, storing bytes it already holds makes their write time current, so the sweep keeps them. On S3, R2 and Google Cloud Storage it does not: an upload can reuse an old orphan just before the sweep deletes it. Use the same lock there.
+Store with `store.put(bytes, { refresh: true })` (also on `putStream`, `putFile` and `putStreamUnhashed`) when the bytes may already be held: a held blob's write time becomes current, so a sweep with an earlier cutoff keeps it. Without `refresh`, S3, R2, Azure and Google Cloud Storage leave the first write time, and an upload can reuse an old orphan just before the sweep deletes it; a `file` store always makes it current. `refresh` adds a version on a versioned bucket. It does not close the gap between `removeIf`'s check and its delete, so keep the lock or the second check where that matters.
 
 ## Test code that uses a store
 
