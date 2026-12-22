@@ -30,10 +30,45 @@ export type {
 } from "./blob-store-bulk.ts";
 export { httpsAdapter } from "./blob-store-https.ts";
 export { memoryAdapter } from "./blob-store-memory.ts";
+export { createCacheAdapter } from "./blob-store-cache.ts";
+export type { CacheStoreOptions } from "./blob-store-cache.ts";
+export { createFallbackAdapter } from "./blob-store-combine.ts";
+export type { FallbackStoreOptions } from "./blob-store-combine.ts";
+export { createTieredAdapter } from "./blob-store-tiered.ts";
+export type { TierChoice, TieredStoreOptions } from "./blob-store-tiered.ts";
 export { createR2Adapter } from "./blob-store-r2.ts";
 export type { R2BucketBinding } from "./blob-store-r2.ts";
 export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
+export { isRuleError, RuleError, withRules } from "./blob-store-rules.ts";
+export type {
+  CheckedContent,
+  ContentCheck,
+  RuleName,
+  RulePutOptions,
+  RulesStore,
+  StoreRules,
+} from "./blob-store-rules.ts";
+export { detectType } from "./blob-store-sniff.ts";
 export { openFiles } from "./blob-store-files.ts";
+export { serveStore } from "./blob-store-serve.ts";
+export type {
+  Authorize,
+  ServeCall,
+  ServeGrant,
+  ServeOperation,
+  ServeOptions,
+} from "./blob-store-serve.ts";
+export { readStoreEvents } from "./blob-store-events.ts";
+export type {
+  StoreEvent,
+  StoreEventAction,
+  StoreEventOptions,
+  StoreEventSource,
+} from "./blob-store-events.ts";
+export { receiveStoreEvents } from "./blob-store-events-webhook.ts";
+export type { StoreWebhookOptions, StoreWebhookResult } from "./blob-store-events-webhook.ts";
+export { syncStores } from "./blob-store-sync.ts";
+export type { SyncOptions, SyncPlan, SyncResult } from "./blob-store-sync.ts";
 export type {
   EraseOptions,
   EraseResult,
@@ -46,6 +81,9 @@ export type {
   FileStore,
   SweepFinding,
   SweepOptions,
+  UnzipOptions,
+  ZipItem,
+  ZipOptions,
 } from "./blob-store-files.ts";
 export type {
   AdapterContext,

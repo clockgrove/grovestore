@@ -8,7 +8,12 @@ import { type CredentialSource, StoreError, StoreRegistry } from "../src/blob-st
 import { gsAdapter } from "../src/blob-store-gs.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
-import { assertShareExpires, livePrefix, liveSkip } from "./helpers/live.ts";
+import {
+  assertEraseLeavesNothing,
+  assertShareExpires,
+  livePrefix,
+  liveSkip,
+} from "./helpers/live.ts";
 
 // A live Google Cloud Storage bucket, named by GCS_BUCKET and GCS_SERVICE_ACCOUNT_KEY (the whole
 // downloaded JSON key). The release suite sets them; without them every test here skips. Each run
@@ -96,6 +101,12 @@ test("a shared link reads the exact bytes from Google Cloud Storage and is refus
   skip,
 }, async () => {
   await assertShareExpires(await openStore("share"), 400);
+});
+
+test("an erased file is gone by hash, by id and through a link shared before, on Google Cloud Storage", {
+  skip,
+}, async () => {
+  await assertEraseLeavesNothing(await openStore("erase"));
 });
 
 function resumeData(length: number, seed: number): Uint8Array {
