@@ -150,9 +150,15 @@ for (const [label, open] of backends) {
 
     const a = await files.put(bytes("twice"), { name: "a.txt" });
     const b = await files.put(bytes("twice"), { name: "b.txt" });
-    assert.deepEqual(await files.erase(a.id), { removed: true, fileDeleted: false });
+    assert.deepEqual(await files.erase(a.id, { keepWrittenWithinMs: 0 }), {
+      removed: true,
+      fileDeleted: false,
+    });
     assert.equal(await store.has(a.hash), true);
-    assert.deepEqual(await files.erase(b.id), { removed: true, fileDeleted: true });
+    assert.deepEqual(await files.erase(b.id, { keepWrittenWithinMs: 0 }), {
+      removed: true,
+      fileDeleted: true,
+    });
     assert.equal(await store.has(a.hash), false);
     assert.deepEqual(await files.erase(b.id), { removed: false, fileDeleted: false });
 

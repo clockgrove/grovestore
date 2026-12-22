@@ -117,7 +117,8 @@ console.log((await files.get(first.id)).metadata?.author); // ana
 - A pattern is a glob: `*` matches any run of characters, including `/`, and `?` matches one character.
 - `latest(name)` is the only call that chooses.
 - `replaces` removes the old entry only once the new one is stored. A crash leaves the old entry, the new one or both, never neither.
-- `remove(id)` removes one entry and `removeName(name)` every entry of a name. Neither deletes the file. `erase(id)` removes the entry and deletes the file when no other entry uses it.
+- `remove(id)` removes one entry and `removeName(name)` every entry of a name. Neither deletes the file. `erase(id, { keepWrittenWithinMs? })` removes the entry and deletes the file when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day, as for `sweep`), so a concurrent `put` of the same file cannot lose it; a fresh file is kept (`fileDeleted: false`). Pass `keepWrittenWithinMs: 0` to delete it at once when you know no write of the same file is in flight.
+- An interrupted `remove` can leave a hash marker with no entry. The marker keeps the file from sweeps and from `erase`, and the file still shows in `withHash`.
 
 ```ts
 import { openBlobStore, openFiles } from "@clockgrove/grovestore";
@@ -155,16 +156,16 @@ Length is counted in the encoded form: the lowercase ASCII letters, digits, `.`,
 
 Requests per call, where a page is up to 1000 keys:
 
-| Call             | Requests                                                                                 |
-| ---------------- | ---------------------------------------------------------------------------------------- |
-| `get`            | 1                                                                                        |
-| `latest`         | 2: one listing, one read                                                                 |
-| `withHash`       | 1 listing per page                                                                       |
-| `byName`, `find` | 1 listing per page, plus 1 read per match                                                |
-| `remove`         | 3: one read, two deletes                                                                 |
-| `erase`          | 3, plus 1 listing and 1 conditional delete                                               |
-| `put`            | the blob put and 2 writes (and `remove`'s 3 with `replaces`)                             |
-| `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal |
+| Call             | Requests                                                                                  |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| `get`            | 1                                                                                         |
+| `latest`         | 2: one listing, one read                                                                  |
+| `withHash`       | 1 listing per page                                                                        |
+| `byName`, `find` | 1 listing per page, plus 1 read per match                                                 |
+| `remove`         | 3: one read, two deletes                                                                  |
+| `erase`          | 3, plus 1 listing and 1 conditional delete (kept if written within `keepWrittenWithinMs`) |
+| `put`            | the blob put and 2 writes (and `remove`'s 3 with `replaces`)                              |
+| `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal  |
 
 `find` by prefix or pattern lists everything under the literal prefix before the first wildcard, so give it a long one. A store of 10 million entries and files takes about 20,000 list requests per full sweep.
 

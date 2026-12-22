@@ -21,6 +21,7 @@ export type {
   FileQuery,
   FileRef,
   FileStore,
+  EraseOptions,
   SweepFinding,
   SweepOptions,
 } from "./blob-store-files.ts";

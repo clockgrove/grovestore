@@ -44,6 +44,11 @@ export interface FilePutOptions extends Omit<PutSourceOptions, "refresh"> {
 
 export type FileQuery = { prefix: string } | { pattern: string };
 
+export interface EraseOptions extends CallOptions {
+  /** A blob written within this many milliseconds is kept; default 86_400_000. 0 deletes it at once. */
+  keepWrittenWithinMs?: number;
+}
+
 export interface SweepOptions extends CallOptions {
   /** Remove what is reported; default false, report only. */
   delete?: boolean;
@@ -77,7 +82,7 @@ export interface FileStore {
   withHash(hash: string, options?: CallOptions): Promise<FileRef[]>;
   remove(id: string, options?: CallOptions): Promise<boolean>;
   removeName(name: string, options?: CallOptions): Promise<number>;
-  erase(id: string, options?: CallOptions): Promise<EraseResult>;
+  erase(id: string, options?: EraseOptions): Promise<EraseResult>;
   sweep(options?: SweepOptions): AsyncIterable<SweepFinding>;
 }
 
@@ -412,9 +417,15 @@ export function openFiles(store: BlobStore): FileStore {
         signal?.throwIfAborted();
         await records().put(entryKey(parsed), body, { signal });
       } catch (error) {
-        await records()
-          .remove(marker)
-          .catch(() => {});
+        // The entry may have landed anyway; only without it is removing the marker safe.
+        const entryGone = await records()
+          .remove(entryKey(parsed))
+          .then(() => true)
+          .catch(() => false);
+        if (entryGone)
+          await records()
+            .remove(marker)
+            .catch(() => {});
         throw error;
       }
       if (old) await removeEntry(old, { signal });
@@ -434,7 +445,6 @@ export function openFiles(store: BlobStore): FileStore {
       for await (const key of keysUnder(`names/${encoded}/@/`, options)) {
         const entry = await readEntry(key, options);
         if (entry) return entry;
-        return undefined;
       }
       return undefined;
     },
@@ -501,7 +511,10 @@ export function openFiles(store: BlobStore): FileStore {
     async erase(id, options) {
       records();
       const parsed = parseId(id);
-      const started = Date.now();
+      const keepMs = options?.keepWrittenWithinMs ?? DAY_MS;
+      if (!Number.isFinite(keepMs) || keepMs < 0)
+        throw invalid("keepWrittenWithinMs is a non-negative number", "invalid");
+      const cutoff = Date.now() - keepMs;
       const entry = await removeEntry(parsed, options);
       if (!entry) return { removed: false, fileDeleted: false };
       for await (const _ of keysUnder(`hashes/${entry.hash}/`, options)) {
@@ -509,11 +522,9 @@ export function openFiles(store: BlobStore): FileStore {
       }
       options?.signal?.throwIfAborted();
       if (store.removeIf) {
-        const result = await store.removeIf(entry.hash, { notWrittenAfter: started }, options);
+        const result = await store.removeIf(entry.hash, { notWrittenAfter: cutoff }, options);
         return { removed: true, fileDeleted: result.status === "removed" };
       }
-      if (store.remove)
-        return { removed: true, fileDeleted: await store.remove(entry.hash, options) };
       return { removed: true, fileDeleted: false };
     },
 

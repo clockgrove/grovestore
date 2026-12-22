@@ -76,7 +76,7 @@ async function counts(entries: number) {
     latest: await count(() => files.latest("probe/report")),
     withHash: await count(() => files.withHash(hash)),
     remove: await count(() => files.remove(lone.id)),
-    erase: await count(() => files.erase(lone2.id)),
+    erase: await count(() => files.erase(lone2.id, { keepWrittenWithinMs: 0 })),
   };
 }
 

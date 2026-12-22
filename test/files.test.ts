@@ -107,11 +107,17 @@ describe("files", () => {
     assert.equal(await files.remove(a.id), true);
     assert.equal(await files.remove(a.id), false);
     assert.equal(await store.has(a.hash), true);
-    assert.deepEqual(await files.erase(b.id), { removed: true, fileDeleted: true });
+    assert.deepEqual(await files.erase(b.id, { keepWrittenWithinMs: 0 }), {
+      removed: true,
+      fileDeleted: true,
+    });
     assert.equal(await store.has(a.hash), false);
     const d = await files.put(bytes("same"), { name: "d" });
     const e = await files.put(bytes("same"), { name: "e" });
-    assert.deepEqual(await files.erase(d.id), { removed: true, fileDeleted: false });
+    assert.deepEqual(await files.erase(d.id, { keepWrittenWithinMs: 0 }), {
+      removed: true,
+      fileDeleted: false,
+    });
     assert.equal(await store.has(e.hash), true);
     assert.equal(await files.removeName("b"), 1);
     assert.equal((await files.byName("b")).length, 0);
@@ -279,4 +285,66 @@ describe("files replaces", () => {
       assert.ok(sawSuccess);
     });
   }
+});
+
+describe("files put whose entry write fails after it landed", () => {
+  const landing = (failRemove: boolean): StoreAdapter => ({
+    scheme: "memory",
+    async open(uri, context) {
+      const backend = await memoryAdapter.open(uri, context);
+      const inner = backend.records;
+      assert.ok(inner);
+      const records = {
+        ...inner,
+        get: inner.get.bind(inner),
+        list: inner.list.bind(inner),
+        async put(key: string, body: Uint8Array, options?: { signal?: AbortSignal }) {
+          await inner.put(key, body, options);
+          if (!key.startsWith("hashes/")) throw new Error("timed out after the store took it");
+        },
+        async remove(key: string, options?: { signal?: AbortSignal }) {
+          if (failRemove && !key.startsWith("hashes/")) throw new Error("remove failed");
+          return inner.remove(key, options);
+        },
+      };
+      return { ...backend, records } as StoreBackend;
+    },
+  });
+
+  for (const failRemove of [false, true]) {
+    it(`never leaves an entry without its marker (entry removal ${failRemove ? "fails" : "works"})`, async () => {
+      const store = await openBlobStore("memory:", { adapters: [landing(failRemove)] });
+      const files = openFiles(store);
+      await assert.rejects(files.put(bytes("late"), { name: "doc" }));
+      const keys = await allKeys(store);
+      const markers = keys.filter((key) => key.startsWith("hashes/"));
+      const entries = keys.filter((key) => !key.startsWith("hashes/"));
+      if (failRemove) {
+        assert.equal(entries.length, 1);
+        assert.equal(markers.length, 1);
+      } else {
+        assert.deepEqual(keys, []);
+      }
+    });
+  }
+});
+
+describe("files erase keeps a recent file", () => {
+  it("keeps a freshly written file by default and deletes an old one", async () => {
+    const { store, files } = await open();
+    const fresh = await files.put(bytes("fresh"), { name: "fresh" });
+    assert.deepEqual(await files.erase(fresh.id), { removed: true, fileDeleted: false });
+    assert.equal(await store.has(fresh.hash), true);
+
+    const old = await files.put(bytes("old"), { name: "old" });
+    const later = Date.now() + 2 * 86_400_000;
+    const realNow = Date.now;
+    Date.now = () => later;
+    try {
+      assert.deepEqual(await files.erase(old.id), { removed: true, fileDeleted: true });
+    } finally {
+      Date.now = realNow;
+    }
+    assert.equal(await store.has(old.hash), false);
+  });
 });

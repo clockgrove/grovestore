@@ -1045,7 +1045,7 @@ async function openBackend(
             MaxKeys: Math.min(limit ?? 1000, 1000),
             ...(cursor !== undefined
               ? { ContinuationToken: cursor }
-              : after !== undefined && !directoryBucket
+              : after !== undefined
                 ? { StartAfter: metadataPrefix + after }
                 : {}),
           }),
@@ -1058,8 +1058,6 @@ async function openBackend(
       for (const item of page.Contents ?? []) {
         const name = item.Key?.slice(metadataPrefix.length);
         if (name === undefined) continue;
-        if (directoryBucket && cursor === undefined && after !== undefined && name <= after)
-          continue;
         keys.push(name);
       }
       return {
@@ -1082,7 +1080,8 @@ async function openBackend(
   };
 
   return {
-    records,
+    // Directory buckets list keys out of order and take no StartAfter, so they keep no records.
+    ...(directoryBucket ? {} : { records }),
     shareMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     uploadMaxExpiresInS: LINK_MAX_EXPIRES_IN_S,
     // Directory buckets list keys out of order and take no StartAfter, so `after` is unsupported there.
