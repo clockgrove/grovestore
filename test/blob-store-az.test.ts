@@ -44,6 +44,95 @@ test("az passes the store suite over the Azure SDK transport", async (t) => {
   });
   assert.equal(report.passed, true, JSON.stringify(report.checks));
   assert.match(stub.state.auth, /^SharedKey account:/);
+  assert.ok(stub.state.listPages > 2);
+});
+
+async function collectAll<T>(items: AsyncIterable<T>) {
+  const all: T[] = [];
+  for await (const item of items) all.push(item);
+  return all;
+}
+
+test("az list and listEntries stream pages as they arrive", async (t) => {
+  const stub = await azStub(t);
+  stub.state.pageSize = 2;
+  const store = await open(stub);
+  const sizes = new Map<string, number>();
+  for (let i = 0; i < 5; i++) {
+    const bytes = new Uint8Array(i + 1).fill(i + 1);
+    const hash = hashOf(bytes);
+    await stub.place(hash, bytes);
+    sizes.set(hash, bytes.length);
+  }
+  await stub.place("not-a-hash", Uint8Array.of(1));
+  assert.deepEqual((await collectAll(store.list!())).sort(), [...sizes.keys()].sort());
+  assert.equal(stub.state.listPages, 3);
+  stub.state.listPages = 0;
+  let firstSeenAtPage = 0;
+  const seen = new Map<string, number>();
+  for await (const entry of store.listEntries!()) {
+    if (!seen.size) firstSeenAtPage = stub.state.listPages;
+    assert.match(entry.identity.etag ?? "", /^"0x8D\d+"$/);
+    assert.ok(Number.isFinite(entry.identity.modifiedAt));
+    seen.set(entry.hash, entry.size ?? -1);
+  }
+  assert.equal(firstSeenAtPage, 1);
+  assert.equal(stub.state.listPages, 3);
+  assert.deepEqual(seen, sizes);
+});
+
+test("az removeIf keeps a blob rewritten between the check and the delete", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const bytes = Uint8Array.of(1, 2, 3);
+  const hash = hashOf(bytes);
+  await stub.place(hash, bytes);
+  const [entry] = await collectAll(store.listEntries!());
+  let rewrites = 0;
+  stub.state.onDelete = async () => {
+    if (rewrites++ === 0) await stub.place(hash, bytes);
+  };
+  assert.deepEqual(await store.removeIf!(hash, { notWrittenAfter: Number.MAX_VALUE }), {
+    status: "kept",
+    reason: "changed",
+  });
+  assert.equal(stub.state.deleteIfMatch, entry?.identity.etag);
+  assert.equal(await store.has(hash), true);
+});
+
+test("az removeIf reports missing, newer and removed; remove reports whether it deleted", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const bytes = Uint8Array.of(9, 9);
+  const hash = hashOf(bytes);
+  assert.deepEqual(await store.removeIf!(hash, { notWrittenAfter: Number.MAX_VALUE }), {
+    status: "kept",
+    reason: "missing",
+  });
+  await stub.place(hash, bytes);
+  assert.deepEqual(await store.removeIf!(hash, { notWrittenAfter: 0 }), {
+    status: "kept",
+    reason: "newer",
+  });
+  assert.deepEqual(await store.removeIf!(hash, { notWrittenAfter: Number.MAX_VALUE }), {
+    status: "removed",
+  });
+  assert.equal(await store.has(hash), false);
+  await stub.place(hash, bytes);
+  assert.equal(await store.remove!(hash), true);
+  assert.equal(await store.remove!(hash), false);
+});
+
+test("az maps a forbidden list to forbidden for the list operation", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  stub.state.forbidden = true;
+  await assert.rejects(collectAll(store.list!()), (error: unknown) => {
+    assert.ok(error instanceof StoreError);
+    assert.equal(error.kind, "forbidden");
+    assert.equal(error.details?.operation, "list");
+    return true;
+  });
 });
 
 test("az commits only absent keys and leaves an existing object untouched", async (t) => {

@@ -22,8 +22,19 @@ export async function azStub(t: TestContext) {
     auth: "",
     sig: "",
     condition: "",
+    pageSize: 1000,
+    listPages: 0,
+    deleteIfMatch: "",
+    onDelete: undefined as ((key: string) => Promise<void> | void) | undefined,
   };
   const modified = new Map<string, Date>();
+  const etags = new Map<string, string>();
+  let version = 0;
+  const stamp = (key: string) => {
+    modified.set(key, new Date());
+    etags.set(key, `0x8D${String(++version).padStart(12, "0")}`);
+  };
+  const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
   let id = 0;
   async function save(bytes: Uint8Array): Promise<Block> {
     const path = join(dir, String(id++));
@@ -62,6 +73,56 @@ export async function azStub(t: TestContext) {
         };
       };
       if (state.forbidden) return fail(403, "AuthorizationPermissionMismatch");
+      if (
+        request.method === "GET" &&
+        url.searchParams.get("restype") === "container" &&
+        url.searchParams.get("comp") === "list"
+      ) {
+        state.listPages++;
+        const container = key.slice(1);
+        const prefix = url.searchParams.get("prefix") ?? "";
+        const marker = url.searchParams.get("marker") ?? "";
+        const limit = Math.min(Number(url.searchParams.get("maxresults") ?? 5000), state.pageSize);
+        const names = [...objects.keys()]
+          .filter((k) => k.startsWith(`${key}/`))
+          .map((k) => k.slice(key.length + 1))
+          .filter((name) => name.startsWith(prefix) && name > marker)
+          .sort();
+        const page = names.slice(0, limit);
+        const items = page.map((name) => {
+          const full = `${key}/${name}`;
+          const size = (objects.get(full) ?? []).reduce((n, b) => n + b.size, 0);
+          return (
+            `<Blob><Name>${escape(name)}</Name><Properties>` +
+            `<Last-Modified>${(modified.get(full) ?? new Date(0)).toUTCString()}</Last-Modified>` +
+            `<Etag>${etags.get(full)}</Etag><Content-Length>${size}</Content-Length>` +
+            `<BlobType>BlockBlob</BlobType></Properties></Blob>`
+          );
+        });
+        const next = names.length > page.length ? (page[page.length - 1] ?? "") : "";
+        headers.set("content-type", "application/xml");
+        return {
+          request,
+          headers,
+          status: 200,
+          bodyAsText:
+            `<?xml version="1.0" encoding="utf-8"?><EnumerationResults ` +
+            `ServiceEndpoint="https://account.blob.core.windows.net/" ContainerName="${container}">` +
+            `<Prefix>${escape(prefix)}</Prefix><Blobs>${items.join("")}</Blobs>` +
+            `<NextMarker>${escape(next)}</NextMarker></EnumerationResults>`,
+        };
+      }
+      if (request.method === "DELETE") {
+        await state.onDelete?.(key);
+        state.deleteIfMatch = headers.get("if-match") ?? "";
+        if (!objects.has(key)) return fail(404, "BlobNotFound");
+        if (state.deleteIfMatch && state.deleteIfMatch !== `"${etags.get(key)}"`)
+          return fail(412, "ConditionNotMet");
+        objects.delete(key);
+        modified.delete(key);
+        etags.delete(key);
+        return { request, headers, status: 202 };
+      }
       const blocks = objects.get(key);
       if (request.method === "PUT") {
         const body = typeof request.body === "function" ? request.body() : request.body;
@@ -90,7 +151,7 @@ export async function azStub(t: TestContext) {
             committed.push(block);
           }
           objects.set(key, committed);
-          modified.set(key, new Date());
+          stamp(key);
           state.commits++;
         }
         return { request, headers, status: 201 };
@@ -98,7 +159,7 @@ export async function azStub(t: TestContext) {
       if (!blocks) return fail(404, "BlobNotFound");
       const total = blocks.reduce((n, b) => n + b.size, 0);
       headers.set("last-modified", (modified.get(key) ?? new Date(0)).toUTCString());
-      headers.set("etag", '"1"');
+      headers.set("etag", `"${etags.get(key)}"`);
       const range = /^bytes=(\d+)-(\d*)$/.exec(
         headers.get("x-ms-range") ?? headers.get("range") ?? "",
       );
@@ -130,7 +191,7 @@ export async function azStub(t: TestContext) {
     async place(hash: string, bytes: Uint8Array) {
       const key = `/container/pre/sha256/${hash}`;
       objects.set(key, [await save(bytes)]);
-      modified.set(key, new Date());
+      stamp(key);
     },
   };
 }
