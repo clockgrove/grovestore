@@ -141,6 +141,23 @@ function retryable(status: number | undefined) {
   );
 }
 
+const DROPPED_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EPIPE",
+  "ECONNABORTED",
+  "UND_ERR_SOCKET",
+]);
+
+/** True when the connection failed before any answer; a StoreError in the chain (idle timeout, identity) is never one. */
+function dropped(error: unknown) {
+  for (let e = error, depth = 0; e && depth < 6; e = (e as Error).cause, depth++) {
+    if (e instanceof StoreError) return false;
+    if (DROPPED_CODES.has((e as { code?: string }).code as string)) return true;
+  }
+  return false;
+}
+
 async function backoff(attempt: number, signal: AbortSignal | undefined) {
   const ms = RETRY_WAITS_MS[attempt] as number;
   try {
@@ -150,7 +167,7 @@ async function backoff(attempt: number, signal: AbortSignal | undefined) {
   }
 }
 
-/** Runs `run`, trying again after a transient HTTP failure until RETRY_WAITS_MS is used up. */
+/** Runs `run`, trying again after a transient HTTP failure or a connection dropped before an answer until RETRY_WAITS_MS is used up. */
 async function retrying<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -159,7 +176,7 @@ async function retrying<T>(signal: AbortSignal | undefined, run: () => Promise<T
       if (
         signal?.aborted ||
         attempt >= RETRY_WAITS_MS.length ||
-        !retryable(gsFailure(error).status)
+        !(retryable(gsFailure(error).status) || dropped(error))
       )
         throw error;
       await backoff(attempt, signal);
@@ -174,7 +191,7 @@ function gsFailure(error: unknown) {
     code?: number;
     response?: { status?: number; data?: { error?: Details } };
   };
-  let status = e?.response?.status ?? e?.code;
+  let status = e?.response?.status ?? (typeof e?.code === "number" ? e.code : undefined);
   // A resumable upload that ran out of retries reports its last response's status only in the message.
   if (status === undefined && error instanceof Error)
     status =
@@ -505,6 +522,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         checkExpiry(operation);
         return session.bucket.file(prefix + hash);
       }
+      const droppedFailures = new WeakSet<StoreError>();
       function fail(operation: StoreOperation, error: unknown) {
         for (let e = error, depth = 0; e && depth < 5; e = (e as Error).cause, depth++) {
           if (e instanceof StoreError) return e;
@@ -521,13 +539,15 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
                   : "expired"
                 : "unavailable";
         const hint = session.client && kind === "expired" ? `. ${restore}` : "";
-        return new StoreError(
+        const failure = new StoreError(
           kind,
           `${operation} on ${store} as ${identity} failed: ${kind}${hint}`,
           {
             details: { store, operation, identity, status },
           },
         );
+        if (dropped(error)) droppedFailures.add(failure);
+        return failure;
       }
       async function open(
         hash: string,
@@ -789,7 +809,10 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
               !(error instanceof StoreError) ||
               error instanceof IdentityFailure ||
               error.kind !== "unavailable" ||
-              !retryable((error.details as { status?: number } | undefined)?.status) ||
+              !(
+                retryable((error.details as { status?: number } | undefined)?.status) ||
+                droppedFailures.has(error)
+              ) ||
               options.signal?.aborted ||
               attempt >= RETRY_WAITS_MS.length
             )
@@ -799,6 +822,13 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             try {
               opened = source();
             } catch {
+              // The body cannot be read again, but the lost answer may be of a stored object.
+              if (
+                droppedFailures.has(error) &&
+                (await holds(hash, options.size, options.signal).catch(() => false))
+              )
+                return;
+              if (options.signal?.aborted) throw options.signal.reason;
               throw error;
             }
             current = () => opened;
