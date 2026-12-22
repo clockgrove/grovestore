@@ -10,6 +10,7 @@
 //   expects one stdout line matching `text`, in order; for a call over several lines the comment goes
 //   on the line that ends it. In `text`, `<...>` matches any non-empty text and the rest is literal.
 //   The program must print nothing else, and a block without such lines must print nothing.
+//   A snippet's other bare imports resolve from the checkout's node_modules, linked into the folder.
 // - `sh`: `npm install` lines, each run with `--offline` in a fresh app folder. A line names this
 //   package, either bare (`@clockgrove/grovestore`, rewritten to the packed tarball, which stands in
 //   for the registry's copy offline) or as its packed tarball (`./<name>-<version>.tgz`, as
@@ -19,7 +20,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -227,6 +228,7 @@ export const openBlobStore: typeof open = (uri, options = {}) => {
 };
 `,
     );
+    await symlink(join(root, "node_modules"), join(dir, "node_modules"), "junction");
     await writeFile(
       join(dir, "snippet.ts"),
       rewriteImports(code.replaceAll(`"${specifier}"`, `"./grovestore.ts"`)),

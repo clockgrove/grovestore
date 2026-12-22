@@ -42,7 +42,7 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 | `runStoreSuite`           | function | Runs the conformance checks against an adapter                                                                 |
 | `withStoreFaults`         | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                 |
 
-Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `ByteRange`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `RangeRead`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveResult`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
+Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `ByteRange`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `RangeRead`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveResult`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreCallEnd`, `StoreCallEvent`, `StoreCallOperation`, `StoreCallStart`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreObserver`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
 
 For `s3`, `az` and `gs`, `SDK_PACKAGES[scheme].base` lists the packages needed to open a store. Each entry has a package `name` and a `version` expressed as a caret range. The `identity` property on each scheme and `SDK_PACKAGES.s3.profile` each give one additional package in the same format for that credential kind. See [storage SDK installs](adapters.md) and [credential SDK installs](concepts.md#profiles-and-platform-identities).
 
@@ -63,6 +63,7 @@ Builds a registry with the built-in adapters, adds the options and opens `uri`.
 | `fetch`             | `typeof fetch`       | global `fetch` | The HTTP client adapters use (`https` does)                                                                                    |
 | `idleTimeoutMs`     | `number`             | `30000`        | How long a request may send and receive no bytes; a positive finite number ([timeouts](concepts.md#cancellation-and-timeouts)) |
 | `maxGetBytes`       | `number`             | no limit       | The largest blob `get` reads into memory; a positive safe integer ([limits](concepts.md#limiting-get-size))                    |
+| `observer`          | `StoreObserver`      | none           | Told when each call on the store starts and ends ([events](#store-call-events))                                                |
 
 Fails `invalid_input` when `uri` cannot be parsed or its adapter refuses it, `unknown_scheme` when no adapter serves its scheme, and with whatever the adapter's `open` raises (an `s3` store fails `unsupported` without its SDK and `unauthenticated` without a credential).
 
@@ -240,13 +241,31 @@ const store = await registry.open(pathToFileURL(await mkdtemp(join(tmpdir(), "bl
 console.log((await store.describe()).scheme); // file
 ```
 
-| Member                             | Effect                                                                                                                                                                                   |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `new StoreRegistry(options?)`      | `builtIns` (default `true`; `false` starts with no adapters), `fetch` (default global `fetch`), `idleTimeoutMs` (default `DEFAULT_IDLE_TIMEOUT_MS`) and `maxGetBytes` (default no limit) |
-| `registerAdapter(adapter)`         | adds an adapter, replacing one of the same scheme; returns the registry                                                                                                                  |
-| `registerCredentialSource(source)` | adds a source, asked after those registered before; returns the registry                                                                                                                 |
-| `schemes()`                        | the registered schemes, sorted                                                                                                                                                           |
-| `open(uri)`                        | a `BlobStore`, with the same errors as `openBlobStore`                                                                                                                                   |
+| Member                             | Effect                                                                                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `new StoreRegistry(options?)`      | `builtIns` (default `true`; `false` starts with no adapters), `fetch` (default global `fetch`), `idleTimeoutMs` (default `DEFAULT_IDLE_TIMEOUT_MS`) `maxGetBytes` (default no limit) and `observer` (default none) |
+| `registerAdapter(adapter)`         | adds an adapter, replacing one of the same scheme; returns the registry                                                                                                                                            |
+| `registerCredentialSource(source)` | adds a source, asked after those registered before; returns the registry                                                                                                                                           |
+| `schemes()`                        | the registered schemes, sorted                                                                                                                                                                                     |
+| `open(uri)`                        | a `BlobStore`, with the same errors as `openBlobStore`                                                                                                                                                             |
+
+## Store call events
+
+With an `observer` option the store calls it, synchronously, twice for each call: a `start` event and an `end` event. What the observer throws or returns is ignored, and without one the store is not wrapped and no event is built. A handle call reports the store method it runs (`text()` is `get`).
+
+| Field        | Phases | Meaning                                                                                                                               |
+| ------------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `phase`      | both   | `"start"` or `"end"`                                                                                                                  |
+| `id`         | both   | pairs a call's `start` with its `end`                                                                                                 |
+| `operation`  | both   | the store method (`StoreCallOperation`)                                                                                               |
+| `scheme`     | both   | the store's scheme                                                                                                                    |
+| `hash`       | both   | the call's hash, when it has one; on a successful `put` or `putFile` end, the stored hash                                             |
+| `bytes`      | `end`  | blob bytes moved; `0` for `has`, `stat`, `describe`, listings, `remove`, `share`, `uploadLink` and a failed call that is not a stream |
+| `durationMs` | `end`  | milliseconds from start to end                                                                                                        |
+| `outcome`    | `end`  | `"ok"`, `"failed"` or `"cancelled"`                                                                                                   |
+| `errorKind`  | `end`  | the `StoreErrorKind` when a `StoreError` failed the call                                                                              |
+
+A streamed read (`getStream`, `getRangeUnverified`) ends when its stream ends, fails or is cancelled; a listing ends when iteration completes, fails or is returned early. An event never holds a URI, credential, signed URL, error message or bytes. Recipes: [trace each call](recipes.md#trace-each-call-with-opentelemetry) and [keep an audit log](recipes.md#keep-an-append-only-audit-log).
 
 ## parseHash
 
