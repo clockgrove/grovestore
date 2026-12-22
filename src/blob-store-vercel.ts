@@ -9,6 +9,7 @@ import {
   collect,
   drain,
   type RangeRead,
+  type RecordStore,
   type RemoveResult,
   type StoreAdapter,
   StoreError,
@@ -20,6 +21,7 @@ import { installCommand, SDK_PACKAGES, type SdkPackage } from "./sdk.ts";
 const HASH = /^[0-9a-f]{64}$/;
 const ONE_REQUEST_BYTES = 100 * 1024 * 1024;
 const PART_BYTES = 8 * 1024 * 1024;
+const MAX_PATHNAME = 950;
 
 /** Splits a stream into parts of PART_BYTES, the last one holding the rest; a part is last only once the stream ended. */
 async function* parts(stream: ReadableStream<Uint8Array>) {
@@ -116,13 +118,14 @@ function parseUri(uri: URL) {
     storeId,
     access: access as "private" | "public",
     names: prefix ? `${prefix}/sha256/` : "sha256/",
+    recordNames: prefix ? `${prefix}/metadata/` : "metadata/",
   };
 }
 
 export const vercelBlobAdapter: StoreAdapter = {
   scheme: "vercel-blob",
   async open(uri, context) {
-    const { storeId, access, names } = parseUri(uri);
+    const { storeId, access, names, recordNames } = parseUri(uri);
     const sdk = await import("@vercel/blob").catch(missing(SDK_PACKAGES["vercel-blob"].base[0]));
     const store = uri.href;
     const accepts: ("bearer" | "identity")[] = ["bearer", "identity"];
@@ -406,7 +409,96 @@ export const vercelBlobAdapter: StoreAdapter = {
           uploadId: upload.uploadId,
         });
       });
+    /**
+     * One page of records. The Blob API documents no listing order, and a lookup by name or a sweep
+     * over an unordered listing would give a wrong answer, so a key that does not ascend, in a page
+     * or from one page to the next, fails. The cursor carries the last key for that check.
+     */
+    const recordPage = async (
+      prefix: string,
+      from: { last: string; cursor?: string },
+      limit: number,
+      signal: AbortSignal | undefined,
+    ) => {
+      const page = await sdk.list({
+        prefix: recordNames + prefix,
+        cursor: from.cursor,
+        limit,
+        ...auth,
+        abortSignal: signal,
+      });
+      let { last } = from;
+      const keys: string[] = [];
+      for (const { pathname: path } of page.blobs) {
+        const key = path.slice(recordNames.length);
+        if (!path.startsWith(recordNames + prefix) || key <= last)
+          throw fail("unavailable", "list", { reason: "order" });
+        keys.push(key);
+        last = key;
+      }
+      if (page.hasMore && !page.cursor) throw fail("unavailable", "list", { reason: "cursor" });
+      return { keys, next: page.hasMore ? { last, cursor: page.cursor } : undefined };
+    };
+    const records: RecordStore = {
+      maxKeyLength: MAX_PATHNAME - new TextEncoder().encode(recordNames).length,
+      put: (key, bytes, { signal } = {}) =>
+        run("put", signal, async () => {
+          await sdk.put(recordNames + key, new Blob([bytes as Uint8Array<ArrayBuffer>]), {
+            access,
+            addRandomSuffix: false,
+            allowOverwrite: true,
+            contentType: "application/octet-stream",
+            ...auth,
+            abortSignal: signal,
+          });
+        }),
+      get: (key, { signal } = {}) =>
+        run("get", signal, async () => {
+          try {
+            const result = await sdk.get(recordNames + key, {
+              access,
+              useCache: false,
+              ...auth,
+              abortSignal: signal,
+            });
+            return result?.stream ? await collect(guardBody(result.stream, signal)) : undefined;
+          } catch (error) {
+            if (isNotFound(error)) return undefined;
+            throw error;
+          }
+        }),
+      list: (prefix, { signal, cursor, after, limit } = {}) =>
+        run("list", signal, async () => {
+          const size = Math.max(1, Math.min(limit ?? 1000, 1000));
+          let from: { last: string; cursor?: string } = { last: "" };
+          if (cursor !== undefined) {
+            const split = cursor.indexOf(" ");
+            from = { last: cursor.slice(0, split), cursor: cursor.slice(split + 1) };
+          }
+          // The API takes no start key: `after` reads from the start and drops the keys up to it.
+          const skipTo = cursor === undefined ? after : undefined;
+          for (;;) {
+            const page = await recordPage(prefix, from, skipTo ? 1000 : size, signal);
+            const keys = skipTo ? page.keys.filter((key) => key > skipTo) : page.keys;
+            if (!page.next) return { keys };
+            if (keys.length > 0 || !skipTo)
+              return { keys, cursor: `${page.next.last} ${page.next.cursor}` };
+            from = page.next;
+          }
+        }),
+      remove: (key, { signal } = {}) =>
+        run("remove", signal, async () => {
+          try {
+            await sdk.del(recordNames + key, { ...auth, abortSignal: signal });
+          } catch (error) {
+            if (!isNotFound(error)) throw error;
+          }
+        }),
+    };
     return {
+      // A public store's reads go through a cache the SDK cannot skip, so a removed or rewritten
+      // record could still be read there, and anyone with a record's URL could read its name.
+      ...(access === "private" ? { records } : {}),
       async describe() {
         return {
           identity,

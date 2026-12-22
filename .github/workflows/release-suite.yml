@@ -70,7 +70,7 @@ jobs:
           done
           node --test test/blob-store-r2.test.ts
 
-      - name: Test the s3, az and gs adapters against live AWS S3, Azure Blob and Google Cloud Storage
+      - name: Test the s3, az, gs and vercel-blob adapters against live AWS S3, Azure Blob, Google Cloud Storage and Vercel Blob
         if: runner.os == 'Linux'
         env:
           AWS_S3_BUCKET: ${{ secrets.AWS_S3_BUCKET }}
@@ -82,12 +82,13 @@ jobs:
           AZURE_STORAGE_KEY: ${{ secrets.AZURE_STORAGE_KEY }}
           GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
           GCS_SERVICE_ACCOUNT_KEY: ${{ secrets.GCS_SERVICE_ACCOUNT_KEY }}
+          VERCEL_BLOB_TOKEN: ${{ secrets.VERCEL_BLOB_TOKEN }}
         run: |
           # Warn rather than fail: a test whose variables are absent skips.
-          for name in AWS_S3_BUCKET AWS_S3_REGION AWS_S3_ACCESS_KEY_ID AWS_S3_SECRET_ACCESS_KEY AZURE_STORAGE_ACCOUNT AZURE_STORAGE_CONTAINER AZURE_STORAGE_KEY GCS_BUCKET GCS_SERVICE_ACCOUNT_KEY; do
+          for name in AWS_S3_BUCKET AWS_S3_REGION AWS_S3_ACCESS_KEY_ID AWS_S3_SECRET_ACCESS_KEY AZURE_STORAGE_ACCOUNT AZURE_STORAGE_CONTAINER AZURE_STORAGE_KEY GCS_BUCKET GCS_SERVICE_ACCOUNT_KEY VERCEL_BLOB_TOKEN; do
             if [ -z "${!name}" ]; then echo "::warning::$name is not set; its live test skips"; fi
           done
-          node --test test/blob-store-aws.test.ts test/blob-store-azure.test.ts test/blob-store-gcs.test.ts
+          node --test test/blob-store-aws.test.ts test/blob-store-azure.test.ts test/blob-store-gcs.test.ts test/blob-store-vercel-live.test.ts
 
   newest-sdks:
     name: newest cloud SDKs
@@ -117,7 +118,7 @@ jobs:
       - name: Type-check
         run: corepack pnpm exec tsc --noEmit
 
-      - name: Test the cloud adapters and Git LFS, with live R2, AWS S3, Azure Blob and Google Cloud Storage stores
+      - name: Test the cloud adapters and Git LFS, with live R2, AWS S3, Azure Blob, Google Cloud Storage and Vercel Blob stores
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
@@ -132,4 +133,5 @@ jobs:
           AZURE_STORAGE_KEY: ${{ secrets.AZURE_STORAGE_KEY }}
           GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
           GCS_SERVICE_ACCOUNT_KEY: ${{ secrets.GCS_SERVICE_ACCOUNT_KEY }}
-        run: node --test test/blob-store-s3.test.ts test/blob-store-az.test.ts test/blob-store-gs.test.ts test/blob-store-r2.test.ts test/blob-store-aws.test.ts test/blob-store-azure.test.ts test/blob-store-gcs.test.ts test/lfs.test.ts
+          VERCEL_BLOB_TOKEN: ${{ secrets.VERCEL_BLOB_TOKEN }}
+        run: node --test test/blob-store-s3.test.ts test/blob-store-az.test.ts test/blob-store-gs.test.ts test/blob-store-r2.test.ts test/blob-store-aws.test.ts test/blob-store-azure.test.ts test/blob-store-gcs.test.ts test/blob-store-vercel.test.ts test/blob-store-vercel-live.test.ts test/lfs.test.ts

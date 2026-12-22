@@ -6,7 +6,9 @@ import { pathToFileURL } from "node:url";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import { recordsOf } from "../src/blob-store-core.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
+import { createR2Adapter } from "../src/blob-store-r2.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
+import { vercelBlobAdapter } from "../src/blob-store-vercel.ts";
 import {
   type BlobStore,
   type CredentialAnswer,
@@ -18,7 +20,9 @@ import {
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
+import { r2Binding } from "./helpers/r2-binding.ts";
 import { createS3Stub } from "./helpers/s3-stub.ts";
+import { vercelStub } from "./helpers/vercel-stub.ts";
 
 const all = async <T>(items: AsyncIterable<T>) => {
   const out: T[] = [];
@@ -96,6 +100,26 @@ const backends: [string, (t: TestContext) => Promise<Opened>][] = [
         }),
       };
     },
+  ],
+  [
+    "vercel-blob",
+    async (t) => {
+      const stub = await vercelStub(t);
+      return {
+        store: await openBlobStore("vercel-blob://abc123/media", {
+          adapters: [vercelBlobAdapter],
+          credentialSources: source({ kind: "bearer", token: stub.token }),
+        }),
+      };
+    },
+  ],
+  [
+    "r2",
+    async (t) => ({
+      store: await openBlobStore("r2://label/pre", {
+        adapters: [createR2Adapter(await r2Binding(t))],
+      }),
+    }),
   ],
 ];
 

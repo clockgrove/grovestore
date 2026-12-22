@@ -10,6 +10,7 @@ import {
   type PutOptions,
   type PutStreamOptions,
   type RangeRead,
+  type RecordStore,
   type RemoveCondition,
   type RemoveResult,
   type StoreAdapter,
@@ -64,6 +65,7 @@ export interface R2BucketBinding {
     prefix?: string;
     cursor?: string;
     startAfter?: string;
+    limit?: number;
     include?: ("httpMetadata" | "customMetadata")[];
   }): Promise<R2ListResult>;
 }
@@ -71,6 +73,7 @@ export interface R2BucketBinding {
 const MARKER = "grovestore-removing";
 const WRITE_BOUND_MS = 12_000;
 const MAX_WRITE_BYTES = 5 * 1024 ** 3;
+const MAX_KEY_BYTES = 1024;
 const HASH = /^[0-9a-f]{64}$/;
 
 const isMarker = (object: R2ObjectInfo) => object.customMetadata?.[MARKER] === "1";
@@ -248,7 +251,44 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
     return true;
   }
 
+  const recordRoot = prefix === "" ? "metadata/" : `${prefix}/metadata/`;
+  const records: RecordStore = {
+    maxKeyLength: MAX_KEY_BYTES - new TextEncoder().encode(recordRoot).length,
+    async put(key, bytes, { signal } = {}) {
+      await call("put", signal, () => bucket.put(recordRoot + key, bytes.slice()));
+    },
+    get: (key, { signal } = {}) =>
+      call("get", signal, async () => {
+        const object = await bucket.get(recordRoot + key);
+        return object
+          ? await collect(object.body as ReadableStream<Uint8Array>, signal)
+          : undefined;
+      }),
+    async list(listed, { signal, cursor, after, limit } = {}) {
+      const page = await call("list", signal, () =>
+        bucket.list({
+          prefix: recordRoot + listed,
+          limit: Math.max(1, Math.min(limit ?? 1000, 1000)),
+          ...(cursor !== undefined
+            ? { cursor }
+            : after !== undefined
+              ? { startAfter: recordRoot + after }
+              : {}),
+        }),
+      );
+      const keys = page.objects.map((object) => object.key.slice(recordRoot.length));
+      if (!page.truncated) return { keys };
+      if (page.cursor === undefined)
+        throw new StoreError("unavailable", `The r2 binding for ${shown} cut a listing short`, {
+          details: { store: shown, operation: "list", reason: "cursor" },
+        });
+      return { keys, cursor: page.cursor };
+    },
+    remove: (key, { signal } = {}) => call("remove", signal, () => bucket.delete(recordRoot + key)),
+  };
+
   return {
+    records,
     async describe(options) {
       options?.signal?.throwIfAborted();
       const report: OperationReport = { state: "allowed", learnedBy: "adapter" };

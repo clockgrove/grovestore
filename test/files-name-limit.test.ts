@@ -6,7 +6,9 @@ import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
+import { createR2Adapter } from "../src/blob-store-r2.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
+import { vercelBlobAdapter } from "../src/blob-store-vercel.ts";
 import {
   type BlobStore,
   type CredentialAnswer,
@@ -18,7 +20,9 @@ import {
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
+import { r2Binding } from "./helpers/r2-binding.ts";
 import { createS3Stub } from "./helpers/s3-stub.ts";
+import { vercelStub } from "./helpers/vercel-stub.ts";
 
 const all = async <T>(items: AsyncIterable<T>) => {
   const out: T[] = [];
@@ -160,6 +164,22 @@ for (const [label, prefix, limit] of prefixes) {
       }),
     });
     await assertLimit(store, limit);
+  });
+
+  test(`r2: a name at the limit works and one over is refused, ${label}`, async (t) => {
+    const store = await openBlobStore(`r2://label/${prefix}`, {
+      adapters: [createR2Adapter(await r2Binding(t))],
+    });
+    await assertLimit(store, limit);
+  });
+
+  test(`vercel-blob: a name at the limit works and one over is refused, ${label}`, async (t) => {
+    const stub = await vercelStub(t, { prefix });
+    const store = await openBlobStore(`vercel-blob://abc123/${prefix}`, {
+      adapters: [vercelBlobAdapter],
+      credentialSources: source({ kind: "bearer", token: stub.token }),
+    });
+    await assertLimit(store, 950 - MARKER_OVERHEAD - byteLength(`${prefix}/metadata/`));
   });
 }
 

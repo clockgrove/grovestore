@@ -162,23 +162,24 @@ Each cell is one of: guaranteed, needs a bucket setting, cannot be guaranteed, o
 | `file`                 | guaranteed                         | n/a                    | n/a                    | n/a                      | n/a                  | n/a                   | guaranteed   | guaranteed                |
 | S3                     | guaranteed                         | needs a bucket setting | n/a                    | cannot be guaranteed     | cannot be guaranteed | guaranteed            | guaranteed   | guaranteed                |
 | R2 over S3             | guaranteed                         | n/a                    | n/a                    | cannot be guaranteed     | cannot be guaranteed | guaranteed            | guaranteed   | guaranteed                |
-| Workers binding (`r2`) | guaranteed (by hash)               | n/a                    | n/a                    | cannot be guaranteed     | n/a                  | n/a                   | n/a          | n/a                       |
+| Workers binding (`r2`) | guaranteed (hash, id)              | n/a                    | n/a                    | cannot be guaranteed     | n/a                  | n/a                   | guaranteed   | guaranteed                |
+| Vercel Blob (private)  | guaranteed (hash, id)              | n/a                    | n/a                    | n/a                      | n/a                  | n/a                   | guaranteed   | guaranteed                |
 | Azure                  | guaranteed                         | needs a bucket setting | needs a bucket setting | cannot be guaranteed     | n/a                  | guaranteed            | guaranteed   | guaranteed                |
 | Google Cloud Storage   | guaranteed                         | needs a bucket setting | needs a bucket setting | cannot be guaranteed     | n/a                  | guaranteed            | guaranteed   | guaranteed                |
 
-A `file` store keeps what the operating system keeps: backups, snapshots and disk recovery are outside GroveStore. A share link is refused once the blob is gone. GroveStore cannot purge a CDN, a browser cache or a reader's copy ([step 8](#steps)). The Workers binding has no records, so `openFiles` fails `unsupported` there. Erase by hash with `store.remove` or `store.removeIf`, and the shared-bytes and fresh-file steps are yours to keep. An unused upload link on S3 or R2 is closed only by the wait in step 6 or by rotating the key that signed it.
+A `file` store keeps what the operating system keeps: backups, snapshots and disk recovery are outside GroveStore. A share link is refused once the blob is gone. GroveStore cannot purge a CDN, a browser cache or a reader's copy ([step 8](#steps)). A public Vercel Blob store has no records, so `openFiles` fails `unsupported` there: erase by hash with `store.remove` or `store.removeIf`, and the shared-bytes and fresh-file steps are yours to keep. Its CDN can serve a removed file for up to 60 seconds. An unused upload link on S3 or R2 is closed only by the wait in step 6 or by rotating the key that signed it.
 
 What the tests prove, and where they have run:
 
-| Guarantee                                                  | Real service | Local stand-in                                                                             |
-| ---------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------ |
-| Plain erase (hash, id, share link)                         | R2           | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage |
-| Shared bytes                                               | none         | `memory`, `file`, S3, R2 over S3, Azure, Google Cloud Storage                              |
-| Fresh file and a put in flight                             | none         | `memory`, `file`, S3, R2 over S3, Azure, Google Cloud Storage                              |
-| Unused upload link stores the bytes again until it expires | none         | S3                                                                                         |
+| Guarantee                                                  | Real service | Local stand-in                                                                                          |
+| ---------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------- |
+| Plain erase (hash, id, share link)                         | R2           | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
+| Shared bytes                                               | none         | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
+| Fresh file and a put in flight                             | none         | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
+| Unused upload link stores the bytes again until it expires | none         | S3                                                                                                      |
 
 - The local tests are in `test/erasure.test.ts` and run on every build.
-- The same plain-erase check is in the live files for each service (`test/blob-store-r2.test.ts`, `test/blob-store-aws.test.ts`, `test/blob-store-azure.test.ts`, `test/blob-store-gcs.test.ts`). They skip where no credentials are set and run in the release suite. So far only R2 has run them against the real service; AWS S3, Azure and Google Cloud Storage have run only against stand-ins.
+- The same plain-erase check is in the live files for each service (`test/blob-store-r2.test.ts`, `test/blob-store-aws.test.ts`, `test/blob-store-azure.test.ts`, `test/blob-store-gcs.test.ts`, `test/blob-store-vercel-live.test.ts`). They skip where no credentials are set and run in the release suite. So far only R2 has run them against the real service; AWS S3, Azure, Google Cloud Storage and Vercel Blob have run only against stand-ins.
 - Unproven: old versions, soft delete, object lock and retention, and CDN and browser copies. No test runs them; they are described from the providers' documentation.
 
 ## Provider settings

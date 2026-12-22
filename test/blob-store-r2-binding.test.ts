@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { after, before, mock, test } from "node:test";
 import { Miniflare } from "miniflare";
 import { type CredentialSource, StoreRegistry } from "../src/blob-store.ts";
+import { openFiles } from "../src/blob-store-files.ts";
 import { createR2Adapter, type R2BucketBinding } from "../src/blob-store-r2.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
@@ -253,4 +254,25 @@ test("r2 binding: a blob written through an s3 store reads through the binding o
   const store = await open(bucket, "r2://label/pre/fix");
   assert.deepEqual(await store.get(hash), bytes);
   assert.ok(await store.has(hash));
+});
+
+test("r2 binding: named files saved through the binding use the s3 layout, and a cut listing fails", async () => {
+  const files = openFiles(await open(bucket, "r2://label/named"));
+  const entry = await files.put("text", { name: "a.txt" });
+  const [name, tid] = [entry.id.slice(27), entry.id.slice(0, 26)];
+  assert.ok(await bucket.head(`named/metadata/names/${name}/@/${tid}`));
+  const cut: R2BucketBinding = {
+    head: (key) => bucket.head(key),
+    get: (key, options) => bucket.get(key, options),
+    delete: (key) => bucket.delete(key),
+    put: (key, value, options) => bucket.put(key, value, options),
+    list: async (options) => ({ objects: (await bucket.list(options)).objects, truncated: true }),
+  };
+  const broken = openFiles(await open(cut, "r2://label/named"));
+  await assert.rejects(
+    async () => {
+      for await (const _ of broken.byName("a.txt"));
+    },
+    { kind: "unavailable" },
+  );
 });
