@@ -64,6 +64,12 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | a hash, and want text or JSON          | `blob(hash).text()`, `blob(hash).json()`         | the whole blob |
 | a hash, and want small bytes           | `blob(hash).bytes()`, `get(hash)`                | the whole blob |
 | a hash, and want its size              | `stat(hash)`: `{ size, modifiedAt? }`            | none           |
+| many files to store                    | `putFiles(store, paths)`                         | flat           |
+| many hashes to write to files          | `getFiles(store, [{ hash, path }])`              | flat           |
+| many hashes to check                   | `hasMany(store, hashes)`                         | flat           |
+| many hashes to remove                  | `removeMany(store, hashes, { condition? })`      | flat           |
+
+The four bulk calls take any iterable or async iterable (`hasMany` and `removeMany` take `store.list()` and `store.listEntries()` as they are; `putFiles` takes file paths and `getFiles` takes `{ hash, path }`) and yield `{ input, ok: true, value }` or `{ input, ok: false, error }` in completion order, so check `ok` and match by `input`. They run `concurrency` calls at once (default 8) and pull inputs only as slots free, so memory stays flat. `stopOnError: true` stops at the first failure and rejects with it; `signal` aborts the running calls and rejects with `signal.reason`. `runMany(inputs, work)` runs your own per-input work the same way.
 
 `az`, `gs`, `s3`, `file` and `memory` stores take writes. An `https` store is read only.
 
@@ -215,11 +221,12 @@ Use plain hashes when your own records hold the hash. Use `openFiles(store)` whe
 
 Delete the record first, then check that no other record uses the hash, then call `remove`. An upload of the same bytes whose record is not saved yet is invisible to that check. Where that can happen, hold one lock around "store the bytes and save the record" and the same lock around the delete, or leave deletion to a cleanup job.
 
-In a cleanup job that sweeps unreferenced blobs, an upload can land between the listing and the delete. Use the guarded pair, which keeps a blob written after the cutoff:
+In a cleanup job that sweeps unreferenced blobs, an upload can land between the listing and the delete. Use `removeMany` with a `notWrittenAfter` condition, which keeps a blob written after the cutoff:
 
 ```ts
 import { pathToFileURL } from "node:url";
-import { openBlobStore } from "@clockgrove/grovestore";
+import { openBlobStore, removeMany } from "@clockgrove/grovestore";
+import type { StoreEntry } from "@clockgrove/grovestore";
 
 const store = await openBlobStore(pathToFileURL("media").href);
 const kept = await store.put("still referenced");
@@ -234,11 +241,16 @@ await new Promise((resolve) => setTimeout(resolve, 50));
 await store.put("orphan", { refresh: true });
 
 if (!store.listEntries || !store.removeIf) throw new Error(`${store.uri} cannot be swept`);
+async function* unreferenced(entries: AsyncIterable<StoreEntry>) {
+  for await (const { hash } of entries) if (!referenced.has(hash)) yield hash;
+}
+
 const removed: string[] = [];
-for await (const { hash } of store.listEntries()) {
-  if (referenced.has(hash)) continue;
-  const result = await store.removeIf(hash, { notWrittenAfter: cutoff });
-  if (result.status === "removed") removed.push(hash);
+for await (const result of removeMany(store, unreferenced(store.listEntries()), {
+  condition: { notWrittenAfter: cutoff },
+})) {
+  if (!result.ok) throw result.error;
+  if (result.value.status === "removed") removed.push(result.input as string);
 }
 console.log(removed.length, removed.includes(orphan)); // 1 false
 console.log(await store.has(kept)); // true
