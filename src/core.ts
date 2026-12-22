@@ -15,6 +15,7 @@ export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
 export type {
   AdapterContext,
   AuthKind,
+  BlobHandle,
   BlobStat,
   BlobStore,
   ByteRange,
@@ -32,6 +33,7 @@ export type {
   PutSource,
   PutSourceOptions,
   PutStreamOptions,
+  ReadonlyBlobHandle,
   RangeRead,
   RemoveCondition,
   RemoveResult,

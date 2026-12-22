@@ -228,6 +228,35 @@ export interface PutSourceOptions extends PutOptions {
   tempDir?: string;
 }
 
+/** A blob of one store, named by its hash; making one sends no request. Every read is checked against the hash. */
+export interface BlobHandle {
+  /** The hash that names the blob. */
+  readonly hash: string;
+  /** The whole blob as bytes; honours maxGetBytes like `store.get`. */
+  bytes(options?: CallOptions): Promise<Uint8Array>;
+  /** The whole blob decoded as UTF-8, after the hash check. Bytes that are not UTF-8 fail invalid_input with `details.reason` "not_utf8". */
+  text(options?: CallOptions): Promise<string>;
+  /** The whole blob parsed as JSON, after the hash check. Text that is not JSON fails invalid_input with `details.reason` "not_json"; bytes that are not UTF-8 fail with "not_utf8". */
+  json<T = unknown>(options?: CallOptions): Promise<T>;
+  /** The whole blob as a Blob, after the hash check. */
+  blob(options?: CallOptions): Promise<Blob>;
+  /** The blob as a stream that errors hash_mismatch at its end when the bytes differ from the hash. */
+  stream(options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  /** Writes the blob to a file, as `store.getFile` does. */
+  file(path: string, options?: CallOptions): Promise<void>;
+  /** The blob's size and write time where the store keeps it; an absent blob fails not_found. */
+  stat(options?: CallOptions): Promise<BlobStat>;
+  /** Whether the blob is in the store. */
+  exists(options?: CallOptions): Promise<boolean>;
+  /** Present only when the store has share. */
+  share?(options: ShareOptions): Promise<SharedLink>;
+  /** Present only when the store has remove. */
+  remove?(options?: CallOptions): Promise<boolean>;
+}
+
+/** A handle of a read-only store: no share or remove. */
+export type ReadonlyBlobHandle = Omit<BlobHandle, "share" | "remove">;
+
 /** What callers use. */
 export interface BlobStore {
   readonly uri: string;
@@ -236,6 +265,8 @@ export interface BlobStore {
   /** Stores a string (as UTF-8), a Uint8Array, an ArrayBuffer, a Blob or File, or a web stream of unknown size, and resolves the hash of its bytes. A stream waits in a temporary file while it is hashed, so memory stays flat; one that breaks, passes `maxSize` or is aborted leaves nothing under a key, and the temporary file is removed in every outcome. */
   put(source: PutSource, options?: PutSourceOptions): Promise<string>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
+  /** A handle on the blob with this hash; no request is made. A malformed hash throws invalid_input. */
+  blob(hash: string): BlobHandle;
   has(hash: string, options?: CallOptions): Promise<boolean>;
   /** The blob's size and, where the store keeps it, its write time, read without the blob; an absent blob fails not_found. */
   stat(hash: string, options?: CallOptions): Promise<BlobStat>;
@@ -1505,6 +1536,48 @@ function wrapBackendAsStore(
         });
       }
       return bytes;
+    },
+    blob(hash) {
+      checkHash(hash);
+      const decode = async (options?: CallOptions): Promise<string> => {
+        const bytes = await store.get(hash, options);
+        try {
+          return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch (cause) {
+          throw new StoreError("invalid_input", "The blob is not valid UTF-8 text", {
+            details: { operation: "get", hash, reason: "not_utf8" },
+            cause,
+          });
+        }
+      };
+      const handle: BlobHandle = {
+        hash,
+        bytes: (options) => store.get(hash, options),
+        text: decode,
+        async json<T = unknown>(options?: CallOptions): Promise<T> {
+          const text = await decode(options);
+          try {
+            return JSON.parse(text) as T;
+          } catch (cause) {
+            throw new StoreError("invalid_input", "The blob is not valid JSON", {
+              details: { operation: "get", hash, reason: "not_json" },
+              cause,
+            });
+          }
+        },
+        async blob(options) {
+          return new Blob([(await store.get(hash, options)) as Uint8Array<ArrayBuffer>]);
+        },
+        stream: (options) => store.getStream(hash, options),
+        file: (path, options) => store.getFile(hash, path, options),
+        stat: (options) => store.stat(hash, options),
+        exists: (options) => store.has(hash, options),
+      };
+      const share = store.share;
+      if (share) handle.share = (options) => share.call(store, hash, options);
+      const remove = store.remove;
+      if (remove) handle.remove = (options) => remove.call(store, hash, options);
+      return handle;
     },
     async has(hash, options) {
       const signal = options?.signal;

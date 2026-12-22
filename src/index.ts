@@ -16,6 +16,7 @@ export {
 export type {
   AdapterContext,
   AuthKind,
+  BlobHandle,
   BlobStat,
   BlobStore,
   ByteRange,
@@ -31,6 +32,7 @@ export type {
   OperationState,
   PutOptions,
   PutStreamOptions,
+  ReadonlyBlobHandle,
   PutSource,
   PutSourceOptions,
   RangeRead,

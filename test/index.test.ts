@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type {
   AdapterContext,
   AuthKind,
+  BlobHandle,
   BlobStat,
   BlobStore,
   CallOptions,
@@ -18,6 +19,7 @@ import type {
   PutSource,
   PutSourceOptions,
   PutStreamOptions,
+  ReadonlyBlobHandle,
   SharedLink,
   ShareOptions,
   StoreAdapter,
@@ -38,6 +40,7 @@ import type {
 export type ExportedTypes = [
   AdapterContext,
   AuthKind,
+  BlobHandle,
   BlobStat,
   BlobStore,
   CallOptions,
@@ -53,6 +56,7 @@ export type ExportedTypes = [
   PutSource,
   PutSourceOptions,
   PutStreamOptions,
+  ReadonlyBlobHandle,
   ShareOptions,
   StoreAdapter,
   StoreBackend,
