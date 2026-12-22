@@ -1,7 +1,7 @@
 name: CI
 
 # The one required check (`ci`): every Git LFS object is present and intact, every file carries
-# licence metadata under REUSE 3.3, and the package passes its lint, type check and tests.
+# licence metadata under REUSE 3.3, and the package passes its lint, type check and tests on Node 26 and Node 24.
 # Runs on every pull request and merge-queue entry, once a day on main, and by hand. Not on a push
 # to main: main only moves through the merge queue, whose run tests the commit that lands.
 on:
@@ -51,6 +51,16 @@ jobs:
         run: corepack pnpm check
 
       - name: Test
+        run: corepack pnpm test
+
+      # Node 24 is the oldest line `engines` allows: the same suite runs on it too.
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+
+      - name: Test on Node 24
         run: corepack pnpm test
 
   # The core, `file` and `s3` suites on the other runtimes the docs list as tested. Not a required check.
