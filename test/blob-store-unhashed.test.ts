@@ -461,6 +461,38 @@ describe("putStreamUnhashed", () => {
     );
   });
 
+  it("passes refresh to the backend when storing held bytes", async () => {
+    const stored = new Map<string, Uint8Array>();
+    const asked: boolean[] = [];
+    const adapter: StoreAdapter = {
+      scheme: "held",
+      open: () => ({
+        describe: async () => ({ identity: "held", auth: "none" }),
+        get: async (hash) => {
+          const bytes = stored.get(hash);
+          if (!bytes) throw new StoreError("not_found", "absent");
+          return bytes;
+        },
+        has: async (hash) => stored.has(hash),
+        putStream: async (hash, source, options) => {
+          asked.push(options.refresh === true);
+          const chunks: Uint8Array[] = [];
+          for await (const chunk of source()) chunks.push(chunk);
+          stored.set(hash, Buffer.concat(chunks));
+        },
+      }),
+    };
+    const store = await new StoreRegistry({ builtIns: false })
+      .registerAdapter(adapter)
+      .open("held://x");
+    const bytes = data(1000);
+    const tempDir = await fresh();
+    await store.putStreamUnhashed(chunked(bytes, 100), { tempDir });
+    const result = await store.putStreamUnhashed(chunked(bytes, 100), { refresh: true, tempDir });
+    assert.deepEqual(result, { hash: sha(bytes), size: bytes.length });
+    assert.deepEqual(asked, [false, true]);
+  });
+
   it("a backend that reads the source twice restarts the write from the start", async () => {
     const stored = new Map<string, Uint8Array>();
     let calls = 0;

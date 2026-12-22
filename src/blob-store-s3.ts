@@ -26,6 +26,8 @@ import { SDK_PACKAGES, installCommand } from "./sdk.ts";
 const HASH = /^[0-9a-f]{64}$/;
 // Where the SDK switches from one request to a multipart upload.
 const PART_BYTES = 5 * 1024 * 1024;
+// The most CopyObject takes.
+const COPY_MAX_BYTES = 5 * 1024 ** 3;
 const ALLOWED_PARAMS = new Set(["endpoint", "region", "forcePathStyle", "conditionalWrites"]);
 const OPERATIONS: StoreOperation[] = ["put", "get", "has", "list", "remove", "share"];
 // SigV4's longest presigned URL: 7 days.
@@ -534,12 +536,13 @@ async function openBackend(
     );
   }
 
-  async function upload(
+  /** Resolves true when the object was already held at this size, false when this call wrote it. */
+  async function place(
     hash: string,
     source: StreamSource,
     size: number,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const key = keyOf(hash);
     signal?.throwIfAborted();
     // Above one part, ask first: the 412 for a held key comes only after every part was sent.
@@ -548,7 +551,10 @@ async function openBackend(
       const held = config.conditionalWrites
         ? await storedSize(key, signal)
         : await heldSize(key, signal);
-      if (held === size) return drain(source());
+      if (held === size) {
+        await drain(source());
+        return true;
+      }
       if (held !== undefined && !config.conditionalWrites) throw damaged(key, size, held);
     }
     for (let attempt = 1; ; attempt++) {
@@ -562,19 +568,19 @@ async function openBackend(
       });
       try {
         await up.done();
-        return;
+        return false;
       } catch (error) {
         body.destroy();
         if (signal?.aborted) {
           // The server may have committed before the abort took effect: an object of this size is success.
-          if ((await storedSize(key, AbortSignal.timeout(ABORT_SETTLE_MS))) === size) return;
+          if ((await storedSize(key, AbortSignal.timeout(ABORT_SETTLE_MS))) === size) return false;
           throw signal.reason;
         }
         if (error instanceof StoreError) throw fail(error, "put");
         const status = statusOf(error);
         // A server may answer 412 before it reads the body and close the socket, and the client may see the
         // reset (ECONNRESET, EPIPE) and never the 412: a write that got no answer succeeded if the object is there.
-        if (status === undefined && (await storedSize(key, signal)) === size) return;
+        if (status === undefined && (await storedSize(key, signal)) === size) return true;
         if (status === 412) {
           let head: { ContentLength?: number };
           try {
@@ -584,7 +590,7 @@ async function openBackend(
           } catch (headError) {
             throw fail(headError, "put", false, signal);
           }
-          if (head.ContentLength === size) return;
+          if (head.ContentLength === size) return true;
           throw damaged(key, size, head.ContentLength, status);
         }
         if (status === 409) {
@@ -601,6 +607,75 @@ async function openBackend(
         throw fail(error, "put");
       } finally {
         dispose();
+      }
+    }
+  }
+
+  /** Copies the held object onto itself with its attributes re-sent, which makes its write time current. False when it is gone. */
+  async function touch(hash: string, size: number, signal?: AbortSignal): Promise<boolean> {
+    const key = keyOf(hash);
+    try {
+      const head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
+        abortSignal: signal,
+      });
+      const length = head.ContentLength ?? size;
+      if (length > COPY_MAX_BYTES) {
+        throw new StoreError(
+          "unsupported",
+          `The object ${key} in ${shown} is over 5 GiB, so it cannot be refreshed`,
+          { details: { store: shown, operation: "put", identity: current.id, size: length } },
+        );
+      }
+      await client.send(
+        new sdk.s3.CopyObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          CopySource: `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`,
+          MetadataDirective: "REPLACE",
+          ...(head.ContentType !== undefined ? { ContentType: head.ContentType } : {}),
+          ...(head.CacheControl !== undefined ? { CacheControl: head.CacheControl } : {}),
+          ...(head.ContentDisposition !== undefined
+            ? { ContentDisposition: head.ContentDisposition }
+            : {}),
+          ...(head.ContentEncoding !== undefined ? { ContentEncoding: head.ContentEncoding } : {}),
+          ...(head.ContentLanguage !== undefined ? { ContentLanguage: head.ContentLanguage } : {}),
+          ...(head.Metadata !== undefined ? { Metadata: head.Metadata } : {}),
+          ...(head.StorageClass !== undefined ? { StorageClass: head.StorageClass } : {}),
+          ...(head.ServerSideEncryption !== undefined
+            ? { ServerSideEncryption: head.ServerSideEncryption }
+            : {}),
+          ...(head.SSEKMSKeyId !== undefined ? { SSEKMSKeyId: head.SSEKMSKeyId } : {}),
+          ...(head.BucketKeyEnabled !== undefined
+            ? { BucketKeyEnabled: head.BucketKeyEnabled }
+            : {}),
+        }),
+        { abortSignal: signal },
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof StoreError) throw error;
+      if (!signal?.aborted && statusOf(error) === 404) return false;
+      throw fail(error, "put", false, signal);
+    }
+  }
+
+  async function upload(
+    hash: string,
+    source: StreamSource,
+    size: number,
+    signal?: AbortSignal,
+    refresh?: boolean,
+  ): Promise<void> {
+    // A sweep can delete the object between the finding and the copy: write it again, once.
+    for (let round = 0; ; round++) {
+      const held = await place(hash, source, size, signal);
+      if (!refresh || !held || (await touch(hash, size, signal))) return;
+      if (round === 1) {
+        throw new StoreError(
+          "unavailable",
+          `The object ${keyOf(hash)} in ${shown} was deleted again while it was refreshed`,
+          { details: { store: shown, operation: "put", identity: current.id } },
+        );
       }
     }
   }
@@ -871,10 +946,10 @@ async function openBackend(
         ? { size }
         : { size, modifiedAt };
     },
-    async put(hash, bytes, { signal } = {}) {
+    async put(hash, bytes, { signal, refresh } = {}) {
       const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
       try {
-        await upload(hash, source, bytes.byteLength, signal);
+        await upload(hash, source, bytes.byteLength, signal, refresh);
       } catch (error) {
         if (
           !provider ||
@@ -885,15 +960,16 @@ async function openBackend(
           throw error;
         // Refresh the SDK signer's memoized credentials before replaying the conditional upload.
         try {
-          const refresh = { forceRefresh: true, rejectedAccessKeyId: current.id };
-          await client.config.credentials(refresh);
+          const forced = { forceRefresh: true, rejectedAccessKeyId: current.id };
+          await client.config.credentials(forced);
         } catch (cause) {
           throw fail(cause, "put", false, signal);
         }
-        await upload(hash, source, bytes.byteLength, signal);
+        await upload(hash, source, bytes.byteLength, signal, refresh);
       }
     },
-    putStream: (hash, source, { size, signal }) => upload(hash, source, size, signal),
+    putStream: (hash, source, { size, signal, refresh }) =>
+      upload(hash, source, size, signal, refresh),
     async *list({ signal } = {}) {
       for await (const { hash } of objects(listPrefix, signal)) yield hash;
     },

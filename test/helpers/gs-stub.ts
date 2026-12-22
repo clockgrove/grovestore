@@ -25,10 +25,30 @@ function strictEncode(value: string) {
 export async function gsStub(t: TestContext, prefix = "pre") {
   const dir = await tempDir("gs");
   const objects = new Set<string>();
-  const versions = new Map<string, { generation: number; updated: string }>();
+  interface Version {
+    generation: number;
+    updated: string;
+    metageneration: number;
+    contentType: string;
+    storageClass: string;
+    kmsKeyName?: string;
+    metadata?: Record<string, string>;
+  }
+  const versions = new Map<string, Version>();
   let lastGeneration = 0;
-  function touch(hash: string) {
-    versions.set(hash, { generation: ++lastGeneration, updated: new Date().toISOString() });
+  function touch(hash: string, planted: Partial<Version> = {}) {
+    versions.set(hash, {
+      generation: ++lastGeneration,
+      updated: new Date().toISOString(),
+      metageneration: 1,
+      contentType: "application/octet-stream",
+      storageClass: "STANDARD",
+      ...planted,
+    });
+  }
+  function describe(hash: string, size: number) {
+    const { generation, ...rest } = versions.get(hash)!;
+    return { size: String(size), generation: String(generation), ...rest };
   }
   const knobs = {
     pageSize: 1000,
@@ -38,6 +58,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     refuseSignBlob: false,
     requests: 0,
     failNext: [] as number[],
+    onBeforePatch: undefined as ((hash: string) => void) | undefined,
     onBeforeDelete: undefined as ((hash: string) => void | Promise<void>) | undefined,
   };
   const iamKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -54,6 +75,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     dribbleMs: 0,
     pages: 0,
     shared: 0,
+    patches: 0,
   };
   const adc = {
     exchanges: 0,
@@ -238,14 +260,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
         page.map(async (name) => {
           const hash = name.slice(-64);
           const { size } = await stat(join(dir, hash));
-          const { generation, updated } = versions.get(hash)!;
-          return {
-            name,
-            bucket: "my-bucket",
-            size: String(size),
-            updated,
-            generation: String(generation),
-          };
+          return { name, bucket: "my-bucket", ...describe(hash, size) };
         }),
       );
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -275,7 +290,20 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       res.writeHead(204);
       return res.end();
     }
+    if (req.method === "PATCH") stats.patches++;
+    if (req.method === "PATCH" && hash) knobs.onBeforePatch?.(hash);
     if (!hash || !objects.has(hash)) return fail(404);
+    if (req.method === "PATCH") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+      const current = versions.get(hash)!;
+      current.metadata = { ...current.metadata, ...body.metadata };
+      current.metageneration++;
+      current.updated = new Date().toISOString();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify(describe(hash, (await stat(join(dir, hash))).size)));
+    }
     if (searchParams.get("alt") === "media") {
       const { size } = await stat(join(dir, hash));
       const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
@@ -314,8 +342,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     } else {
       res.writeHead(200, { "Content-Type": "application/json" });
       const { size } = await stat(join(dir, hash));
-      const { generation, updated } = versions.get(hash)!;
-      res.end(JSON.stringify({ size: String(size), updated, generation: String(generation) }));
+      res.end(JSON.stringify(describe(hash, size)));
     }
   }
   const server = createServer((req, res) => {
@@ -339,10 +366,27 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     adapter,
     adc,
     endpoint,
-    async place(hash: string, bytes: Uint8Array) {
+    async place(
+      hash: string,
+      bytes: Uint8Array,
+      planted: {
+        contentType?: string;
+        storageClass?: string;
+        kmsKeyName?: string;
+        updated?: Date;
+      } = {},
+    ) {
       await writeFile(join(dir, hash), bytes);
       objects.add(hash);
-      touch(hash);
+      const { updated, ...rest } = planted;
+      touch(hash, { ...rest, ...(updated ? { updated: updated.toISOString() } : {}) });
+    },
+    metadataOf(hash: string) {
+      return versions.get(hash);
+    },
+    drop(hash: string) {
+      objects.delete(hash);
+      versions.delete(hash);
     },
   };
 }

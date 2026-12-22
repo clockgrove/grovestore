@@ -8,6 +8,9 @@ import { crc32 } from "node:zlib";
  * The `r2` profile answers 501 NotImplemented to any request that carries `x-amz-checksum-*`,
  * `x-amz-sdk-checksum-algorithm`, `x-amz-trailer` or an aws-chunked content encoding, and aborts a
  * multipart upload itself whenever its CompleteMultipartUpload fails.
+ * CopyObject (a PUT with `x-amz-copy-source`) copies a held object, refuses a copy onto itself without
+ * `x-amz-metadata-directive: REPLACE`, and takes the attributes from the request under REPLACE, else from the source.
+ * Objects keep a content type, user metadata, storage class and server-side encryption, and HEAD and GET report them.
  * GetObject honours `Range: bytes=a-b` (206 with the slice; 416 InvalidRange for an empty object).
  * Each recorded request carries `at`, the time it arrived.
  */
@@ -42,13 +45,25 @@ export interface Scripted {
 interface Upload {
   key: string;
   parts: Map<number, Buffer>;
+  attributes: Attributes;
 }
 
 interface StoredObject {
   bytes: Buffer;
   etag: string;
   modified: Date;
+  contentType?: string;
+  metadata?: Record<string, string>;
+  storageClass?: string;
+  sse?: string;
+  kmsKeyId?: string;
 }
+
+/** The attributes an object keeps beyond its bytes. */
+type Attributes = Pick<
+  StoredObject,
+  "contentType" | "metadata" | "storageClass" | "sse" | "kmsKeyId"
+>;
 
 interface Reply {
   status: number;
@@ -72,6 +87,33 @@ const md5 = (bytes: Uint8Array) => createHash("md5").update(bytes).digest("hex")
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const escapeXml = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function attributesOf(headers: Record<string, string>): Attributes {
+  const metadata: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.startsWith("x-amz-meta-")) metadata[name.slice("x-amz-meta-".length)] = value;
+  }
+  return {
+    contentType: headers["content-type"],
+    metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+    storageClass: headers["x-amz-storage-class"],
+    sse: headers["x-amz-server-side-encryption"],
+    kmsKeyId: headers["x-amz-server-side-encryption-aws-kms-key-id"],
+  };
+}
+
+function attributeHeaders(object: StoredObject): Record<string, string> {
+  const out: Record<string, string> = {
+    "content-type": object.contentType ?? "application/octet-stream",
+  };
+  for (const [name, value] of Object.entries(object.metadata ?? {}))
+    out[`x-amz-meta-${name}`] = value;
+  if (object.storageClass && object.storageClass !== "STANDARD")
+    out["x-amz-storage-class"] = object.storageClass;
+  if (object.sse) out["x-amz-server-side-encryption"] = object.sse;
+  if (object.kmsKeyId) out["x-amz-server-side-encryption-aws-kms-key-id"] = object.kmsKeyId;
+  return out;
+}
 
 async function readBody(body: unknown): Promise<Buffer> {
   if (body === undefined || body === null) return Buffer.alloc(0);
@@ -159,13 +201,15 @@ export class S3Stub {
     return this;
   }
 
-  /** Puts raw bytes under a key, bypassing every check. */
-  plant(key: string, bytes: Uint8Array): void {
+  /** Puts raw bytes under a key, bypassing every check; `modified` defaults to now. */
+  plant(key: string, bytes: Uint8Array, attributes: Attributes & { modified?: Date } = {}): void {
     const buffer = Buffer.from(bytes);
+    const { modified, ...kept } = attributes;
     this.objects.set(key, {
       bytes: buffer,
-      modified: new Date(Math.floor(Date.now() / 1000) * 1000),
+      modified: modified ?? new Date(Math.floor(Date.now() / 1000) * 1000),
       etag: `"${md5(buffer)}"`,
+      ...kept,
     });
   }
 
@@ -320,6 +364,8 @@ export class S3Stub {
       return { operation: `${method}Bucket`, key };
     }
     if (method === "PUT") {
+      if ("x-amz-copy-source" in request.headers || "X-Amz-Copy-Source" in request.headers)
+        return { operation: "CopyObject", key };
       return { operation: "partNumber" in query ? "UploadPart" : "PutObject", key };
     }
     if (method === "POST") {
@@ -435,8 +481,36 @@ export class S3Stub {
             "At least one of the pre-conditions you specified did not hold",
           );
         }
-        this.plant(key, data);
+        this.plant(key, data, attributesOf(headers));
         return { status: 200, headers: { etag: this.objects.get(key)?.etag ?? "" } };
+      }
+      case "CopyObject": {
+        const source = decodeURIComponent(headers["x-amz-copy-source"] ?? "")
+          .replace(/^\//, "")
+          .replace(new RegExp(`^${BUCKET}/`), "");
+        const held = this.objects.get(source);
+        if (!held) return this.#error(404, "NoSuchKey", "The specified key does not exist.");
+        const replace = headers["x-amz-metadata-directive"] === "REPLACE";
+        if (source === key && !replace) {
+          return this.#error(
+            400,
+            "InvalidRequest",
+            "This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.",
+          );
+        }
+        const modified = new Date(Math.floor(Date.now() / 1000) * 1000);
+        const { contentType, metadata, storageClass, sse, kmsKeyId } = held;
+        this.objects.set(key, {
+          bytes: held.bytes,
+          etag: held.etag,
+          modified,
+          ...(replace
+            ? attributesOf(headers)
+            : { contentType, metadata, storageClass, sse, kmsKeyId }),
+        });
+        return xml(
+          `<CopyObjectResult><ETag>${escapeXml(held.etag)}</ETag><LastModified>${modified.toISOString()}</LastModified></CopyObjectResult>`,
+        );
       }
       case "HeadObject":
       case "GetObject": {
@@ -460,7 +534,7 @@ export class S3Stub {
             headers: {
               etag: object.etag,
               "content-range": `bytes ${first}-${last}/${total}`,
-              "content-type": "application/octet-stream",
+              ...attributeHeaders(object),
               "last-modified": object.modified.toUTCString(),
             },
             body: slice,
@@ -471,7 +545,7 @@ export class S3Stub {
           headers: {
             etag: object.etag,
             "content-length": String(object.bytes.length),
-            "content-type": "application/octet-stream",
+            ...attributeHeaders(object),
             "last-modified": object.modified.toUTCString(),
           },
           body: operation === "GetObject" ? object.bytes : undefined,
@@ -492,7 +566,7 @@ export class S3Stub {
         return { status: 204 };
       case "CreateMultipartUpload": {
         const id = `upload-${++this.#nextUpload}`;
-        this.uploads.set(id, { key, parts: new Map() });
+        this.uploads.set(id, { key, parts: new Map(), attributes: attributesOf(headers) });
         return xml(
           `<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${BUCKET}</Bucket><Key>${escapeXml(key)}</Key><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
         );
@@ -550,6 +624,7 @@ export class S3Stub {
           bytes,
           modified: new Date(Math.floor(Date.now() / 1000) * 1000),
           etag: `"${md5(bytes)}-${listed.length}"`,
+          ...upload.attributes,
         });
         this.uploads.delete(query.uploadId ?? "");
         return xml(

@@ -28,6 +28,7 @@ export type {
   OpenBlobStoreOptions,
   OperationReport,
   OperationState,
+  PutOptions,
   PutStreamOptions,
   PutUnhashedOptions,
   RangeRead,

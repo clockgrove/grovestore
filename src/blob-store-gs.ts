@@ -9,6 +9,7 @@ import type { GoogleAuth, gaxios } from "google-auth-library";
 import {
   ABORT_SETTLE_MS,
   type CallOptions,
+  type PutOptions,
   bytesStream,
   checkRemoveCondition,
   collect,
@@ -660,19 +661,45 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           // Best effort: the call already failed or was aborted, and that is what it reports.
         }
       }
+      /** Makes a held object's `updated` current with a metadata patch, which adds no generation; false when it is gone. */
+      async function refreshHeld(hash: string, signal?: AbortSignal) {
+        try {
+          await scoped(signal, () =>
+            file(hash, "put").setMetadata({
+              metadata: { "grovestore-refreshed": new Date().toISOString() },
+            }),
+          );
+          return true;
+        } catch (error) {
+          if (signal?.aborted) throw signal.reason;
+          if (gsFailure(error).status === 404) return false;
+          throw fail("put", error);
+        }
+      }
       async function uploadOnce(
         hash: string,
         source: StreamSource,
-        { size, signal }: { size: number; signal?: AbortSignal },
+        options: { size: number; signal?: AbortSignal; refresh?: boolean },
       ) {
+        if ((await transfer(hash, source, options)) === "gone")
+          await transfer(hash, source, { ...options, refresh: false });
+      }
+      async function transfer(
+        hash: string,
+        source: StreamSource,
+        { size, signal, refresh }: { size: number; signal?: AbortSignal; refresh?: boolean },
+      ): Promise<"gone" | undefined> {
         let sessionUri: string | undefined;
         let cancelled = false;
         let writer: ReturnType<ReturnType<typeof file>["createWriteStream"]> | undefined;
         try {
           if (signal?.aborted) throw signal.reason;
           // Ask first for a large blob: a held name is refused only after every byte was sent.
-          if (size > ASK_FIRST_BYTES && (await holds(hash, size, signal)))
-            return await drain(source());
+          if (size > ASK_FIRST_BYTES && (await holds(hash, size, signal))) {
+            if (refresh && !(await refreshHeld(hash, signal))) return "gone";
+            await drain(source());
+            return;
+          }
           let sent = 0;
           let crc: string | undefined;
           for await (const { buffers, bytes, last } of parts(source())) {
@@ -715,14 +742,17 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             if (sessionUri) await cancelSession(sessionUri);
           }
           if (signal?.aborted) throw signal.reason;
-          if (conflict) return;
+          if (conflict) {
+            if (refresh && !(await refreshHeld(hash, signal))) return "gone";
+            return;
+          }
           throw fail("put", error);
         }
       }
       async function upload(
         hash: string,
         source: StreamSource,
-        options: { size: number; signal?: AbortSignal },
+        options: { size: number; signal?: AbortSignal; refresh?: boolean },
       ) {
         let current = source;
         for (let attempt = 0; ; attempt++) {
@@ -749,9 +779,13 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           }
         }
       }
-      async function put(hash: string, bytes: Uint8Array, options: CallOptions = {}) {
+      async function put(hash: string, bytes: Uint8Array, options: PutOptions = {}) {
         const source = () => bytesStream(bytes);
-        const size = { size: bytes.byteLength, signal: options.signal };
+        const size = {
+          size: bytes.byteLength,
+          signal: options.signal,
+          ...(options.refresh ? { refresh: true } : {}),
+        };
         try {
           return await upload(hash, source, size);
         } catch (error) {

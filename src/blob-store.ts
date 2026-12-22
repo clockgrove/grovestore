@@ -16,6 +16,7 @@ import {
   type StoreBackend,
   StoreError,
   usePlatform,
+  wantsRefresh,
 } from "./blob-store-core.ts";
 import { fileAdapter } from "./blob-store-file.ts";
 import { gsAdapter } from "./blob-store-gs.ts";
@@ -37,6 +38,8 @@ export interface PutUnhashedOptions extends CallOptions {
   maxSize?: number;
   /** The folder the bytes wait in until their hash is known; default os.tmpdir(). */
   tempDir?: string;
+  /** As put's refresh: when the store already holds the blob, make its write time current. */
+  refresh?: boolean;
 }
 
 /** What putStreamUnhashed stored. */
@@ -156,6 +159,7 @@ function extendStore(base: core.BlobStore, backend: StoreBackend | undefined): B
         details: { operation, tempDir },
       });
     }
+    const refresh = wantsRefresh(options);
     requireWrite();
     const dir = tempDir ?? tmpdir();
     const temp = join(dir, `.${randomUUID()}.tmp`);
@@ -209,6 +213,7 @@ function extendStore(base: core.BlobStore, backend: StoreBackend | undefined): B
         () => Readable.toWeb(createReadStream(temp)) as ReadableStream<Uint8Array>,
         count,
         signal,
+        refresh,
       );
       return { hash, size: count };
     } catch (error) {
