@@ -304,7 +304,7 @@ test("an S3 record becomes a blob event and a file event", () => {
 
 test("an S3 key is URL-decoded and an empty prefix is the bucket root", () => {
   const key = `sha256/${HASH}`;
-  const events = read(s3Message(key.replace("/", "%2F")), "s3://amzn-s3-demo-bucket");
+  const events = read(s3Message(`sha256%2F${HASH}`), "s3://amzn-s3-demo-bucket");
   assert.equal(events[0]?.hash, HASH);
   const plus = read(s3Message(`my+dir/${key}`), "s3://amzn-s3-demo-bucket/my%20dir");
   assert.equal(plus[0]?.hash, HASH);
