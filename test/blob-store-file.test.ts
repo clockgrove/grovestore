@@ -92,6 +92,28 @@ describe("file blob store", () => {
     assert.deepEqual(await store.get(hash), bytes);
   });
 
+  it("file stat gives size and write time", async () => {
+    const store = await open(await fresh());
+    assert.ok(store.listEntries);
+    const bytes = enc("sized blob");
+    const hash = await store.put(bytes);
+    const found = await store.stat(hash);
+    const { value: entry } = await store.listEntries()[Symbol.asyncIterator]().next();
+    assert.equal(found.size, bytes.length);
+    assert.equal(found.modifiedAt, entry?.identity.modifiedAt);
+    await assert.rejects(store.stat(sha(enc("absent"))), kindOf("not_found"));
+  });
+
+  it("file listEntries carries the size", async () => {
+    const store = await open(await fresh());
+    assert.ok(store.listEntries);
+    const bytes = enc("twelve bytes");
+    const hash = await store.put(bytes);
+    const { value: entry } = await store.listEntries()[Symbol.asyncIterator]().next();
+    assert.equal(entry?.hash, hash);
+    assert.equal(entry?.size, bytes.length);
+  });
+
   it("lists file write identities and removes through an inclusive cutoff", async () => {
     const dir = await fresh();
     const store = await open(dir);
