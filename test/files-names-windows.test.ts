@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { fileAdapter } from "../src/blob-store-file.ts";
+import { listingPrefixes } from "../src/blob-store-files-names.ts";
 import { openBlobStore, openFiles } from "../src/core.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
@@ -86,4 +87,25 @@ test("encoded keys are fixed and a copied store folder reads back", async (t) =>
     const entry = await other.latest(name);
     assert.equal(entry?.name, name);
   }
+});
+
+test("a prefix that could begin a device name lists only its two encoded prefixes", async () => {
+  assert.deepEqual(listingPrefixes("logs/a"), ["logs/a", "logs/~61"]);
+  assert.deepEqual(listingPrefixes("logs/con"), ["logs/con", "logs/~63on"]);
+  assert.deepEqual(listingPrefixes("logs/con.t"), ["logs/~63on.t"]);
+  assert.deepEqual(listingPrefixes("logs/b"), ["logs/b"]);
+  assert.deepEqual(listingPrefixes("logs/"), ["logs/"]);
+
+  const files = openFiles(await openBlobStore("memory:"));
+  for (const name of ["logs/aux", "logs/aux.txt", "logs/a1", "logs/a.", "logs/b", "logs/~a"])
+    await files.put(name, { name });
+  const names = async (query: { prefix: string } | { pattern: string }) => {
+    const out: string[] = [];
+    for await (const entry of files.find(query)) out.push(String(entry.name));
+    return out.sort();
+  };
+  const expected = ["logs/a.", "logs/a1", "logs/aux", "logs/aux.txt"];
+  assert.deepEqual(await names({ prefix: "logs/a" }), expected);
+  assert.deepEqual(await names({ pattern: "logs/a*" }), expected);
+  assert.deepEqual(await names({ prefix: "logs/aux." }), ["logs/aux.txt"]);
 });

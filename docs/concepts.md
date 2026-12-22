@@ -118,7 +118,7 @@ console.log((await files.get(first.id)).metadata?.author); // ana
 - `latest(name)` is the only call that chooses.
 - `replaces` removes the old entry only once the new one is stored. A crash leaves the old entry, the new one or both, never neither.
 - `remove(id)` removes one entry and `removeName(name)` every entry of a name. Neither deletes the file. `erase(id)` also deletes the file, but keeps a recent one (see [Erase a file](#erase-a-file)).
-- Calling `remove`, `erase` or `removeName` again after an interruption finishes the work (see [Layout](#layout), `metadata/removing/`). Only a failed `put` can leave a marker with no entry; it keeps its file from sweeps and from `erase`, and the file still shows in `withHash`, until a `checkMarkers` sweep removes it (see [Expiry and sweeping](#expiry-and-sweeping)).
+- Calling `remove`, `erase` or `removeName` again after an interruption finishes the work (see [Layout](#layout), `metadata/removing/`). A failed `put` leaves a marker with no entry, and so does a `remove`, `erase` or `removeName` that stops after deleting the entry: its marker and its `metadata/removing/` record stay until the call is repeated. Such a marker keeps its file from sweeps and from `erase`, and the file still shows in `withHash`, until a `checkMarkers` sweep removes it (see [Expiry and sweeping](#expiry-and-sweeping)).
 
 ```ts
 import { openBlobStore, openFiles } from "@clockgrove/grovestore";
@@ -192,7 +192,7 @@ Requests per call, where a page is up to 1000 keys:
 | `put`            | the blob put and 2 writes (and `remove`'s 5 with `replaces`)                                          |
 | `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal              |
 
-`find` by prefix or pattern lists everything under the literal prefix before the first wildcard, so give it a long one. A store of 10 million entries and files takes about 20,000 list requests per full sweep.
+`find` by prefix or pattern lists everything under the literal prefix before the first wildcard, so give it a long one. When the last part of that prefix could begin a device name (`a`, `co`, `lpt1`), it is two listings, one for each encoded form. A store of 10 million entries and files takes about 20,000 list requests per full sweep.
 
 On a `file` store a listing is a walk of folders, not a request: the markers fan out as `metadata/hashes/<2 hex>/<2 hex>/<hash>/`, so a page reads folders of at most 256 names plus one folder per hash it passes, and a sweep holds no more than one page and those folders in memory. Its time grows with the number of hashes, one folder read each: about 0.2 ms per hash on a local disk, so about 3 minutes per million. A name with many entries is one folder, read whole for each page of `byName` or `latest` on it.
 
@@ -229,7 +229,7 @@ console.log((await Array.fromAsync(files.withHash(entry.hash))).length); // 0
 
 An expired entry's file is reported unused too once no live entry holds it and it is older than `keepWrittenWithinMs`.
 
-A `put` whose entry write failed can leave a marker with no entry, which keeps its file. Pass `checkMarkers: true` to find them: for each marker that has no expiry or an unexpired one, and whose id is older than `keepWrittenWithinMs`, the sweep reads its entry and, when there is none, reports `{ kind: "orphan" }` and with `delete: true` removes the marker. The file is then reported unused in the same pass if nothing else uses it. `checkMarkers` is off by default because it costs one entry read per unexpired marker older than `keepWrittenWithinMs`, about one read per entry in the store on a full sweep, on top of the listings. Only markers older than `keepWrittenWithinMs` are checked, so a write still landing is not mistaken for an orphan; do not use `keepWrittenWithinMs: 0` with it while writes may be in flight.
+A `put` whose entry write failed, or a removal that stopped after deleting the entry and was not called again, can leave a marker with no entry, which keeps its file. Pass `checkMarkers: true` to find them: for each marker that has no expiry or an unexpired one, and whose id is older than `keepWrittenWithinMs`, the sweep reads its entry and, when there is none, reports `{ kind: "orphan" }` and with `delete: true` removes the marker. It does not remove a `metadata/removing/` record; calling the removal again does. The file is then reported unused in the same pass if nothing else uses it. `checkMarkers` is off by default because it costs one entry read per unexpired marker older than `keepWrittenWithinMs`, about one read per entry in the store on a full sweep, on top of the listings. Only markers older than `keepWrittenWithinMs` are checked, so a write still landing is not mistaken for an orphan; do not use `keepWrittenWithinMs: 0` with it while writes may be in flight.
 
 To run a big sweep in parallel, give each worker a hash range with `from` and `before` (hex prefixes are fine). To resume one that stopped, pass `after`, the hash of the last finding you handled.
 

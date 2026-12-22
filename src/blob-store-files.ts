@@ -9,7 +9,7 @@ import {
   StoreError,
   type StoreEntry,
 } from "./blob-store-core.ts";
-import { checkName, decode, globOf, invalid, listingPrefix } from "./blob-store-files-names.ts";
+import { checkName, decode, globOf, invalid, listingPrefixes } from "./blob-store-files-names.ts";
 
 /** A stored file as its record tells it. */
 export interface FileEntry {
@@ -464,10 +464,12 @@ export function openFiles(store: BlobStore): FileStore {
         accept = glob.matches;
       }
       const matches = async function* () {
-        for await (const key of keysUnder(`names/${listingPrefix(literal)}`, options)) {
-          const match = NAME_KEY.exec(key);
-          const name = match ? decode(match[1] as string) : undefined;
-          if (name !== undefined && accept(name)) yield key;
+        for (const prefix of listingPrefixes(literal)) {
+          for await (const key of keysUnder(`names/${prefix}`, options)) {
+            const match = NAME_KEY.exec(key);
+            const name = match ? decode(match[1] as string) : undefined;
+            if (name !== undefined && accept(name)) yield key;
+          }
         }
       };
       yield* readAll(matches(), options);

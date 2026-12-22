@@ -78,15 +78,22 @@ export function checkName(name: unknown): string {
   return encoded.join("/");
 }
 
-/** An encoded string that starts the encoded form of every name that starts with `literal`. */
-export function listingPrefix(literal: string): string {
+/**
+ * Encoded prefixes, in key order, that together start the encoded form of every name that starts
+ * with `literal`: two when its last part could begin a device name, whose first character is
+ * escaped (`a` and `~61` for `aux`).
+ */
+export function listingPrefixes(literal: string): string[] {
   const slash = literal.lastIndexOf("/");
   const done = slash === -1 ? "" : `${encode(literal.slice(0, slash))}/`;
   const partial = literal.slice(slash + 1).replace(/\.+$/, "");
+  if (partial === "") return [done];
+  const plain = bytesOf(partial);
+  const escaped = escapeByte(plain.charCodeAt(0)) + plain.slice(1);
+  if (DEVICES.has(baseOf(partial)) && partial.includes(".")) return [done + escaped];
   const couldBeDevice =
-    DEVICES.has(baseOf(partial)) ||
-    (!partial.includes(".") && [...DEVICES].some((device) => device.startsWith(partial)));
-  return couldBeDevice ? done : done + bytesOf(partial);
+    DEVICES.has(baseOf(partial)) || [...DEVICES].some((device) => device.startsWith(partial));
+  return couldBeDevice ? [done + plain, done + escaped] : [done + plain];
 }
 
 /** The text before the first wildcard, and a test of a whole name. */
