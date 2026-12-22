@@ -41,6 +41,8 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 - **An edit is a new hash.** Store the new bytes, then update the record. There is no overwrite.
 - **Equal files share one blob.** Two records can point at the same hash, so deleting one record must not delete the blob while another needs it. See [Delete safely](#delete-safely).
 
+`parseHash(text)` turns uppercase hex, `sha256:<hex>` or `sha256-<base64>` (the integrity form other tools print) into the store's lowercase hex hash. Malformed input fails `invalid_input`. Store methods take only the lowercase form, so convert before the call.
+
 ## Pick a method
 
 | You have                               | Use                                              | Memory         |

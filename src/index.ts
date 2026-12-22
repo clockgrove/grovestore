@@ -7,6 +7,7 @@ export {
   DEFAULT_IDLE_TIMEOUT_MS,
   isStoreError,
   openBlobStore,
+  parseHash,
   STORE_ERROR_KINDS,
   STORE_OPERATIONS,
   StoreError,

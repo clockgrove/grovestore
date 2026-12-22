@@ -8,6 +8,7 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 - [StoreDescription](#storedescription)
 - [StoreError](#storeerror)
 - [StoreRegistry](#storeregistry)
+- [parseHash](#parsehash)
 - [Credential types](#credential-types)
 - [Adapter types](#adapter-types)
 - [Built-in adapters](#built-in-adapters)
@@ -17,25 +18,26 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 
 ## Exports
 
-| Export                    | Kind     | What it is                                                             |
-| ------------------------- | -------- | ---------------------------------------------------------------------- |
-| `openBlobStore`           | function | Opens a store by URI with the built-in adapters plus any you pass      |
-| `StoreRegistry`           | class    | A reusable set of adapters and credential sources that opens stores    |
-| `StoreError`              | class    | The error every store call throws                                      |
-| `isStoreError`            | function | `true` when a value is a `StoreError`                                  |
-| `STORE_ERROR_KINDS`       | constant | Every `StoreErrorKind`, in a fixed order                               |
-| `STORE_OPERATIONS`        | constant | `["put", "get", "has", "list", "remove", "share"]`                     |
-| `DEFAULT_IDLE_TIMEOUT_MS` | constant | `30000`: how long a request may move no bytes before it fails          |
-| `fileAdapter`             | adapter  | The built-in `file` adapter                                            |
-| `httpsAdapter`            | adapter  | The built-in `https` adapter                                           |
-| `memoryAdapter`           | adapter  | The built-in `memory` adapter                                          |
-| `azAdapter`               | adapter  | The built-in `az` adapter                                              |
-| `gsAdapter`               | adapter  | The built-in `gs` adapter                                              |
-| `s3Adapter`               | adapter  | The built-in `s3` adapter                                              |
-| `createS3Adapter`         | function | Builds an `s3` adapter with a custom SDK request handler               |
-| `SDK_PACKAGES`            | constant | Optional SDK packages and version ranges by scheme and credential kind |
-| `runStoreSuite`           | function | Runs the conformance checks against an adapter                         |
-| `withStoreFaults`         | function | Wraps an adapter so chosen calls fail with a chosen error kind         |
+| Export                    | Kind     | What it is                                                                                                     |
+| ------------------------- | -------- | -------------------------------------------------------------------------------------------------------------- |
+| `openBlobStore`           | function | Opens a store by URI with the built-in adapters plus any you pass                                              |
+| `StoreRegistry`           | class    | A reusable set of adapters and credential sources that opens stores                                            |
+| `StoreError`              | class    | The error every store call throws                                                                              |
+| `isStoreError`            | function | `true` when a value is a `StoreError`                                                                          |
+| `parseHash`               | function | Reads a hash written as hex, `sha256:<hex>` or `sha256-<base64>` and returns the store's 64 lowercase hex form |
+| `STORE_ERROR_KINDS`       | constant | Every `StoreErrorKind`, in a fixed order                                                                       |
+| `STORE_OPERATIONS`        | constant | `["put", "get", "has", "list", "remove", "share"]`                                                             |
+| `DEFAULT_IDLE_TIMEOUT_MS` | constant | `30000`: how long a request may move no bytes before it fails                                                  |
+| `fileAdapter`             | adapter  | The built-in `file` adapter                                                                                    |
+| `httpsAdapter`            | adapter  | The built-in `https` adapter                                                                                   |
+| `memoryAdapter`           | adapter  | The built-in `memory` adapter                                                                                  |
+| `azAdapter`               | adapter  | The built-in `az` adapter                                                                                      |
+| `gsAdapter`               | adapter  | The built-in `gs` adapter                                                                                      |
+| `s3Adapter`               | adapter  | The built-in `s3` adapter                                                                                      |
+| `createS3Adapter`         | function | Builds an `s3` adapter with a custom SDK request handler                                                       |
+| `SDK_PACKAGES`            | constant | Optional SDK packages and version ranges by scheme and credential kind                                         |
+| `runStoreSuite`           | function | Runs the conformance checks against an adapter                                                                 |
+| `withStoreFaults`         | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                 |
 
 Types: `AdapterContext`, `AuthKind`, `BlobStat`, `BlobStore`, `ByteRange`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutStreamOptions`, `PutUnhashedOptions`, `RangeRead`, `RemoveCondition`, `RemoveResult`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StoredBlob`, `StreamSource`, `Versioning`, `WriteIdentity`.
 
@@ -207,6 +209,33 @@ console.log((await store.describe()).scheme); // file
 | `schemes()`                        | the registered schemes, sorted                                                                                                                                                           |
 | `open(uri)`                        | a `BlobStore`, with the same errors as `openBlobStore`                                                                                                                                   |
 
+## parseHash
+
+`parseHash(text)` reads a sha256 hash in the forms other tools print and returns the 64 lowercase hex characters that every store method takes. Store methods themselves still accept only that lowercase form.
+
+```ts
+import { isStoreError, parseHash } from "@clockgrove/grovestore";
+
+const hex = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+console.log(parseHash(`sha256:${hex.toUpperCase()}`)); // 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+console.log(parseHash("sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=") === hex); // true
+
+try {
+  parseHash("md5:abc");
+} catch (error) {
+  if (!isStoreError(error)) throw error;
+  console.log(error.kind); // invalid_input
+}
+```
+
+| Form                 | Example                                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 64 hex characters    | `2CF2...9824` or `2cf2...9824`; any case                                                                   |
+| `sha256:` and hex    | `sha256:2cf2...9824`; the prefix and the hex in any case                                                   |
+| `sha256-` and base64 | `sha256-LPJN...LmCQ=`; the Subresource Integrity form, standard base64 of 32 bytes with its `=`, canonical |
+
+Anything else fails `StoreError` of kind `invalid_input` with `details.hash` set to the input: a value that is not a string, another algorithm, the wrong length, base64url or unpadded base64, base64 that is not canonical, or text with spaces around it (nothing is trimmed). The same function is exported by the core entry.
+
 ## Credential types
 
 ```ts
@@ -309,7 +338,7 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 
 `@clockgrove/grovestore/core` is the entry for runtimes with no disk. Under the `workerd` condition, `@clockgrove/grovestore` resolves to it too, so Wrangler needs no alias. Node keeps the full entry. The core needs the Workers `nodejs_compat` flag, because it uses `node:crypto` for SHA-256. It never loads `node:fs` or `node:fs/promises`.
 
-It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports except `PutUnhashedOptions`, `StoredBlob`, `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. Its `BlobStore` has no `putStreamUnhashed`, which needs a disk for its temporary file: hash the bytes yourself and use `putStream`, or `put`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
+It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports except `PutUnhashedOptions`, `StoredBlob`, `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. Its `BlobStore` has no `putStreamUnhashed`, which needs a disk for its temporary file: hash the bytes yourself and use `putStream`, or `put`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
 
 `openBlobStore` and `new StoreRegistry()` register `https`, `memory` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`. `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call. `put`, `putStream`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
 
