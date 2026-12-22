@@ -146,6 +146,8 @@ If a check fails, fix the adapter:
 
 ## Register it
 
+An adapter meant for Cloudflare Workers or another runtime with no file system must not import `node:fs` or `node:fs/promises`. Open it through `@clockgrove/grovestore/core`, which registers only `https`.
+
 Pass it per store with `openBlobStore(uri, { adapters: [myAdapter] })`, or once with `new StoreRegistry().registerAdapter(myAdapter)`. An adapter with a built-in's scheme replaces it.
 
 The full type shapes are in the installed `dist/blob-store.d.ts` and the [adapters page](https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#write-your-own-adapter).

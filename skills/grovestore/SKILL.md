@@ -1,6 +1,6 @@
 ---
 name: grovestore
-description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3 or R2 links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
+description: Store, read, stream, share, list and delete files by SHA-256 hash with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers, for stores that need no disk) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage. Use this whenever code imports @clockgrove/grovestore or calls openBlobStore, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, uploads that go to a folder in development and a bucket in production, verified downloads, presigned S3 or R2 links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
 license: MIT
 ---
 
@@ -138,6 +138,14 @@ server.close();
 When an app must work on stores without `share`, stream the blob through its own route instead.
 
 `share(hash, { expiresInS })` returns `{ url, expiresAt, expiresInS, limitedBy? }`. Anyone with the link can read the blob until it expires, so keep it out of logs. The longest life is 604800 seconds. Use the returned `expiresAt`: a temporary credential can shorten the link.
+
+## Workers and runtimes with no disk
+
+In Cloudflare Workers, turn on the `nodejs_compat` compatibility flag and import `@clockgrove/grovestore`; Wrangler resolves its `workerd` condition to the core. Other disk-free runtimes import `@clockgrove/grovestore/core`.
+
+- The core registers `https` only. Pass your own adapters with `adapters: [...]`. `file`, `s3`, `az` and `gs` are not in it.
+- Use `put`, `putStream`, `get` and `getStream`. `putFile` and `getFile` fail `unsupported` there, with `error.details.operation` naming the method.
+- `withStoreFaults`, `runStoreSuite` and `SDK_PACKAGES` are not exported by the core.
 
 ## Cloud stores
 
