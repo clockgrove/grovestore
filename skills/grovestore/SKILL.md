@@ -218,6 +218,8 @@ for await (const { hash } of store.listEntries()) {
 console.log(await store.has(kept)); // true
 ```
 
+A sweep over many blobs can stop and carry on: `list({ after })` and `listEntries({ after })` yield only hashes greater than `after` (64 lowercase hex), in ascending order, so keep the last hash handled and pass it back. Check `(await store.describe()).operations.list.resumes` first; without it `after` rejects `unsupported`, and a bad `after` rejects `invalid_input`. The `file`, `s3`, `az` and `gs` stores resume.
+
 On a `file` store, storing bytes it already holds makes their write time current, so the sweep keeps them. On S3, R2 and Google Cloud Storage it does not: an upload can reuse an old orphan just before the sweep deletes it. Use the same lock there.
 
 ## Test code that uses a store

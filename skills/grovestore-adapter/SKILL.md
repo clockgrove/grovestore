@@ -68,9 +68,9 @@ console.log(failed.length, report.passed); // 0 true
 | `putStream(hash, source, { size })`          | Call `source()` for the body. See below.                                                                                                                                                                                           |
 | `getStream(hash)`                            | A web stream. Throw `not_found` before returning it.                                                                                                                                                                               |
 | `getRange?(hash, { offset, length? })`       | Return `{ stream, start }`; `start` is where the stream begins (at most `offset`, `0` for a whole blob). Empty stream at or past the end. `not_found` when absent. The store trims it and does not verify it.                      |
-| `list()`                                     | Hashes only. Page through all of them and skip other files.                                                                                                                                                                        |
+| `list(options?)`                             | Hashes only. Page through all of them and skip other files. To let callers resume, honour `options.after` (yield only hashes greater than it, ascending) and set `resumesList: true`; the store then reports `operations.list.resumes` and rejects an invalid `after`. Without it `after` fails `unsupported`. |
 | `stat(hash)`                                 | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
-| `listEntries()`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither.                                                                                                                                                         |
+| `listEntries(options?)`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither. `listEntries` honours `after` like `list`. |
 | `remove(hash)`                               | `true` when removed, `false` when there was none.                                                                                                                                                                                  |
 | `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.                                                                                                                                        |
 
@@ -140,6 +140,7 @@ If a check fails, fix the adapter:
 | `range`                     | `getRange` slices, past-end, empty and absent cases, or placed wrong bytes are not returned as they are |
 | `list`                      | names other than hashes                                                                                 |
 | `long list`                 | only the first page of names is read                                                                    |
+| `resume list`               | with `resumesList` set: a list that is not ascending, or an `after` that is ignored or not exclusive (skipped without it) |
 | `upload in progress`        | bytes are written straight to the key, or large blobs are cut off or dropped                            |
 | `broken upload`             | a failed write is not undone, or the source's `StoreError` is replaced                                  |
 | `describe`                  | a method exists that `operations` reports as `unsupported`, or the reverse                              |
