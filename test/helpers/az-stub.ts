@@ -1,4 +1,10 @@
-import type { IHttpClient } from "@azure/storage-blob";
+import {
+  BlobSASPermissions,
+  generateBlobSASQueryParameters,
+  type IHttpClient,
+  StorageSharedKeyCredential,
+} from "@azure/storage-blob";
+import { randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +12,10 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { TestContext } from "node:test";
 
-export async function azStub(t: TestContext) {
+export async function azStub(
+  t: TestContext,
+  { accountKey = Buffer.alloc(32, 42).toString("base64") } = {},
+) {
   const dir = await mkdtemp(join(tmpdir(), "az-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   type Block = { path: string; size: number };
@@ -25,6 +34,7 @@ export async function azStub(t: TestContext) {
     pageSize: 1000,
     listPages: 0,
     deleteIfMatch: "",
+    delegationKeys: [] as { start: string; expiry: string; value: string }[],
     onDelete: undefined as ((key: string) => Promise<void> | void) | undefined,
   };
   const modified = new Map<string, Date>();
@@ -73,6 +83,26 @@ export async function azStub(t: TestContext) {
         };
       };
       if (state.forbidden) return fail(403, "AuthorizationPermissionMismatch");
+      if (request.method === "POST" && url.searchParams.get("comp") === "userdelegationkey") {
+        const body = String(request.body);
+        const start = /<Start>([^<]*)<\/Start>/.exec(body)?.[1] ?? "";
+        const expiry = /<Expiry>([^<]*)<\/Expiry>/.exec(body)?.[1] ?? "";
+        const value = randomBytes(32).toString("base64");
+        state.delegationKeys.push({ start, expiry, value });
+        headers.set("content-type", "application/xml");
+        return {
+          request,
+          headers,
+          status: 200,
+          bodyAsText:
+            `<?xml version="1.0" encoding="utf-8"?><UserDelegationKey>` +
+            `<SignedOid>00000000-0000-0000-0000-000000000001</SignedOid>` +
+            `<SignedTid>00000000-0000-0000-0000-000000000002</SignedTid>` +
+            `<SignedStart>${start}</SignedStart><SignedExpiry>${expiry}</SignedExpiry>` +
+            `<SignedService>b</SignedService><SignedVersion>2023-11-03</SignedVersion>` +
+            `<Value>${value}</Value></UserDelegationKey>`,
+        };
+      }
       if (
         request.method === "GET" &&
         url.searchParams.get("restype") === "container" &&
@@ -185,9 +215,60 @@ export async function azStub(t: TestContext) {
       };
     },
   };
+  /** Serves a SAS link from the stored objects when its signature checks out. */
+  const fetchLink: typeof fetch = async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const q = url.searchParams;
+    const [, containerName = "", ...name] = url.pathname.split("/");
+    const blobName = name.join("/");
+    const se = q.get("se");
+    const sp = q.get("sp");
+    const sv = q.get("sv");
+    const sig = q.get("sig");
+    if (!se || !sp || !sv || !sig || Date.parse(se) < Date.now())
+      return new Response(null, { status: 403 });
+    const values = {
+      containerName,
+      blobName,
+      version: sv,
+      expiresOn: new Date(se),
+      permissions: BlobSASPermissions.parse(sp),
+      ...(q.get("st") ? { startsOn: new Date(q.get("st") as string) } : {}),
+    };
+    const matches = (made: { signature: string }) => made.signature === sig;
+    let signed: boolean;
+    if (q.get("skoid")) {
+      signed = state.delegationKeys.some(({ value, start, expiry }) => {
+        const key = {
+          signedObjectId: q.get("skoid") ?? "",
+          signedTenantId: q.get("sktid") ?? "",
+          signedStartsOn: new Date(q.get("skt") ?? start),
+          signedExpiresOn: new Date(q.get("ske") ?? expiry),
+          signedService: q.get("sks") ?? "",
+          signedVersion: q.get("skv") ?? "",
+          value,
+        };
+        return matches(generateBlobSASQueryParameters(values, key, "account"));
+      });
+    } else {
+      signed = matches(
+        generateBlobSASQueryParameters(
+          values,
+          new StorageSharedKeyCredential("account", accountKey),
+        ),
+      );
+    }
+    if (!signed) return new Response(null, { status: 403 });
+    const blocks = objects.get(url.pathname);
+    if (!blocks) return new Response(null, { status: 404 });
+    const parts: Uint8Array[] = [];
+    for await (const chunk of read(blocks)) parts.push(chunk);
+    return new Response(Buffer.concat(parts), { status: 200 });
+  };
   return {
     transport,
     state,
+    fetch: fetchLink,
     async place(hash: string, bytes: Uint8Array) {
       const key = `/container/pre/sha256/${hash}`;
       objects.set(key, [await save(bytes)]);

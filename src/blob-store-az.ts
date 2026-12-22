@@ -25,6 +25,12 @@ import {
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
 const BLOCK_BYTES = 4 * 1024 * 1024;
+const SHARE_MAX_EXPIRES_IN_S = 604800;
+
+/** The permissions a SAS token grants, when it says. */
+function sasToken(token: string | undefined) {
+  return new URLSearchParams(token).get("sp") ?? undefined;
+}
 
 /**
  * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
@@ -159,10 +165,19 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           },
         }),
       };
+      const services = new WeakMap<object, InstanceType<typeof sdk.BlobServiceClient>>();
       const pipelineFor = (credential: Parameters<typeof sdk.newPipeline>[0]) => {
         const pipeline = sdk.newPipeline(credential, { httpClient });
         pipeline.factories.push(idleFactory as never);
-        return new sdk.ContainerClient(url.href, pipeline);
+        const container = new sdk.ContainerClient(url.href, pipeline);
+        services.set(
+          container,
+          new sdk.BlobServiceClient(
+            `${url.origin}${url.pathname.replace(/\/[^/]*$/, "")}`,
+            pipeline,
+          ),
+        );
+        return container;
       };
       const federated = answer.kind === "identity";
       const identity =
@@ -419,12 +434,92 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             body.destroy();
           }
         });
+      const sasPermissions = answer.kind === "sas" ? sasToken(answer.token) : undefined;
+      const credentialSaid = (allowed: boolean) => ({
+        state: allowed ? ("allowed" as const) : ("denied" as const),
+        learnedBy: "credential" as const,
+      });
       return {
+        shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
         async describe() {
           return {
             identity,
             auth: answer.kind,
             expiresAt: expiry === undefined ? undefined : new Date(expiry),
+            operations:
+              answer.kind === "accountKey"
+                ? { share: credentialSaid(true) }
+                : answer.kind === "sas"
+                  ? {
+                      share: credentialSaid(false),
+                      ...(sasPermissions === undefined
+                        ? {}
+                        : {
+                            list: credentialSaid(sasPermissions.includes("l")),
+                            remove: credentialSaid(sasPermissions.includes("d")),
+                          }),
+                    }
+                  : {},
+          };
+        },
+        async share(hash, { expiresInS, signal }) {
+          if (answer.kind === "sas") {
+            throw new StoreError(
+              "forbidden",
+              `A SAS token cannot sign a share link; share needs an accountKey or identity credential (share on ${store} as ${identity})`,
+              {
+                details: {
+                  store,
+                  operation: "share",
+                  identity,
+                  accepts: ["accountKey", "identity"],
+                },
+              },
+            );
+          }
+          if (!(await run("share", signal, () => blob(hash).exists({ abortSignal: signal })))) {
+            throw new StoreError("not_found", `The blob ${hash} is not in ${store}`, {
+              details: { store, operation: "share", identity, hash },
+            });
+          }
+          // The SAS carries its expiry in whole seconds; start from one so expiresAt matches the link.
+          const now = Math.floor(Date.now() / 1000) * 1000;
+          let granted = expiresInS;
+          let limited = false;
+          if (!federated && expiry !== undefined) {
+            const remaining = Math.floor((expiry - now) / 1000);
+            if (remaining < 1) throw fail("expired", "share");
+            if (remaining < expiresInS) {
+              granted = remaining;
+              limited = true;
+            }
+          }
+          const expiresOn = new Date(now + granted * 1000);
+          const values = {
+            containerName: container,
+            blobName: `${prefix}/${hash}`,
+            permissions: sdk.BlobSASPermissions.parse("r"),
+            expiresOn,
+          };
+          let sas: { toString(): string };
+          if (federated) {
+            const service = services.get(client);
+            if (!service) throw fail("unavailable", "share");
+            const key = await run("share", signal, () =>
+              service.getUserDelegationKey(new Date(now), expiresOn, { abortSignal: signal }),
+            );
+            sas = sdk.generateBlobSASQueryParameters(values, key, account);
+          } else {
+            sas = sdk.generateBlobSASQueryParameters(
+              values,
+              new sdk.StorageSharedKeyCredential(account, answer.accountKey ?? ""),
+            );
+          }
+          return {
+            url: `${blob(hash).url}?${sas.toString()}`,
+            expiresAt: expiresOn,
+            expiresInS: granted,
+            ...(limited ? { limitedBy: "credential" as const } : {}),
           };
         },
         has: (hash, { signal } = {}) =>
