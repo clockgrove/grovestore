@@ -6,6 +6,7 @@
 - [R2 binding in a Worker](#r2-binding-in-a-worker)
 - [Credential sources](#credential-sources)
 - [Which answer to give](#which-answer-to-give)
+- [Resumable uploads](#resumable-uploads)
 - [Reuse one setup for many stores](#reuse-one-setup-for-many-stores)
 - [Check a new setup](#check-a-new-setup)
 
@@ -114,6 +115,14 @@ Set `expiresAt` on a temporary `key`. The `s3` store then asks the source again 
 Any answer may carry `operations`, such as `["get", "has"]` for a read-only key. `describe()` then reports the rest as `denied` before a call is made. It informs the app and enforces nothing; the bucket's own policy does that.
 
 On `s3`, `az` and `gs` a request that sends and receives no bytes for 30 s fails `unavailable` with `details.timeoutMs`; a slow transfer that keeps moving bytes is not cut off. Change the limit with `openBlobStore(uri, { idleTimeoutMs })` or `new StoreRegistry({ idleTimeoutMs })`, and pass `{ signal }` to any call to cancel it or bound its whole time. An aborted upload leaves nothing under the key: `s3` aborts its multipart upload, `gs` cancels its resumable session and `az` commits no block list.
+
+## Resumable uploads
+
+`putFile` with `onResumeToken` or `resume` keeps its parts between calls ([the flow](../SKILL.md#carry-a-large-upload-on-after-a-crash)).
+
+- `s3` (AWS S3 and R2): a multipart upload; parts are at least 5 MiB and at most 10,000, checked by SHA-256 checksum (the part's MD5 ETag on R2). `abandonUpload` aborts the upload and resolves `true`. Add a bucket lifecycle rule `AbortIncompleteMultipartUpload` so forgotten uploads are cleared.
+- `az`: parts are uncommitted blocks, with the part's SHA-256 in the block id. `abandonUpload` resolves `false`: Azure drops uncommitted blocks after a week, and `describe()` reports `removesParts: false`.
+- `gs`: parts are temporary objects `<prefix>.parts/<hash>/<id>/<n>` joined by compose, so an upload has at most 32 parts and the part size grows to fit. Listings skip them; `abandonUpload` deletes them and resolves `true`. The token holds no session URI, since that is a credential.
 
 ## Reuse one setup for many stores
 

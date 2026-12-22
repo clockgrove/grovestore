@@ -45,6 +45,8 @@ export interface Scripted {
 interface Upload {
   key: string;
   parts: Map<number, Buffer>;
+  /** The base64 SHA-256 each part was sent with. */
+  checksums: Map<number, string>;
   attributes: Attributes;
 }
 
@@ -458,6 +460,7 @@ export class S3Stub {
       return { operation: "uploadId" in query ? "AbortMultipartUpload" : "DeleteObject", key };
     }
     if (method === "HEAD") return { operation: "HeadObject", key };
+    if (method === "GET" && "uploadId" in query) return { operation: "ListParts", key };
     if (method === "GET") return { operation: "GetObject", key };
     return { operation: `${method}Unknown`, key };
   }
@@ -655,7 +658,12 @@ export class S3Stub {
         return { status: 204 };
       case "CreateMultipartUpload": {
         const id = `upload-${++this.#nextUpload}`;
-        this.uploads.set(id, { key, parts: new Map(), attributes: attributesOf(headers) });
+        this.uploads.set(id, {
+          key,
+          parts: new Map(),
+          checksums: new Map(),
+          attributes: attributesOf(headers),
+        });
         return xml(
           `<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${BUCKET}</Bucket><Key>${escapeXml(key)}</Key><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
         );
@@ -665,7 +673,29 @@ export class S3Stub {
         if (!upload)
           return this.#error(404, "NoSuchUpload", "The specified upload does not exist.");
         upload.parts.set(Number(query.partNumber), data);
+        const declared = headers["x-amz-checksum-sha256"];
+        if (declared === undefined) upload.checksums.delete(Number(query.partNumber));
+        else upload.checksums.set(Number(query.partNumber), declared);
         return { status: 200, headers: { etag: `"${md5(data)}"` } };
+      }
+      case "ListParts": {
+        const upload = this.uploads.get(query.uploadId ?? "");
+        if (!upload)
+          return this.#error(404, "NoSuchUpload", "The specified upload does not exist.");
+        const marker = Number(query["part-number-marker"] ?? 0);
+        const limit = Number(query["max-parts"] ?? 1000);
+        const numbers = [...upload.parts.keys()].sort((a, b) => a - b).filter((n) => n > marker);
+        const page = numbers.slice(0, limit);
+        const more = numbers.length > page.length;
+        return xml(
+          `<ListPartsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>${BUCKET}</Bucket><Key>${escapeXml(upload.key)}</Key><UploadId>${escapeXml(query.uploadId ?? "")}</UploadId><IsTruncated>${more}</IsTruncated>${more ? `<NextPartNumberMarker>${page[page.length - 1]}</NextPartNumberMarker>` : ""}${page
+            .map((n) => {
+              const bytes = upload.parts.get(n) as Buffer;
+              const checksum = upload.checksums.get(n);
+              return `<Part><PartNumber>${n}</PartNumber><Size>${bytes.length}</Size><ETag>&quot;${md5(bytes)}&quot;</ETag>${checksum ? `<ChecksumSHA256>${checksum}</ChecksumSHA256>` : ""}</Part>`;
+            })
+            .join("")}</ListPartsResult>`,
+        );
       }
       case "AbortMultipartUpload":
         if (!this.uploads.delete(query.uploadId ?? "")) {

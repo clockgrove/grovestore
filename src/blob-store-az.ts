@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import type { Socket } from "node:net";
@@ -7,6 +8,7 @@ import type { IHttpClient } from "@azure/storage-blob";
 import type {
   ByteRange,
   CallOptions,
+  PartUpload,
   RangeRead,
   RemoveResult,
   StoreAdapter,
@@ -529,6 +531,88 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           }
           return "held";
         });
+      const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+      // 48 bytes, the length of the SDK's own block ids: Azure refuses a block whose id length differs from those already on the blob.
+      const blockId = (id: string, number: number, sha256: string) =>
+        Buffer.concat([
+          Buffer.from(id, "ascii"),
+          Buffer.from(String(number).padStart(8, "0"), "ascii"),
+          Buffer.from(sha256, "hex"),
+        ]).toString("base64");
+      const parts: PartUpload = {
+        minPartBytes: 1,
+        maxPartBytes: 4000 * 1024 * 1024,
+        maxParts: 50000,
+        removesParts: false,
+        async begin(_hash, _size, options) {
+          options?.signal?.throwIfAborted();
+          return Array.from(randomBytes(8), (b) => ID_CHARS[b % ID_CHARS.length]).join("");
+        },
+        listParts: (hash, id, { signal } = {}) =>
+          run("put", signal, async () => {
+            let listed: Awaited<ReturnType<ReturnType<typeof blob>["getBlockList"]>>;
+            try {
+              listed = await blob(hash).getBlockList("uncommitted", { abortSignal: signal });
+            } catch (error) {
+              if (sdk.isRestError(error) && error.statusCode === 404) return [];
+              throw error;
+            }
+            const found = [];
+            for (const { name, size } of listed.uncommittedBlocks ?? []) {
+              const raw = Buffer.from(name, "base64");
+              if (raw.length !== 48 || raw.toString("ascii", 0, 8) !== id) continue;
+              const number = Number(raw.toString("ascii", 8, 16));
+              if (!Number.isSafeInteger(number) || number < 1) continue;
+              found.push({ number, size, sha256: raw.subarray(16).toString("hex") });
+            }
+            return found;
+          }),
+        sendPart: (hash, id, part, { signal } = {}) =>
+          run("put", signal, async () => {
+            // Put Block may reject an empty block; complete commits an empty list for an empty file.
+            if (part.bytes.byteLength === 0) return;
+            await blob(hash).stageBlock(
+              blockId(id, part.number, part.sha256),
+              part.bytes as Uint8Array<ArrayBuffer>,
+              part.bytes.byteLength,
+              { abortSignal: signal, transactionalContentMD5: Buffer.from(part.md5, "hex") },
+            );
+          }),
+        complete: (hash, id, all, { signal, refresh } = {}) =>
+          run("put", signal, async () => {
+            const ids = [...all]
+              .filter((part) => part.size > 0)
+              .sort((a, b) => a.number - b.number)
+              .map((part) => blockId(id, part.number, part.sha256 as string));
+            const commit = async () => {
+              try {
+                await blob(hash).commitBlockList(ids, {
+                  abortSignal: signal,
+                  conditions: { ifNoneMatch: "*" },
+                  ...(cacheControl && { blobHTTPHeaders: { blobCacheControl: cacheControl } }),
+                });
+                return false;
+              } catch (error) {
+                if (
+                  sdk.isRestError(error) &&
+                  (error.statusCode === 412 || error.statusCode === 409) &&
+                  (error.code === "ConditionNotMet" || error.code === "BlobAlreadyExists")
+                )
+                  return true;
+                throw error;
+              }
+            };
+            if (!(await commit())) return;
+            if (!refresh) return "held";
+            if (!(await touch(hash, signal))) {
+              if (!(await commit())) return;
+            }
+            return "held";
+          }),
+        async abandon() {
+          return false;
+        },
+      };
       const sasPermissions = answer.kind === "sas" ? sasToken(answer.token) : undefined;
       const credentialSaid = (allowed: boolean) => ({
         state: allowed ? ("allowed" as const) : ("denied" as const),
@@ -538,6 +622,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         shareMaxExpiresInS: SHARE_MAX_EXPIRES_IN_S,
         resumesList: true,
         shareResponseHeaders: true,
+        parts,
         async describe() {
           return {
             identity,

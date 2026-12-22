@@ -67,7 +67,13 @@ describe("memory adapter", () => {
       assert.equal(fromMemory.operations[op]?.state, fromFile.operations[op]?.state, op);
     }
     // A store is an object literal that holds only the methods its adapter backs.
-    assert.deepEqual(Object.keys(memory).sort(), Object.keys(file).sort());
+    // Memory also resumes uploads, which a file store does not.
+    assert.deepEqual(
+      Object.keys(memory)
+        .filter((key) => key !== "abandonUpload")
+        .sort(),
+      Object.keys(file).sort(),
+    );
   });
 
   it("renews a blob put again, so removeIf with the older identity keeps it", async () => {

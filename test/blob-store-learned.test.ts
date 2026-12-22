@@ -61,9 +61,13 @@ for (const profile of ["aws", "r2"] as S3Profile[]) {
     for (const op of ["get", "has"] as const) {
       assert.deepEqual(ops[op], { state: "allowed", learnedBy: "credential" });
     }
-    for (const op of ["put", "remove"] as const) {
-      assert.deepEqual(ops[op], { state: "denied", learnedBy: "credential" });
-    }
+    assert.deepEqual(ops.put, {
+      state: "denied",
+      learnedBy: "credential",
+      resumes: true,
+      removesParts: true,
+    });
+    assert.deepEqual(ops.remove, { state: "denied", learnedBy: "credential" });
     assert.deepEqual(ops.list, { state: "denied", learnedBy: "credential", resumes: true });
     for (const op of ["share", "upload"] as const) {
       assert.deepEqual(ops[op], {
@@ -78,7 +82,12 @@ for (const profile of ["aws", "r2"] as S3Profile[]) {
     const { stub, store } = await openS3(["get", "has"]);
     stub.fail("PutObject", "AccessDenied");
     await rejectedForbidden(store.put(enc("refused")));
-    assert.deepEqual((await operationsOf(store)).put, { state: "denied", learnedBy: "probe" });
+    assert.deepEqual((await operationsOf(store)).put, {
+      state: "denied",
+      learnedBy: "probe",
+      resumes: true,
+      removesParts: true,
+    });
 
     const bytes = enc("planted");
     const hash = sha(bytes);
@@ -128,7 +137,9 @@ for (const profile of ["aws", "r2"] as S3Profile[]) {
           ? { ...expected, maxExpiresInS: 604800 }
           : op === "list"
             ? { ...expected, resumes: true }
-            : expected,
+            : op === "put"
+              ? { ...expected, resumes: true, removesParts: true }
+              : expected,
       );
     }
     assert.equal(await store.has("0".repeat(64)), false);

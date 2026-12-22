@@ -197,6 +197,7 @@ export function observeStore(store: BlobStore, scheme: string, observer: StoreOb
   promised("remove", () => ({ bytes: 0 }));
   promised("removeIf", () => ({ bytes: 0 }));
   promised("share", () => ({ bytes: 0 }));
+  promised("abandonUpload", () => ({ bytes: 0 }));
   promised("uploadLink", () => ({ bytes: 0 }));
   promised("get", (_args, result) => ({ bytes: (result as Uint8Array).byteLength }));
   promised("putStream", (args) => ({

@@ -53,8 +53,10 @@ export interface OperationReport {
   learnedBy: LearnedBy;
   /** Only on `share` and `upload`: the longest link, in seconds, the store can sign. */
   maxExpiresInS?: number;
-  /** Only on `list`: true when list and listEntries take `after`. */
+  /** Only on `list`: true when list and listEntries take `after`. Only on `put`: true when putFile resumes uploads from a token. */
   resumes?: boolean;
+  /** Only on `put` with resumes: whether abandonUpload removes stored parts. */
+  removesParts?: boolean;
 }
 export type CredentialKind = CredentialAnswer["kind"];
 export type AuthKind = "none" | "local" | CredentialKind;
@@ -297,6 +299,57 @@ export interface ReadonlyBlobStore
   readonly(): ReadonlyBlobStore;
 }
 
+/** Options of putFile. */
+export interface PutFileOptions extends PutOptions {
+  /** Makes the upload resumable (needs describe().operations.put.resumes): called once with the upload's token, a small JSON string with no credential in it, before any part is sent. A resumable call that is aborted or fails keeps the parts it stored. A callback that throws or rejects is ignored. */
+  onResumeToken?: (token: string) => void;
+  /** A token from onResumeToken: continues that upload of the same file. Parts already stored are checked against the file and only missing ones are sent. */
+  resume?: string;
+  /** Bytes per part of a new resumable upload, a positive safe integer; the store raises it to its smallest part and to fit its most parts. Default 8 MiB. */
+  partSize?: number;
+}
+
+/** A part of a resumable upload as the store holds it; numbers start at 1. Checksums are lowercase hex. */
+export interface StoredPart {
+  number: number;
+  size: number;
+  sha256?: string;
+  md5?: string;
+}
+
+/** A part to store: its bytes, already checked against the file, and their digests in lowercase hex. */
+export interface OutgoingPart {
+  number: number;
+  bytes: Uint8Array;
+  sha256: string;
+  md5: string;
+}
+
+/** A backend's resumable uploads: parts that outlive the call, joined under the hash only at the end. */
+export interface PartUpload {
+  /** The smallest part but the last. */
+  minPartBytes: number;
+  maxPartBytes: number;
+  maxParts: number;
+  /** False where abandon cannot remove stored parts (the store drops them on its own schedule). */
+  removesParts: boolean;
+  /** Begins an upload of `size` bytes for `hash`; resolves its id, which must carry no credential. */
+  begin(hash: string, size: number, options?: CallOptions): Promise<string>;
+  /** The parts held for the upload, in any order; throws not_found when the store knows the upload is gone. A store that cannot tell returns none, and every part is sent again. */
+  listParts(hash: string, id: string, options?: CallOptions): Promise<StoredPart[]>;
+  /** Stores one part, replacing any part of that number. */
+  sendPart(hash: string, id: string, part: OutgoingPart, options?: CallOptions): Promise<void>;
+  /** Joins parts 1..n in order into the blob under hash, which becomes visible only now, and removes the parts where they are kept apart. `parts` lists every part with its local size and digests. Resolves "held" when the store already held the blob. */
+  complete(
+    hash: string,
+    id: string,
+    parts: StoredPart[],
+    options?: PutOptions,
+  ): Promise<void | "held">;
+  /** Removes the upload's stored parts; resolves false where the store cannot. */
+  abandon(hash: string, id: string, options?: CallOptions): Promise<boolean>;
+}
+
 /** What callers use. */
 export interface BlobStore {
   /** A view of this store that only reads; see ReadonlyBlobStore. */
@@ -330,7 +383,9 @@ export interface BlobStore {
     options?: CallOptions,
   ): Promise<ReadableStream<Uint8Array>>;
   /** Reads the file, stores it and returns its hash. */
-  putFile(path: string, options?: PutOptions): Promise<string>;
+  putFile(path: string, options?: PutFileOptions): Promise<string>;
+  /** Removes the stored parts of the upload a token names; resolves true when parts were removed and false when the store keeps them. Present only on a store whose `describe()` reports `operations.put.resumes`. */
+  abandonUpload?(token: string, options?: CallOptions): Promise<boolean>;
   /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
   getFile(hash: string, path: string, options?: ReadOptions): Promise<void>;
   list?(options?: ListOptions): AsyncIterable<string>;
@@ -416,6 +471,8 @@ export interface StoreBackend {
   uploadMaxExpiresInS?: number;
   /** Set when list and listEntries honour `after` and yield hashes in ascending order. */
   resumesList?: boolean;
+  /** Resumable uploads; without it putFile refuses onResumeToken and resume with unsupported. */
+  parts?: PartUpload;
   /** Present when the adapter can keep records; openFiles needs it. */
   records?: RecordStore;
   /** Set when share signs contentType and contentDisposition into its links; without it the store refuses those options with unsupported. */
@@ -527,6 +584,7 @@ export type StoreCallOperation =
   | "remove"
   | "removeIf"
   | "share"
+  | "abandonUpload"
   | "uploadLink";
 
 /** Told when a call starts; `id` pairs it with its end. `hash` is the call's hash argument, when it has one. */
@@ -1177,6 +1235,19 @@ export interface LocalFiles {
   tempDir?(requested?: string): string;
   /** Opens a new temporary file in `dir` for put to spool a stream into. */
   createTemp?(dir: string): Promise<TempFile>;
+  /** Reads the file once, resolving its whole sha256 and the size, sha256 and md5 of each part of `partSize` bytes (an empty file is one empty part). */
+  hashParts?(
+    path: string,
+    partSize: number,
+    signal?: AbortSignal,
+  ): Promise<{ sha256: string; parts: Required<StoredPart>[] }>;
+  /** Reads `length` bytes from `offset`, fewer at the end of the file. */
+  readRange?(
+    path: string,
+    offset: number,
+    length: number,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array>;
 }
 
 /** A temporary file holding a stream's bytes until their hash is known. */
@@ -1266,6 +1337,17 @@ export function tooLarge(hash: string, max: number): StoreError {
     `The blob is larger than maxGetBytes (${max}); read it with getStream or getFile`,
     { details: { operation: "get", hash, maxGetBytes: max } },
   );
+}
+
+const DEFAULT_PART_BYTES = 8 * 1024 * 1024;
+
+interface UploadToken {
+  v: 1;
+  store: string;
+  hash: string;
+  size: number;
+  partSize: number;
+  id: string;
 }
 
 function wrapBackendAsStore(
@@ -1390,6 +1472,244 @@ function wrapBackendAsStore(
     return out;
   }
 
+  function tokenError(message: string): StoreError {
+    return new StoreError("invalid_input", message, {
+      details: { operation: "putFile", reason: "token" },
+    });
+  }
+
+  function parseToken(token: unknown): UploadToken {
+    let value: unknown;
+    try {
+      value = JSON.parse(String(token));
+    } catch {
+      throw tokenError("The resume token is not valid");
+    }
+    const t = value as Partial<UploadToken> | null;
+    if (
+      typeof t !== "object" ||
+      t === null ||
+      t.v !== 1 ||
+      typeof t.store !== "string" ||
+      typeof t.hash !== "string" ||
+      !/^[0-9a-f]{64}$/.test(t.hash) ||
+      !Number.isSafeInteger(t.size) ||
+      (t.size as number) < 0 ||
+      !Number.isSafeInteger(t.partSize) ||
+      (t.partSize as number) < 1 ||
+      typeof t.id !== "string"
+    ) {
+      throw tokenError("The resume token is not valid");
+    }
+    if (t.store !== shown) throw tokenError("The resume token belongs to another store");
+    return t as UploadToken;
+  }
+
+  function requireParts(): PartUpload {
+    if (!backend.parts) {
+      throw new StoreError("unsupported", `The ${scheme} store does not resume uploads`, {
+        details: { operation: "putFile" },
+      });
+    }
+    return backend.parts;
+  }
+
+  async function putResumable(
+    path: string,
+    options: PutFileOptions,
+    files: LocalFiles,
+    refresh: boolean,
+  ): Promise<string> {
+    const signal = options.signal;
+    const parts = requireParts();
+    const { hashParts, readRange } = files;
+    if (!hashParts || !readRange) {
+      throw new StoreError(
+        "unsupported",
+        "Resumable uploads need a file system with ranged reads",
+        {
+          details: { operation: "putFile" },
+        },
+      );
+    }
+    const { partSize: requested, resume, onResumeToken } = options;
+    if (
+      requested !== undefined &&
+      !(typeof requested === "number" && Number.isSafeInteger(requested) && requested > 0)
+    ) {
+      throw new StoreError("invalid_input", "putFile takes a partSize, a positive integer", {
+        details: { operation: "putFile", partSize: requested },
+      });
+    }
+    const token = resume === undefined ? undefined : parseToken(resume);
+    let statted: number;
+    try {
+      statted = await files.size(path);
+    } catch (error) {
+      throwIfAborted(signal);
+      throw new StoreError("invalid_input", "The file cannot be read", {
+        details: { operation: "putFile", path },
+        cause: error,
+      });
+    }
+    const partSize =
+      token?.partSize ??
+      Math.max(
+        requested ?? DEFAULT_PART_BYTES,
+        parts.minPartBytes,
+        Math.ceil(statted / parts.maxParts),
+      );
+    if (token === undefined && partSize > parts.maxPartBytes) {
+      throw new StoreError("invalid_input", "The file is too large for the store's parts", {
+        details: { operation: "putFile", path, partSize, maxPartBytes: parts.maxPartBytes },
+      });
+    }
+    let local: Awaited<ReturnType<NonNullable<LocalFiles["hashParts"]>>>;
+    try {
+      local = await hashParts.call(files, path, partSize, signal);
+    } catch (error) {
+      throwIfAborted(signal);
+      throw new StoreError("invalid_input", "The file cannot be read", {
+        details: { operation: "putFile", path },
+        cause: error,
+      });
+    }
+    const hash = local.sha256;
+    // The single read decides the size; the stat only sized the parts.
+    const size = local.parts.reduce((sum, part) => sum + part.size, 0);
+    const changed = (): StoreError =>
+      new StoreError("hash_mismatch", "The file changed since the upload began", {
+        details: {
+          operation: "putFile",
+          path,
+          hash: token?.hash ?? hash,
+          reason: "changed",
+        },
+      });
+    if (token && (token.hash !== hash || token.size !== size)) throw changed();
+    if (!token && local.parts.length > parts.maxParts) throw changed();
+    const progress = progressReporter(options.onProgress, size);
+    const held = () =>
+      raceAbort(signal, () => learn("has", () => guarded(() => backend.has(hash, { signal }))));
+    const dropParts = async (id: string) => {
+      if (!parts.removesParts) return;
+      const settle = AbortSignal.timeout(ABORT_SETTLE_MS);
+      await raceAbort(settle, () =>
+        guarded(() => parts.abandon(hash, id, { signal: settle })),
+      ).catch(noop);
+    };
+    let id: string;
+    let stored: StoredPart[] = [];
+    if (token) {
+      if (await held()) {
+        if (refresh) {
+          await send(
+            hash,
+            () =>
+              verified(
+                files.read(path),
+                hash,
+                size,
+                (error) => sourceFailure(error, { operation: "putFile", hash, path }),
+                signal,
+              ),
+            size,
+            signal,
+            refresh,
+            progress,
+          );
+        } else progress?.finish(size, size, true);
+        await dropParts(token.id);
+        return hash;
+      }
+      id = token.id;
+      stored = await raceAbort(signal, () => guarded(() => parts.listParts(hash, id, { signal })));
+    } else {
+      if (!refresh && (await held())) {
+        progress?.finish(size, size, true);
+        return hash;
+      }
+      id = await raceAbort(
+        signal,
+        () => learn("put", () => guarded(() => parts.begin(hash, size, { signal }))),
+        (late) => void dropParts(late),
+      );
+      const issued: UploadToken = { v: 1, store: shown, hash, size, partSize, id };
+      try {
+        const result: unknown = onResumeToken?.(JSON.stringify(issued));
+        if (result !== null && typeof result === "object" && "then" in result) {
+          Promise.resolve(result).catch(noop);
+        }
+      } catch {
+        // A callback that fails does not stop the upload.
+      }
+    }
+    const have = new Set<number>();
+    for (const part of stored) {
+      const mine = Number.isSafeInteger(part.number) ? local.parts[part.number - 1] : undefined;
+      if (!mine) continue;
+      // The whole file matches the token, so a stored part that differs is a bad part to send again.
+      if (
+        part.size !== mine.size ||
+        (part.sha256 !== undefined && part.sha256 !== mine.sha256) ||
+        (part.md5 !== undefined && part.md5 !== mine.md5)
+      ) {
+        continue;
+      }
+      if (part.sha256 !== undefined || part.md5 !== undefined) have.add(part.number);
+    }
+    let done = 0;
+    for (const number of have) done += local.parts[number - 1]?.size ?? 0;
+    progress?.update(done);
+    let sent = 0;
+    for (const mine of local.parts) {
+      if (have.has(mine.number)) continue;
+      throwIfAborted(signal);
+      let bytes: Uint8Array;
+      try {
+        bytes = await readRange.call(files, path, (mine.number - 1) * partSize, mine.size, signal);
+      } catch (error) {
+        throwIfAborted(signal);
+        throw new StoreError("invalid_input", "The file cannot be read", {
+          details: { operation: "putFile", path },
+          cause: error,
+        });
+      }
+      if (
+        bytes.length !== mine.size ||
+        createHash("sha256").update(bytes).digest("hex") !== mine.sha256 ||
+        createHash("md5").update(bytes).digest("hex") !== mine.md5
+      ) {
+        throw changed();
+      }
+      await settleWrite(signal, () =>
+        learn("put", () =>
+          guarded(() =>
+            parts.sendPart(
+              hash,
+              id,
+              { number: mine.number, bytes, sha256: mine.sha256, md5: mine.md5 },
+              { signal },
+            ),
+          ),
+        ),
+      );
+      sent += mine.size;
+      done += mine.size;
+      progress?.update(done);
+    }
+    await settleWrite(signal, () =>
+      learn("put", () =>
+        guarded(() =>
+          parts.complete(hash, id, local.parts, { signal, ...(refresh ? { refresh: true } : {}) }),
+        ),
+      ),
+    );
+    progress?.finish(size, size);
+    meterOf(options)?.(sent);
+    return hash;
+  }
+
   const store: BlobStore = {
     uri: shown,
     async describe(options) {
@@ -1421,6 +1741,13 @@ function wrapBackendAsStore(
         }
         if (op === "list" && implemented[op] && backend.resumesList === true) {
           operations[op] = { ...operations[op], resumes: true };
+        }
+        if (op === "put" && implemented[op] && backend.parts) {
+          operations[op] = {
+            ...operations[op],
+            resumes: true,
+            removesParts: backend.parts.removesParts,
+          };
         }
       }
       return {
@@ -1673,6 +2000,9 @@ function wrapBackendAsStore(
       const files = requireFiles("putFile");
       const refresh = wantsRefresh(options);
       requireWrite();
+      if (options?.onResumeToken !== undefined || options?.resume !== undefined) {
+        return putResumable(path, options, files, refresh);
+      }
       let size: number;
       let hash: string;
       try {
@@ -1957,6 +2287,19 @@ function wrapBackendAsStore(
         (late) => late.stream.cancel().catch(noop),
       );
       return sliceStream(read.stream, offset - checkedStart(read.start, offset), length);
+    };
+  }
+
+  const abandonParts = backend.parts;
+  if (abandonParts) {
+    store.abandonUpload = async (token, options) => {
+      const signal = options?.signal;
+      throwIfAborted(signal);
+      const { hash, id } = parseToken(token);
+      if (!abandonParts.removesParts) return false;
+      return raceAbort(signal, () =>
+        learn("put", () => guarded(() => abandonParts.abandon(hash, id, { signal }))),
+      );
     };
   }
 

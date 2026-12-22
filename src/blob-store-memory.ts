@@ -1,8 +1,11 @@
+import { createHash, randomUUID } from "node:crypto";
 import {
   checkRemoveCondition,
   type CallOptions,
   type ListOptions,
   type OperationReport,
+  type PartUpload,
+  type StoredPart,
   type RecordStore,
   type StoreAdapter,
   type StoreBackend,
@@ -97,7 +100,62 @@ function openMemory(): StoreBackend {
     return blobs.delete(hash);
   }
 
+  const uploads = new Map<string, Map<number, Uint8Array>>();
+  const upload = (hash: string, id: string) => {
+    const held = uploads.get(`${hash}:${id}`);
+    if (!held) {
+      throw new StoreError("not_found", "The upload is not in the store", { details: { hash } });
+    }
+    return held;
+  };
+  const parts: PartUpload = {
+    minPartBytes: 1,
+    maxPartBytes: 5 * 1024 ** 3,
+    maxParts: 10000,
+    removesParts: true,
+    async begin(hash, _size, options) {
+      options?.signal?.throwIfAborted();
+      const id = randomUUID();
+      uploads.set(`${hash}:${id}`, new Map());
+      return id;
+    },
+    async listParts(hash, id, options) {
+      options?.signal?.throwIfAborted();
+      return [...upload(hash, id)].map(
+        ([number, bytes]): StoredPart => ({
+          number,
+          size: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          md5: createHash("md5").update(bytes).digest("hex"),
+        }),
+      );
+    },
+    async sendPart(hash, id, part, options) {
+      options?.signal?.throwIfAborted();
+      upload(hash, id).set(part.number, part.bytes.slice());
+    },
+    async complete(hash, id, all, options) {
+      options?.signal?.throwIfAborted();
+      const held = upload(hash, id);
+      const chunks = all.map((part) => held.get(part.number));
+      if (chunks.some((chunk) => chunk === undefined)) {
+        throw new StoreError("invalid_input", "A part is missing", { details: { hash } });
+      }
+      const present = blobs.has(hash);
+      if (!present || options?.refresh) {
+        commit(hash, new Uint8Array(Buffer.concat(chunks as Uint8Array[])));
+      }
+      uploads.delete(`${hash}:${id}`);
+      if (present && !options?.refresh) return "held";
+    },
+    async abandon(hash, id, options) {
+      options?.signal?.throwIfAborted();
+      return uploads.delete(`${hash}:${id}`);
+    },
+  };
+
   return {
+    parts,
     records,
     resumesList: true,
     async describe(options) {

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomInt } from "node:crypto";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
@@ -9,7 +10,9 @@ import type { GoogleAuth, gaxios } from "google-auth-library";
 import {
   ABORT_SETTLE_MS,
   type CallOptions,
+  type PartUpload,
   type PutOptions,
+  type StoredPart,
   bytesStream,
   checkRemoveCondition,
   collect,
@@ -822,6 +825,156 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         session = await resolveIdentity("put");
         return upload(hash, source, size);
       }
+      const PART_DIGITS = 5;
+      const partsPrefix = (hash: string, id: string) => `${prefix}.parts/${hash}/${id}/`;
+      /** Runs a part call, resolving the platform identity again once when it expired, as put does. */
+      async function renewing<T>(run: () => Promise<T>): Promise<T> {
+        try {
+          return await run();
+        } catch (error) {
+          if (
+            error instanceof IdentityFailure ||
+            !(error instanceof StoreError) ||
+            error.kind !== "expired" ||
+            !session.client
+          )
+            throw error;
+        }
+        session = await resolveIdentity("put");
+        return run();
+      }
+      async function partFiles(hash: string, id: string, signal: AbortSignal | undefined) {
+        const found: { name: string; metadata: Record<string, unknown> }[] = [];
+        let pageToken: string | undefined;
+        do {
+          checkExpiry("put");
+          const [files, next] = await retrying(signal, () =>
+            scoped(signal, () =>
+              session.bucket.getFiles({
+                prefix: partsPrefix(hash, id),
+                autoPaginate: false,
+                pageToken,
+              }),
+            ),
+          );
+          found.push(...files);
+          pageToken = (next as { pageToken?: string } | null | undefined)?.pageToken;
+        } while (pageToken !== undefined);
+        return found;
+      }
+      async function removeParts(hash: string, id: string, signal: AbortSignal | undefined) {
+        for (const { name } of await partFiles(hash, id, signal)) {
+          await retrying(signal, () =>
+            scoped(signal, () => session.bucket.file(name).delete({ ignoreNotFound: true })),
+          );
+        }
+      }
+      async function composeParts(
+        hash: string,
+        id: string,
+        count: number,
+        signal: AbortSignal | undefined,
+      ) {
+        checkExpiry("put");
+        const bucket = session.bucket;
+        const target = prefix + hash;
+        await scoped(signal, () =>
+          bucket.storage.storageTransport.makeRequest({
+            method: "POST",
+            url: `/storage/v1/b/${bucket.name}/o/${encodeURIComponent(target)}/compose`,
+            body: JSON.stringify({
+              destination: {
+                contentType: "application/octet-stream",
+                ...(cacheControl ? { cacheControl } : {}),
+              },
+              sourceObjects: Array.from({ length: count }, (_, i) => ({
+                name: `${partsPrefix(hash, id)}${String(i + 1).padStart(PART_DIGITS, "0")}`,
+              })),
+            }),
+            headers: { "Content-Type": "application/json" },
+            queryParameters: { ifGenerationMatch: 0 },
+          }),
+        );
+      }
+      const partUpload: PartUpload = {
+        minPartBytes: 1,
+        maxPartBytes: 5 * 1024 ** 3,
+        maxParts: 32,
+        removesParts: true,
+        async begin(_hash, _size, options) {
+          options?.signal?.throwIfAborted();
+          const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+          return Array.from({ length: 16 }, () => alphabet[randomInt(alphabet.length)]).join("");
+        },
+        async listParts(hash, id, { signal } = {}) {
+          try {
+            return (await renewing(() => partFiles(hash, id, signal))).map(
+              ({ name, metadata }): StoredPart => ({
+                number: Number(name.slice(name.lastIndexOf("/") + 1)),
+                size: Number(metadata.size),
+                ...(typeof metadata.md5Hash === "string"
+                  ? { md5: Buffer.from(metadata.md5Hash, "base64").toString("hex") }
+                  : {}),
+              }),
+            );
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+        },
+        async sendPart(hash, id, part, { signal } = {}) {
+          const name = `${partsPrefix(hash, id)}${String(part.number).padStart(PART_DIGITS, "0")}`;
+          try {
+            await renewing(async () => {
+              checkExpiry("put");
+              await retrying(signal, () =>
+                scoped(signal, () =>
+                  session.bucket.file(name).save(Buffer.from(part.bytes), {
+                    resumable: false,
+                    validation: "md5",
+                    metadata: { contentType: "application/octet-stream" },
+                  }),
+                ),
+              );
+            });
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+        },
+        async complete(hash, id, all, { signal, refresh } = {}) {
+          let held: "held" | undefined;
+          try {
+            await renewing(async () => {
+              try {
+                await retrying(signal, () => composeParts(hash, id, all.length, signal));
+              } catch (error) {
+                const { status, reason } = gsFailure(error);
+                if (status !== 412 || reason !== "conditionNotMet") throw error;
+                held = "held";
+                if (refresh && !(await refreshHeld(hash, signal))) {
+                  held = undefined;
+                  await composeParts(hash, id, all.length, signal);
+                }
+              }
+            });
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+          await removeParts(hash, id, AbortSignal.timeout(ABORT_SETTLE_MS)).catch(() => {});
+          return held;
+        },
+        async abandon(hash, id, { signal } = {}) {
+          try {
+            await renewing(() => removeParts(hash, id, signal));
+            return true;
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("put", error);
+          }
+        },
+      };
       function shareFailure(error: unknown, signError: unknown) {
         const raw = signError ?? error;
         if (/client_email|cannot sign/i.test(String((raw as Error)?.message))) {
@@ -1018,6 +1171,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         getStream,
         getRange,
         putStream: upload,
+        parts: partUpload,
         put: session.client ? put : undefined,
         async *list({ signal, after } = {}) {
           for await (const { hash } of objects(signal, after)) yield hash;

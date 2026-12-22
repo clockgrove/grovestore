@@ -205,6 +205,14 @@ Every method takes a trailing `{ signal }` (`putStream(hash, stream, { size, sig
 
 `await store.describe()` reports who the store acts as and whether each operation is `allowed`, `denied`, `unsupported` or `unknown`. Use it to hide actions in a UI. `unknown` means nothing has shown it yet, not that it is refused.
 
+### Carry a large upload on after a crash
+
+On a store whose `describe().operations.put.resumes` is `true` (`s3`, `az`, `gs`, `memory`), `putFile(path, { onResumeToken })` sends the file in parts and calls `onResumeToken(token)` once, before the first part. Save the token (a small JSON string, no credential). A call that is aborted or fails keeps its parts, so aborting the `signal` pauses. Continue, in this or a later process, with `putFile(path, { resume: token })`: the parts held are checked against the file and only the missing ones are sent. `partSize` (default 8 MiB) sets a new upload's part size; the store raises it to fit.
+
+- A file that changed fails `hash_mismatch` with `details.reason` `"changed"` and stores nothing. A blob already stored resolves its hash. An upload the store dropped fails `not_found` on `s3`: start again without `resume`; on `gs` and `az` the resume sends every part again. A token that is not one of this store's fails `invalid_input` with `details.reason` `"token"`.
+- `abandonUpload(token)` removes the parts and resolves whether it did (`false` on `az`, which drops them after a week). It exists only on such a store.
+- `file` and `https` do not resume: `resume` and `onResumeToken` fail `unsupported`.
+
 ## Check access yourself
 
 A hash is not permission. Anyone who can reach the store and knows a hash can read the blob, so look up your own record of who owns it before you read, share or answer whether it exists. When tenants must not learn about each other, open one store per tenant, each with its own prefix.
