@@ -21,6 +21,18 @@
       "types": "./dist/core.d.ts",
       "default": "./dist/core.js"
     },
+    "./ai-sdk": {
+      "types": "./dist/agent-tools-ai.d.ts",
+      "default": "./dist/agent-tools-ai.js"
+    },
+    "./openai-agents": {
+      "types": "./dist/agent-tools-openai.d.ts",
+      "default": "./dist/agent-tools-openai.js"
+    },
+    "./claude-agent-sdk": {
+      "types": "./dist/agent-tools-claude.d.ts",
+      "default": "./dist/agent-tools-claude.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -48,6 +60,7 @@
     "test:bun": "bun test --timeout 600000 ./test/blob-store.test.ts ./test/blob-store-file.test.ts ./test/blob-store-s3.test.ts"
   },
   "peerDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.353",
     "@aws-sdk/client-s3": "^3.1194.0",
     "@aws-sdk/credential-provider-ini": "^3.974.2",
     "@aws-sdk/credential-provider-node": "^3.973.2",
@@ -56,9 +69,15 @@
     "@azure/identity": "^4.14.1",
     "@azure/storage-blob": "^12.34.0",
     "@google-cloud/storage": "^9.1.0",
-    "google-auth-library": "^11.4.1"
+    "@openai/agents": "^0.24.0",
+    "ai": "^7.1.16",
+    "google-auth-library": "^11.4.1",
+    "zod": "^4.6.7"
   },
   "peerDependenciesMeta": {
+    "@anthropic-ai/claude-agent-sdk": {
+      "optional": true
+    },
     "@aws-sdk/client-s3": {
       "optional": true
     },
@@ -83,11 +102,22 @@
     "@google-cloud/storage": {
       "optional": true
     },
+    "@openai/agents": {
+      "optional": true
+    },
+    "ai": {
+      "optional": true
+    },
     "google-auth-library": {
+      "optional": true
+    },
+    "zod": {
       "optional": true
     }
   },
   "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.353",
+    "@anthropic-ai/sdk": "1.23.0",
     "@aws-sdk/client-s3": "3.1194.0",
     "@aws-sdk/credential-provider-ini": "3.974.2",
     "@aws-sdk/credential-provider-node": "3.973.2",
@@ -97,10 +127,14 @@
     "@azure/storage-blob": "12.34.0",
     "@biomejs/biome": "2.6.11",
     "@google-cloud/storage": "9.1.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@openai/agents": "0.24.0",
     "@types/node": "26.6.12",
+    "ai": "7.1.16",
     "azurite": "3.38.0",
     "google-auth-library": "11.4.1",
     "miniflare": "5.20261216.0",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "zod": "4.6.7"
   }
 }
