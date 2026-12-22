@@ -483,7 +483,11 @@ async function openBackend(
         return;
       } catch (error) {
         body.destroy();
-        if (signal?.aborted) throw signal.reason;
+        if (signal?.aborted) {
+          // The server may have committed before the abort took effect: an object of this size is success.
+          if ((await storedSize(key)) === size) return;
+          throw signal.reason;
+        }
         if (error instanceof StoreError) throw fail(error, "put");
         const status = statusOf(error);
         // A server may answer 412 before it reads the body and close the socket, and the client may see the
@@ -546,13 +550,18 @@ async function openBackend(
     const body = out.Body as unknown as { destroy?: (reason?: unknown) => void };
     const reader =
       out.Body.transformToWebStream().getReader() as ReadableStreamDefaultReader<Uint8Array>;
+    // Only a pending read can go idle: the socket timeout is off while the consumer is not reading.
+    const socket = (out.Body as unknown as { socket?: { setTimeout(ms: number): unknown } | null })
+      .socket;
+    socket?.setTimeout(0);
     const onAbort = () => body.destroy?.(signal?.reason);
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted) onAbort();
     return new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
-          const next = await reader.read();
+          socket?.setTimeout(idleTimeoutMs);
+          const next = await reader.read().finally(() => socket?.setTimeout(0));
           if (next.done) {
             signal?.removeEventListener("abort", onAbort);
             controller.close();

@@ -1193,6 +1193,7 @@ for (const profile of PROFILES) {
 async function localServer(
   t: { after(fn: () => void): void },
   handler: Parameters<typeof createServer>[1],
+  idleTimeoutMs = 500,
 ) {
   const server: Server = createServer(handler);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1201,7 +1202,7 @@ async function localServer(
     server.close();
   });
   const { port } = server.address() as { port: number };
-  const registry = new StoreRegistry({ builtIns: false, idleTimeoutMs: 500 })
+  const registry = new StoreRegistry({ builtIns: false, idleTimeoutMs })
     .registerAdapter(createS3Adapter())
     .registerCredentialSource(keySource());
   return registry.open(`s3://bucket?endpoint=http://127.0.0.1:${port}&forcePathStyle=true`);
@@ -1236,4 +1237,60 @@ test("a body that keeps arriving is not cut off by the idle timeout", async (t) 
   });
   const got = await store.get(sha(bytes));
   assert.equal(sha(got), sha(bytes));
+});
+
+test("a reader that pauses longer than the idle timeout is not cut off, a stalled body still is", async (t) => {
+  const big = data(24 * MIB, 9);
+  let requests = 0;
+  const store = await localServer(
+    t,
+    (_req, res) => {
+      res.writeHead(200, { "content-length": String(big.length) });
+      if (++requests === 2) {
+        res.write(big.subarray(0, MIB));
+        return;
+      }
+      res.end(big);
+    },
+    400,
+  );
+  const reader = (await store.getStream(sha(big))).getReader();
+  const parts = [(await reader.read()).value as Uint8Array];
+  await pause(1200);
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    parts.push(next.value);
+  }
+  assert.equal(sha(Buffer.concat(parts)), sha(big));
+
+  const stalled = (await store.getStream(sha(big))).getReader();
+  const error = await failure(
+    (async () => {
+      for (;;) await stalled.read();
+    })(),
+  );
+  assert.equal(error.kind, "unavailable");
+  assert.equal(error.details.timeoutMs, 400);
+});
+
+test("an abort that lands after the server committed the object resolves with the hash", async (t) => {
+  const bytes = data(4096, 11);
+  const controller = new AbortController();
+  let stored = false;
+  const store = await localServer(t, (req, res) => {
+    if (req.method === "PUT") {
+      req.resume();
+      req.on("end", () => {
+        stored = true;
+        controller.abort(new Error("late abort"));
+        setTimeout(() => res.writeHead(200, { etag: '"1"' }).end(), 100);
+      });
+      return;
+    }
+    if (stored) res.writeHead(200, { "content-length": String(bytes.length), etag: '"1"' });
+    else res.writeHead(404);
+    res.end();
+  });
+  assert.equal(await store.put(bytes, { signal: controller.signal }), sha(bytes));
 });

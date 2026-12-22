@@ -105,6 +105,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         url.protocol === "http:"
           ? new http.Agent({ keepAlive: true })
           : new https.Agent({ keepAlive: true });
+      const idled = new WeakSet<Socket>();
       const connect = (agent as unknown as { createConnection: (...a: unknown[]) => Socket })
         .createConnection;
       (agent as unknown as { createConnection: (...a: unknown[]) => Socket }).createConnection = (
@@ -115,6 +116,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         // A destroyed pooled socket has no request to report to; an active one reports through its request.
         socket.on("error", () => {});
         socket.once("timeout", () => {
+          idled.add(socket);
           socket.destroy(
             Object.assign(new Error("no bytes moved within the idle limit"), { code: IDLE_CODE }),
           );
@@ -125,7 +127,17 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         create: (next: { sendRequest(r: never): unknown }) => ({
           sendRequest(request: { agent?: unknown }) {
             request.agent ??= agent;
-            return next.sendRequest(request as never);
+            return Promise.resolve(next.sendRequest(request as never)).then((response) => {
+              const message = (response as { readableStreamBody?: unknown } | undefined)
+                ?.readableStreamBody as (Readable & { socket?: Socket | null }) | undefined;
+              // Time passes unmeasured while the consumer holds the body paused; only a body being read can go idle.
+              if (message && typeof message.pause === "function") {
+                const arm = (ms: number) => message.socket?.setTimeout(ms);
+                message.on("pause", () => arm(0));
+                message.on("resume", () => arm(idleTimeoutMs));
+              }
+              return response;
+            });
           },
         }),
       };
@@ -254,6 +266,9 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           });
           if (!readableStreamBody) throw fail("unavailable", "get");
           const body = readableStreamBody as Readable;
+          // The SDK's retriable wrapper reports a destroyed socket as a bare AbortError, so ask the socket.
+          const socket = (body as unknown as { source?: { socket?: Socket | null } }).source
+            ?.socket;
           const abort = () => body.destroy(signal?.reason);
           if (signal?.aborted) abort();
           else signal?.addEventListener("abort", abort, { once: true });
@@ -273,7 +288,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             mapped.destroy(
               signal?.aborted
                 ? signal.reason
-                : idleCause(error)
+                : idleCause(error) || (socket && idled.has(socket))
                   ? fail("unavailable", "get", undefined, undefined, idleTimeoutMs)
                   : error,
             );
@@ -306,6 +321,8 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
               conditions: { ifNoneMatch: "*" },
             });
           } catch (error) {
+            // The commit may have landed before the abort took effect: a blob of this size under the name is success.
+            if (signal?.aborted && (await holds(hash, size))) return;
             if (
               sdk.isRestError(error) &&
               ((error.statusCode === 412 && error.code === "ConditionNotMet") ||

@@ -383,3 +383,74 @@ test("az does not cut off a download that keeps making progress", async (t) => {
   assert.ok(Date.now() - started > 1500);
   assert.equal(hashOf(got), hash);
 });
+
+test("az does not cut off a reader that pauses longer than the idle timeout", async (t) => {
+  const bytes = Buffer.alloc(24 * 1024 * 1024, 5);
+  const hash = hashOf(bytes);
+  const endpoint = await localServer(t, (req, res) => {
+    res.writeHead(200, {
+      "content-length": String(bytes.length),
+      "content-type": "application/octet-stream",
+      etag: '"1"',
+    });
+    if (req.method === "HEAD") return res.end();
+    res.end(bytes);
+  });
+  const store = await openLocal(endpoint, 400);
+  const reader = (await store.getStream(hash)).getReader();
+  const parts = [(await reader.read()).value as Uint8Array];
+  await new Promise((r) => setTimeout(r, 1200));
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    parts.push(next.value);
+  }
+  assert.equal(hashOf(Buffer.concat(parts)), hash);
+});
+
+test("az maps a body that stalls mid-read to unavailable with the timeout", async (t) => {
+  const endpoint = await localServer(t, (req, res) => {
+    res.writeHead(200, { "content-length": "4194304", etag: '"1"' });
+    if (req.method === "HEAD") return res.end();
+    res.write(Buffer.alloc(1024 * 1024, 1));
+  });
+  const store = await openLocal(endpoint, 400);
+  const reader = (await store.getStream("b".repeat(64))).getReader();
+  await assert.rejects(
+    async () => {
+      for (;;) await reader.read();
+    },
+    (error) => {
+      assert.ok(error instanceof StoreError);
+      assert.equal(error.kind, "unavailable");
+      assert.equal(error.details.timeoutMs, 400);
+      return true;
+    },
+  );
+});
+
+test("az abort that lands after the commit resolves with the hash", async (t) => {
+  const bytes = Buffer.alloc(4096, 3);
+  const hash = hashOf(bytes);
+  const controller = new AbortController();
+  let committed = false;
+  const endpoint = await localServer(t, (req, res) => {
+    if (req.method === "PUT") {
+      req.resume();
+      req.on("end", () => {
+        const commit = req.url?.includes("comp=blocklist");
+        if (commit) {
+          committed = true;
+          controller.abort(new Error("late abort"));
+        }
+        setTimeout(() => res.writeHead(201, { etag: '"1"' }).end(), commit ? 100 : 0);
+      });
+      return;
+    }
+    if (committed) res.writeHead(200, { "content-length": String(bytes.length), etag: '"1"' });
+    else res.writeHead(404);
+    res.end();
+  });
+  const store = await openLocal(endpoint, 2000);
+  assert.equal(await store.put(bytes, { signal: controller.signal }), hash);
+});
