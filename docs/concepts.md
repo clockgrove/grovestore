@@ -40,7 +40,7 @@ console.log(store.uri); // https://cdn.example.com/media
 try {
   await openBlobStore("nowhere://my-bucket/media");
 } catch (error) {
-  console.log((error as Error).message); // No store adapter serves "nowhere"; available schemes: az, file, gs, https, memory, s3
+  console.log((error as Error).message); // No store adapter serves "nowhere"; available schemes: az, file, gs, https, memory, s3, vercel-blob
 }
 ```
 

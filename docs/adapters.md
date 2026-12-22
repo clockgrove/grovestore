@@ -159,11 +159,11 @@ A SAS's `sp` sets `list` and `remove` in `describe()` to `allowed` or `denied`; 
 
 `vercel-blob://<store id>/<prefix>?access=private|public` opens a Vercel Blob store. The store id is the one inside the store's read-write token (`vercel_blob_rw_<store id>_…`); a leading `store_` is accepted. Blobs are at `<prefix>/sha256/<hash>`, or `sha256/<hash>` with no prefix. The main entry registers `vercelBlobAdapter` by default; the `core` entry does not.
 
-| Part     | Rule                                                                                                                                                                                    |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `access` | `private` (the default) or `public`. It must match the store: a private store takes `private`, a public store `public`. It is the only query option.                                    |
-| Others   | Credentials, a port, a fragment or any other option fail `invalid_input`.                                                                                                               |
-| Install  | `npm install @vercel/blob@^3.0.1`. It is an optional peer, loaded only when a `vercel-blob` store opens. Missing, it fails `unsupported` with `details.packages` and `details.install`. |
+| Part     | Rule                                                                                                                                                                                                   |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `access` | `private` (the default) or `public`. It must match the store: a private store takes `private`, a public store `public`. It is the only query option.                                                   |
+| Others   | Credentials, a port, a fragment or any other option fail `invalid_input`.                                                                                                                              |
+| Install  | `vercel-blob`: `npm install @vercel/blob@^3.0.1`. It is an optional peer, loaded only when a `vercel-blob` store opens. Missing, it fails `unsupported` with `details.packages` and `details.install`. |
 
 ### Credentials
 

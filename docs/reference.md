@@ -234,7 +234,7 @@ const none: CredentialSource = { name: "none", resolve: async () => undefined };
 
 const registry = new StoreRegistry(); // the built-in adapters and the global fetch
 registry.registerCredentialSource(none);
-console.log(registry.schemes().join(" ")); // az file gs https memory s3
+console.log(registry.schemes().join(" ")); // az file gs https memory s3 vercel-blob
 
 const store = await registry.open(pathToFileURL(await mkdtemp(join(tmpdir(), "blobs-"))).href);
 console.log((await store.describe()).scheme); // file
