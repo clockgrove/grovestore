@@ -819,6 +819,13 @@ test("az accepts a plain http endpoint only for a loopback host", async () => {
   await assert.rejects(withEndpoint("http://example.com"), /loopback/);
 });
 
+test("az still opens a store URI with an empty fragment, as 1.x did", async () => {
+  await openBlobStore("az://acct/container#", {
+    adapters: [createAzAdapter()],
+    credentialSources: sources(key),
+  });
+});
+
 test("az rejects an endpoint with credentials, query or fragment and any other option", async () => {
   for (const bad of [
     "https://u:p@example.com",

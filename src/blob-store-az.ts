@@ -91,8 +91,7 @@ function parseUri(uri: URL) {
     uri.port ||
     uri.username ||
     uri.password ||
-    uri.hash ||
-    uri.href.includes("#")
+    uri.hash
   ) {
     throw new StoreError("invalid_input", "Expected az://account/container[/prefix]");
   }
