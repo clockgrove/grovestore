@@ -238,3 +238,31 @@ test("Git LFS media pushed from one clone arrives in another through R2", { skip
     await cleanup(dir);
   }
 });
+
+test("put with refresh makes a held blob newer than a sweep cutoff and keeps its content type", {
+  skip,
+}, async () => {
+  const s3 = client as S3Client;
+  const store = await openStore("refresh");
+  assert.ok(store.listEntries && store.removeIf);
+  const bytes = randomBytes(256);
+  const hash = await store.put(bytes);
+  const key = `${prefix}/refresh/sha256/${hash}`;
+  const before = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+  let written: number | undefined;
+  for await (const entry of store.listEntries())
+    if (entry.hash === hash) written = entry.identity.modifiedAt;
+  assert.ok(written !== undefined);
+  await setTimeout(1100);
+  const cutoff = Date.now();
+  await setTimeout(1000);
+  assert.equal(await store.put(bytes, { refresh: true }), hash);
+  assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: cutoff }), {
+    status: "kept",
+    reason: "newer",
+  });
+  assert.equal(await store.has(hash), true);
+  const after = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+  assert.equal(after.ContentType, before.ContentType);
+  assert.ok((after.LastModified?.getTime() ?? 0) > written);
+});
