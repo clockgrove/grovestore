@@ -94,3 +94,65 @@ export async function removeLfs(): Promise<string[]> {
   }
   return removed;
 }
+
+/** The words of a saved command line, read back the way `shellQuote` wrote them. */
+function savedWords(line: string): string[] | undefined {
+  const words: string[] = [];
+  const word = /'((?:[^']|'\\'')*)'/y;
+  for (let at = 0; at < line.length; at = word.lastIndex + 1) {
+    word.lastIndex = at;
+    const match = word.exec(line);
+    if (!match || (word.lastIndex < line.length && line[word.lastIndex] !== " ")) return undefined;
+    words.push((match[1] ?? "").replaceAll("'\\''", "'"));
+  }
+  return words;
+}
+
+/** Writes this clone's settings again for the Node and script running now, keeping its store. */
+export async function repairLfs(script: string): Promise<string[]> {
+  const [args] = await localValues(`${SECTION}.args`);
+  if (args === undefined) {
+    throw new Error("this clone has no GroveStore settings; run grovestore lfs setup <store-uri>");
+  }
+  const words = savedWords(args);
+  const [, lfs, agent, uri] = words ?? [];
+  if (words?.length !== 4 || lfs !== "lfs" || agent !== "agent" || uri === undefined) {
+    throw new Error(
+      "the saved command line is not one grovestore lfs setup wrote; run grovestore lfs setup <store-uri>",
+    );
+  }
+  return setUpLfs(uri, script);
+}
+
+const normal = (path: string) => path.replaceAll("\\", "/").toLowerCase();
+
+/** Names the version manager whose per-version folder holds one of the paths, if any. */
+export function versionManagerOf(
+  paths: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const under = (variable: string, below = "") => {
+    const base = normal(env[variable] ?? "").replace(/\/+$/, "");
+    return base === "" ? undefined : `${base}/${below}`;
+  };
+  const managers: [string, (string | undefined)[], string[]][] = [
+    ["nvm", [under("NVM_DIR", "versions/"), under("NVM_HOME")], ["/.nvm/versions/"]],
+    ["fnm", [under("FNM_DIR")], ["/fnm_multishells/", "/fnm/node-versions/"]],
+    [
+      "Volta",
+      [under("VOLTA_HOME", "tools/image/")],
+      ["/.volta/tools/image/", "/volta/tools/image/"],
+    ],
+  ];
+  for (const path of paths.map(normal)) {
+    for (const [name, prefixes, parts] of managers) {
+      if (
+        prefixes.some((prefix) => prefix !== undefined && path.startsWith(prefix)) ||
+        parts.some((part) => path.includes(part))
+      ) {
+        return name;
+      }
+    }
+  }
+  return undefined;
+}
