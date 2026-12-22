@@ -9,6 +9,7 @@ import {
   ABORT_SETTLE_MS,
   type CallOptions,
   bytesStream,
+  checkRemoveCondition,
   collect,
   type ByteRange,
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -19,11 +20,13 @@ import {
   StoreError,
   type StoreOperation,
   type StreamSource,
+  type WriteIdentity,
 } from "./blob-store.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
 const ASK_FIRST_BYTES = 5 * 1024 * 1024;
+const HASH = /^[0-9a-f]{64}$/;
 
 /**
  * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
@@ -103,7 +106,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
       );
       const answer = await context.credential({
         accepts: ["serviceAccount", "identity"],
-        operations: ["put", "get", "has"],
+        operations: ["put", "get", "has", "list", "remove", "share"],
       });
       if (
         !answer ||
@@ -491,6 +494,40 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           throw fail("get", error);
         }
       }
+      function writeIdentity(
+        metadata: { updated?: unknown; generation?: unknown },
+        operation: StoreOperation,
+      ): WriteIdentity {
+        const modifiedAt = Date.parse(String(metadata.updated));
+        const generation = String(metadata.generation ?? "");
+        if (!Number.isFinite(modifiedAt) || !/^\d+$/.test(generation)) {
+          throw fail(operation, new Error("The store returned no usable write identity"));
+        }
+        return { modifiedAt, generation };
+      }
+      async function* objects(signal: AbortSignal | undefined) {
+        let pageToken: string | undefined;
+        do {
+          if (signal?.aborted) throw signal.reason;
+          let files: { name: string; metadata: Record<string, unknown> }[];
+          try {
+            checkExpiry("list");
+            const [found, next] = await scoped(signal, () =>
+              session.bucket.getFiles({ prefix, autoPaginate: false, pageToken }),
+            );
+            files = found;
+            pageToken = (next as { pageToken?: string } | null | undefined)?.pageToken;
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("list", error);
+          }
+          for (const item of files) {
+            const hash = item.name.slice(prefix.length);
+            if (item.name.startsWith(prefix) && HASH.test(hash))
+              yield { hash, metadata: item.metadata };
+          }
+        } while (pageToken !== undefined);
+      }
       /** Whether the bucket holds an object of this size; false when it cannot tell. */
       async function holds(hash: string, size: number, signal?: AbortSignal) {
         try {
@@ -628,6 +665,45 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         getRange,
         putStream: upload,
         put: session.client ? put : undefined,
+        async *list({ signal } = {}) {
+          for await (const { hash } of objects(signal)) yield hash;
+        },
+        async *listEntries({ signal } = {}) {
+          for await (const { hash, metadata } of objects(signal)) {
+            yield {
+              hash,
+              identity: writeIdentity(metadata, "list"),
+              size: Number(metadata.size),
+            };
+          }
+        },
+        async remove(hash, { signal } = {}) {
+          try {
+            await scoped(signal, () => file(hash, "remove").delete());
+            return true;
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            if (gsFailure(error).status === 404) return false;
+            throw fail("remove", error);
+          }
+        },
+        async removeIf(hash, condition, { signal } = {}) {
+          try {
+            const target = file(hash, "remove");
+            const [metadata] = await scoped(signal, () => target.getMetadata());
+            const identity = writeIdentity(metadata, "remove");
+            const reason = checkRemoveCondition(identity, condition);
+            if (reason) return { status: "kept", reason };
+            await scoped(signal, () => target.delete({ ifGenerationMatch: identity.generation }));
+            return { status: "removed" };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            const { status } = gsFailure(error);
+            if (status === 404) return { status: "kept", reason: "missing" };
+            if (status === 412) return { status: "kept", reason: "changed" };
+            throw fail("remove", error);
+          }
+        },
       };
     },
   };
