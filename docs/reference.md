@@ -1,6 +1,6 @@
 # API reference
 
-Everything `@clockgrove/grovestore` exports. The package is ESM only and ships its own type declarations. For the ideas behind these see [Concepts](concepts.md).
+Everything `@clockgrove/grovestore` exports. The `grovestore` command is on its own page: [Command line](command-line.md). The package is ESM only and ships its own type declarations. For the ideas behind these see [Concepts](concepts.md).
 
 - [Exports](#exports)
 - [openBlobStore](#openblobstore)
@@ -970,7 +970,7 @@ A tool set to `"approval"` waits for a person, in the way each SDK does it:
 - `openai-agents`: the run ends with `result.interruptions`. Call `result.state.approve(item)` or `result.state.reject(item)` for each, then `run(agent, result.state)`.
 - `claude-agent-sdk`: the tools are named `mcp__grovestore__<name>`. A tool set to `"approval"` is left out of `allowedTools`, so Claude Code asks your `canUseTool` before each call. A permission mode that skips asking, such as `bypassPermissions`, skips it too.
 
-Stored content is untrusted input to a model. A blob can hold text that reads like instructions, and the tool descriptions tell the model so. Even so, keep `put`, `share` and `remove` behind `"approval"` wherever a blob's text could steer the agent. A worked program is in [Give an agent a store](recipes.md#give-an-agent-a-store).
+Stored content is untrusted input to a model. A blob can hold text that reads like instructions, and the tool descriptions tell the model so. Even so, keep `put`, `share` and `remove` behind `"approval"` wherever a blob's text could steer the agent. A worked program is in [Give an agent a store](recipes.md#give-an-agent-a-store). To serve the same tools to an MCP client with no code, run `grovestore mcp`: see [Command line](command-line.md#serve-a-store-to-an-agent-over-mcp).
 
 ## Versioning
 

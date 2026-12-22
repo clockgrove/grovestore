@@ -317,6 +317,10 @@ await store.get(hash).catch((error) => {
 
 `@clockgrove/grovestore/ai-sdk`, `/openai-agents` and `/claude-agent-sdk` give an agent SDK tools over an open store. See [agent tools](references/agent-tools.md) for the three calls, the options, approval per SDK and the warning that stored content is untrusted input to a model.
 
+## Command line and MCP
+
+The `grovestore` command works on a store's named files from a shell: `put`, `get`, `ls`, `find`, `stat`, `cp`, `mv`, `rm`, `share`, `sync`, `import` and `sweep`, each as `grovestore <command> <store-uri> ...`. Output is tab-separated, or JSON Lines with `--json`. `put` and `get` stream through standard input and output with `-`. `rm`, `mv`, `sync --mirror` and `sweep` only show what they would do and exit 5 until `--yes`. A name several files share lists each id and exits 4. `grovestore mcp <store-uri>` serves the agent tools over MCP, read-only unless given `--allow-put`, `--allow-share` or `--allow-remove`. See [the command line](https://github.com/clockgrove/grovestore/blob/main/docs/command-line.md).
+
 ## React when files change
 
 `readStoreEvents(notification, { store })` turns an S3, R2, Google Cloud or Azure notification (a queue message, an SNS or Pub/Sub body, a Lambda event, a Queues batch) into `StoreEvent`s: `id`, `action` (`stored` or `removed`), `source`, `time` and the `hash` or `name` that changed. `receiveStoreEvents(request, { store, ... })` does the same for a webhook `Request` after checking an SNS signature or a Pub/Sub token, and sets `reply`, `replyHeaders` or `subscribeUrl` for a handshake. Delivery is at least once and unordered, so skip an `id` you have seen. Setup for each provider is in the [recipe](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#react-when-files-change).
@@ -332,4 +336,5 @@ GroveStore keeps bytes by hash. Names, owners, reference counts and search index
 - Erase a file so no readable copy is left: [erasure](https://github.com/clockgrove/grovestore/blob/main/docs/erasure.md)
 - Every option and type: [API reference](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md)
 - A backend that is not built in: the `grovestore-adapter` skill
+- The `grovestore` command and its MCP server: [command line](https://github.com/clockgrove/grovestore/blob/main/docs/command-line.md)
 - Git LFS media in a store: the `grovestore-git-lfs` skill

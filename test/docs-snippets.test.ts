@@ -87,6 +87,7 @@ const sdkCommands = {
   "ai-sdk.base": installCommand(AGENT_SDK_PACKAGES["ai-sdk"]),
   "openai-agents.base": installCommand(AGENT_SDK_PACKAGES["openai-agents"]),
   "claude-agent-sdk.base": installCommand(AGENT_SDK_PACKAGES["claude-agent-sdk"]),
+  "mcp.base": installCommand(AGENT_SDK_PACKAGES.mcp),
   "react.base": installCommand(UI_PACKAGES.react),
   "vue.base": installCommand(UI_PACKAGES.vue),
   "svelte.base": installCommand(UI_PACKAGES.svelte),

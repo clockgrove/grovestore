@@ -207,9 +207,13 @@ To bring one store up to date with another, use `syncStores(source, target)`: it
 
 The package's `grovestore` command makes any store the home of a Git repository's LFS media, such as a bucket or a shared folder. `grovestore lfs setup <store-uri>` turns it on for one clone, and `git push` and `git lfs pull` then work as before. See [Git LFS](docs/git-lfs.md).
 
+### Work on a store from a shell
+
+`grovestore put`, `get`, `ls`, `find`, `stat`, `cp`, `mv`, `rm`, `share`, `sync`, `import` and `sweep` work on a store's named files from the command line, with tab-separated or JSON Lines output, streaming through standard input and output, and a removal that only shows what it would do until you pass `--yes`. `grovestore mcp <store-uri>` serves the agent tools below over MCP. See [Command line](docs/command-line.md).
+
 ### Give an agent a store
 
-Three entry points hand an agent SDK ready-made tools over an open store: `@clockgrove/grovestore/ai-sdk`, `@clockgrove/grovestore/openai-agents` and `@clockgrove/grovestore/claude-agent-sdk`. Reading is on by default; putting, sharing and removing are off until you turn them on, and each can wait for your approval. Stored content is untrusted input to a model: a blob can hold text that reads like instructions. See [Agent tools](docs/reference.md#agent-tools) and the [recipe](docs/recipes.md#give-an-agent-a-store).
+Three entry points hand an agent SDK ready-made tools over an open store: `@clockgrove/grovestore/ai-sdk`, `@clockgrove/grovestore/openai-agents` and `@clockgrove/grovestore/claude-agent-sdk`. Reading is on by default; putting, sharing and removing are off until you turn them on, and each can wait for your approval. Stored content is untrusted input to a model: a blob can hold text that reads like instructions. `grovestore mcp <store-uri>` serves the same tools to any MCP client. See [Agent tools](docs/reference.md#agent-tools), the [recipe](docs/recipes.md#give-an-agent-a-store) and [Command line](docs/command-line.md#serve-a-store-to-an-agent-over-mcp).
 
 ### Give read-only code a read-only store
 
@@ -298,6 +302,7 @@ Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whol
 | [Recipes](docs/recipes.md)           | copy between stores, fall back to a copy, read through a cache, keep large blobs in another store, accept hashed uploads, read from a CDN, scoped keys, test error handling |
 | [App database](docs/app-database.md) | a name for the latest blob, reference counts, erasing a person's files, search chunks and imports, kept in SQLite beside the blobs                                          |
 | [Adapters](docs/adapters.md)         | all six built-in adapters in detail; write your own adapter and prove it                                                                                                    |
+| [Command line](docs/command-line.md) | the `grovestore` command: file commands, names and ids, output, exit codes, credentials and the MCP server                                                                  |
 | [Git LFS](docs/git-lfs.md)           | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                                                                   |
 | [API reference](docs/reference.md)   | every export, method, option, type and error kind                                                                                                                           |
 | [Example app](examples/blob-store)   | a command-line program that stores a file and reads it back                                                                                                                 |

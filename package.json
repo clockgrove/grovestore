@@ -85,6 +85,7 @@
     "@azure/identity": "^4.14.1",
     "@azure/storage-blob": "^12.34.0",
     "@google-cloud/storage": "^9.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@openai/agents": "^0.24.0",
     "ai": "^7.1.16",
     "google-auth-library": "^11.4.1",
@@ -119,6 +120,9 @@
       "optional": true
     },
     "@google-cloud/storage": {
+      "optional": true
+    },
+    "@modelcontextprotocol/sdk": {
       "optional": true
     },
     "@openai/agents": {
