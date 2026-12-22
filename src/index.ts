@@ -2,6 +2,7 @@
 import type { StoreAdapter } from "./blob-store.ts";
 import { azAdapter as azure } from "./blob-store-az.ts";
 import { gsAdapter as google } from "./blob-store-gs.ts";
+import { vercelBlobAdapter as vercel } from "./blob-store-vercel.ts";
 
 export {
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -122,6 +123,7 @@ export type {
 // Keep the SDK transport types out of the public declaration graph.
 export const azAdapter: StoreAdapter = azure;
 export const gsAdapter: StoreAdapter = google;
+export const vercelBlobAdapter: StoreAdapter = vercel;
 export {
   DEFAULT_BULK_CONCURRENCY,
   getFiles,

@@ -5,7 +5,7 @@
 [![Node](https://img.shields.io/node/v/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Use one API to store files in a local folder, Azure Blob Storage, Google Cloud Storage, AWS S3 or Cloudflare R2 and to read verified bytes from any of them or an HTTPS host.**
+**Use one API to store files in a local folder, Azure Blob Storage, Google Cloud Storage, Vercel Blob, AWS S3 or Cloudflare R2 and to read verified bytes from any of them or an HTTPS host.**
 
 GroveStore keys every file by its SHA-256 hash. The same bytes are stored once, and every read is checked against the hash before your code sees it. One URI picks the backend, so the code that writes to a folder on your laptop writes to a bucket in production. Large files stream in flat memory, S3, R2, Azure and Google Cloud stores hand out time-limited share links, and every failure is a typed error you can branch on ([Stores](#stores)).
 
@@ -52,6 +52,7 @@ The file now lives at `media/sha256/0a9a1469…871a`. Storing the same bytes aga
 | `s3://my-bucket/media?endpoint=…` | Cloudflare R2            | `put` `get` `has` `list` `remove` `share` `uploadLink` | `key`, `profile`, `identity`    |
 | `az://account/container/media`    | Azure Blob Storage       | `put` `get` `has` `list` `remove` `share`              | `accountKey`, `sas`, `identity` |
 | `gs://my-bucket/media`            | Google Cloud Storage     | `put` `get` `has` `list` `remove` `share`              | `serviceAccount`, `identity`    |
+| `vercel-blob://store_id/media`    | Vercel Blob              | `put` `get` `has` `list` `remove`                      | `bearer`, `identity`            |
 | your scheme                       | your adapter             | what your adapter offers                               | what your adapter asks          |
 
 Every store keeps a blob at `<base>/sha256/<hash>`. So a bucket written through `s3://` and served at a public URL reads back through `https://`. URI forms and each adapter's exact behavior: [docs/adapters.md](docs/adapters.md).
@@ -163,7 +164,7 @@ try {
 
 ### Keep secrets out of your code
 
-GroveStore asks your credential sources in order. The bucket example above supplies a key. To use a signed-in AWS profile, return `{ kind: "profile", profile: "development" }` from your source. For the platform identity on S3, Azure or Google Cloud, return `{ kind: "identity" }`. The vendor SDK resolves and renews the credential. See [Profiles and platform identities](docs/concepts.md#profiles-and-platform-identities) for the extra SDK package to install.
+GroveStore asks your credential sources in order. The bucket example above supplies a key. To use a signed-in AWS profile, return `{ kind: "profile", profile: "development" }` from your source. For the platform identity on S3, Azure, Google Cloud or Vercel Blob, return `{ kind: "identity" }`. The vendor SDK resolves and renews the credential. See [Profiles and platform identities](docs/concepts.md#profiles-and-platform-identities) for the extra SDK package to install.
 
 ### List and remove
 
@@ -269,6 +270,7 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 - An `s3` store sends object requests to its bucket endpoint. On AWS (no `endpoint`), `describe()` also calls AWS STS `GetCallerIdentity` to name the caller. A share link or an upload link is signed locally.
 - An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`. A share link is signed locally with an account key; with an identity, the store first requests a user delegation key from the account.
 - A `gs` store sends object requests to the named bucket through the Google Cloud Storage API. A share link from a `serviceAccount` credential is signed locally; one from an `identity` credential sends one extra request to `iamcredentials.googleapis.com` to sign it.
+- A `vercel-blob` store sends Blob API requests to `vercel.com/api/blob` and reads from `<store id>.<access>.blob.vercel-storage.com`.
 
 In Cloudflare Workers and other runtimes with no file system, the [core entry](docs/reference.md#runtimes-without-a-file-system) loads no file modules and opens no folder. An `r2` store uses the Worker's R2 binding and sends no request outside Cloudflare.
 
@@ -277,7 +279,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 ## Requirements
 
 - Node 24 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
-- No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store. The agent tools take the SDK you use as an optional peer too: see [Agent tools](docs/reference.md#agent-tools).
+- No runtime dependencies. The AWS, Azure, Google Cloud and Vercel Blob SDKs are optional peer dependencies. Each loads only when its adapter opens a store. The agent tools take the SDK you use as an optional peer too: see [Agent tools](docs/reference.md#agent-tools).
 - ESM only, with its own type declarations.
 - Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass, such as `createR2Adapter(env.BUCKET)` for an R2 binding with no S3 keys ([a Worker that stores and serves a file](docs/adapters.md#r2-an-r2-binding-in-a-worker)); `putFile` and `getFile` fail `unsupported`, and so does a stream given to `put`, which needs a file system to wait in; pass bytes or a `Blob`, or `putStream` when the hash and size are known. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
 

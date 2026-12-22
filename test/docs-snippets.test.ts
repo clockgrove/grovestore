@@ -80,6 +80,7 @@ const sdkCommands = {
   "s3.base": installCommand(s3.base),
   "az.base": installCommand(az.base),
   "gs.base": installCommand(gs.base),
+  "vercel-blob.base": installCommand(SDK_PACKAGES["vercel-blob"].base),
   "s3.profile": installCommand([s3.profile]),
   "s3.identity": installCommand([s3.identity]),
   "az.identity": installCommand([az.identity]),

@@ -6,6 +6,12 @@ import { promisify } from "node:util";
 const providers = [
   { scheme: "az", uri: "az://account/container", name: "@azure/storage-blob", version: "^12.34.0" },
   { scheme: "gs", uri: "gs://my-bucket", name: "@google-cloud/storage", version: "^9.1.0" },
+  {
+    scheme: "vercel-blob",
+    uri: "vercel-blob://abc123/media",
+    name: "@vercel/blob",
+    version: "^3.0.1",
+  },
 ];
 
 for (const { scheme, uri, name, version } of providers) {

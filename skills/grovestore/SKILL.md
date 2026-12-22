@@ -1,6 +1,6 @@
 ---
 name: grovestore
-description: Store, name, read, stream, share, sync and delete files with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob and Google Cloud Storage, keyed by SHA-256 hash. Use this whenever code imports @clockgrove/grovestore, calls openBlobStore or openFiles, or runs the grovestore command, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, files kept by name with metadata or expiry, uploads that go to a folder in development and a bucket in production, an upload and download route or browser uploads with progress, upload limits, verified downloads, agent tools for the AI SDK, OpenAI Agents SDK, Claude Agent SDK or MCP, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
+description: Store, name, read, stream, share, sync and delete files with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob, Google Cloud Storage and Vercel Blob, keyed by SHA-256 hash. Use this whenever code imports @clockgrove/grovestore, calls openBlobStore or openFiles, or runs the grovestore command, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, files kept by name with metadata or expiry, uploads that go to a folder in development and a bucket in production, an upload and download route or browser uploads with progress, upload limits, verified downloads, agent tools for the AI SDK, OpenAI Agents SDK, Claude Agent SDK or MCP, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
 license: MIT
 ---
 
@@ -74,7 +74,7 @@ The four bulk calls take any iterable or async iterable (`hasMany` and `removeMa
 
 `syncStores(source, target)` copies the blobs and named-file entries the target lacks (a file is skipped when `target.has(hash)`); it stores every file before any entry, so an interrupted call leaves no entry without its file and a second call finishes. `mirror: true` (default false) also removes target entries and blobs the source lacks, and fails `invalid_input` on an empty source unless `allowEmptySource: true`. `dryRun: true` returns the `{ plan }` and changes nothing.
 
-`az`, `gs`, `s3`, `file` and `memory` stores take writes. An `https` store is read only.
+`az`, `gs`, `s3`, `vercel-blob`, `file` and `memory` stores take writes. An `https` store is read only.
 
 `store.blob(hash)` makes no request until you call a read on it: `bytes()`, `text()`, `json<T>()`, `blob()`, `stream()`, `file(path)`, `stat()`, `exists()`, and `share` and `remove` where the store has them. Every read is checked against the hash. `text()` and `json()` fail `invalid_input` with `details.reason` `"not_utf8"` or `"not_json"` when the bytes are not UTF-8 or JSON. `put` takes a string, `Uint8Array`, `ArrayBuffer`, `Blob`, `File` or web stream and returns only the hash; `maxSize` caps any of them.
 
@@ -166,6 +166,7 @@ Direct browser uploads through `serveStore` (`POST <name>?upload`, then `?comple
 | `s3` (S3, R2) | yes                                      | yes     | yes          |
 | `az`          | yes                                      | yes     | no           |
 | `gs`          | yes                                      | yes     | no           |
+| `vercel-blob` | yes                                      | no      | no           |
 | `memory`      | yes                                      | no      | no           |
 | `https`       | no                                       | no      | no           |
 
@@ -188,10 +189,12 @@ In Cloudflare Workers, turn on the `nodejs_compat` compatibility flag and import
 
 ## Cloud stores
 
-Read [references/cloud-stores.md](references/cloud-stores.md) before opening an `s3`, `az` or `gs` store. It has the URI forms, the SDK packages to install and the credential answers. Two things surprise people:
+Read [references/cloud-stores.md](references/cloud-stores.md) before opening an `s3`, `az`, `gs` or `vercel-blob` store. It has the URI forms, the SDK packages to install and the credential answers. Two things surprise people:
 
 - GroveStore never picks up credentials by itself, not even `AWS_ACCESS_KEY_ID`. Pass a credential source, or opening fails `unauthenticated`.
 - The vendor SDKs are optional peers. Without them opening fails `unsupported`, and `error.details.install` is the exact command to run.
+
+`vercel-blob://<store id>/<prefix>?access=private|public` (main entry only, not Workers) cannot `share` or `uploadLink`, and `list({ after })` does not resume. A public store lets anyone with the URL read a blob and the hash is guessable from the content, so prefer `private`. Details in the reference.
 
 Never put a secret in the store URI. URIs get logged and saved, and the adapters refuse one.
 
@@ -287,7 +290,7 @@ console.log(removed.length, removed.includes(orphan)); // 1 false
 console.log(await store.has(kept)); // true
 ```
 
-A sweep over many blobs can stop and carry on: `list({ after })` and `listEntries({ after })` yield only hashes greater than `after` (64 lowercase hex), in ascending order, so keep the last hash handled and pass it back. Check `(await store.describe()).operations.list.resumes` first; without it `after` rejects `unsupported`, and a bad `after` rejects `invalid_input`. The `file`, `s3`, `az` and `gs` stores resume.
+A sweep over many blobs can stop and carry on: `list({ after })` and `listEntries({ after })` yield only hashes greater than `after` (64 lowercase hex), in ascending order, so keep the last hash handled and pass it back. Check `(await store.describe()).operations.list.resumes` first; without it `after` rejects `unsupported`, and a bad `after` rejects `invalid_input`. The `file`, `s3`, `az` and `gs` stores resume; `vercel-blob` does not.
 
 Store with `store.put(source, { refresh: true })` (also on `putStream` and `putFile`) when the bytes may already be held: a held blob's write time becomes current, so a sweep with an earlier cutoff keeps it. Without `refresh`, S3, R2, Azure and Google Cloud Storage leave the first write time, and an upload can reuse an old orphan just before the sweep deletes it; a `file` or `memory` store always makes it current. `refresh` adds a version on a versioned bucket. It does not close the gap between `removeIf`'s check and its delete, so keep the lock or the second check where that matters.
 

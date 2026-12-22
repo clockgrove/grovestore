@@ -17,6 +17,7 @@ export const SDK_PACKAGES = {
     base: [{ name: "@google-cloud/storage", version: "^9.1.0" }],
     identity: { name: "google-auth-library", version: "^11.4.1" },
   },
+  "vercel-blob": { base: [{ name: "@vercel/blob", version: "^3.0.1" }] },
 } as const;
 
 /** Optional peers for each agent SDK entry point. */

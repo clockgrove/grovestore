@@ -132,6 +132,7 @@ test("the package entry exports the documented runtime values", async () => {
     "s3Adapter",
     "serveStore",
     "syncStores",
+    "vercelBlobAdapter",
     "withRules",
     "withStoreFaults",
   ]);
