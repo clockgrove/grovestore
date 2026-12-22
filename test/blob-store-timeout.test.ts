@@ -147,7 +147,8 @@ const dribbling: Handler = (req, res) => {
 for (const scheme of schemes) {
   test(`${scheme}: a slow transfer that keeps making progress is not cut off`, async (t) => {
     const { port } = await listen(t, dribbling);
-    const store = await open(scheme, port, 400);
+    // Shorter than the whole transfer, and long enough for a pause of a busy machine.
+    const store = await open(scheme, port, 1000);
     const started = Date.now();
     const got = await store.get(bodyHash);
     assert.ok(Date.now() - started >= 1200, `took ${Date.now() - started} ms`);

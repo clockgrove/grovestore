@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { inspect } from "node:util";
 import { type TestContext, test } from "node:test";
 import { type CredentialAnswer, openBlobStore, StoreError } from "../src/blob-store.ts";
@@ -395,8 +397,8 @@ test("vercel-blob records start after a key, page by page, and keep a limit", as
   assert.deepEqual((await records.list("names/", { limit: 1 })).keys, ["names/k0"]);
 });
 
-test("vercel-blob fails a lookup and a sweep when the service lists out of order", async (t) => {
-  for (const pageSize of [1000, 1]) {
+for (const pageSize of [1000, 1]) {
+  test(`vercel-blob fails a lookup and a sweep when the service lists out of order, ${pageSize} to a page`, async (t) => {
     const { stub, store, files } = await named(t);
     await files.put("one", { name: "a" });
     await files.put("two", { name: "a" });
@@ -410,8 +412,8 @@ test("vercel-blob fails a lookup and a sweep when the service lists out of order
     await assert.rejects(all(files.sweep({ delete: true, keepWrittenWithinMs: 0 })), isOrder);
     assert.deepEqual(stub.held().sort(), before);
     assert.equal((await all(store.list?.() as AsyncIterable<string>)).length, 2);
-  }
-});
+  });
+}
 
 test("the command hides Vercel tokens in its output", (t) => {
   for (const name of ["BLOB_READ_WRITE_TOKEN", "VERCEL_OIDC_TOKEN"]) {
@@ -423,4 +425,44 @@ test("the command hides Vercel tokens in its output", (t) => {
     process.env[name] = `secret-of-${name}`;
     assert.equal(redact(`failed with secret-of-${name}`), "failed with [redacted]");
   }
+});
+
+test("vercel-blob leaves no unhandled rejection when an upload through the real fetch fails or is aborted", {
+  timeout: 20_000,
+}, async (t) => {
+  const server = createServer((request, response) => {
+    if (request.method === "PUT") return void request.resume();
+    response.writeHead(404, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { code: "not_found", message: "stub" } }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const saved = process.env.VERCEL_BLOB_API_URL;
+  process.env.VERCEL_BLOB_API_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const unhandled: unknown[] = [];
+  const note = (error: unknown) => unhandled.push(error);
+  process.on("unhandledRejection", note);
+  t.after(() => {
+    process.off("unhandledRejection", note);
+    if (saved === undefined) delete process.env.VERCEL_BLOB_API_URL;
+    else process.env.VERCEL_BLOB_API_URL = saved;
+    server.closeAllConnections();
+    server.close();
+  });
+  const store = await openBlobStore(uri, {
+    credentialSources: bearer("vercel_blob_rw_abc123_secret"),
+  });
+
+  const wrong = store.putStream("a".repeat(64), new Blob(["other bytes"]).stream(), { size: 11 });
+  await assert.rejects(wrong, { kind: "hash_mismatch" });
+  const broken = store.putStream("b".repeat(64), chunked(2, "error"), { size: 8 * MiB });
+  await assert.rejects(broken, /source failed/);
+  const stop = new AbortController();
+  const aborted = store.putStream(
+    "c".repeat(64),
+    chunked(2, "hang", (n) => n === 2 && setTimeout(() => stop.abort(new Error("stop")), 20)),
+    { size: 8 * MiB, signal: stop.signal },
+  );
+  await assert.rejects(aborted, /stop/);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(unhandled, []);
 });

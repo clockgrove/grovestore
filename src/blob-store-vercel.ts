@@ -378,7 +378,8 @@ export const vercelBlobAdapter: StoreAdapter = {
                 throw error;
               }
             },
-            cancel: (reason) => reader.cancel(reason),
+            // fetch cancels the body when it stops, and throws a failed cancel where nothing can catch it.
+            cancel: (reason) => reader.cancel(reason).catch(() => {}),
           });
           try {
             await sdk.put(key, body, {

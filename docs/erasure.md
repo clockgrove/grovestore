@@ -171,15 +171,15 @@ A `file` store keeps what the operating system keeps: backups, snapshots and dis
 
 What the tests prove, and where they have run:
 
-| Guarantee                                                  | Real service | Local stand-in                                                                                          |
-| ---------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------- |
-| Plain erase (hash, id, share link)                         | R2           | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
-| Shared bytes                                               | none         | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
-| Fresh file and a put in flight                             | none         | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
-| Unused upload link stores the bytes again until it expires | none         | S3                                                                                                      |
+| Guarantee                                                  | Real service    | Local stand-in                                                                                          |
+| ---------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------- |
+| Plain erase (hash, id, share link)                         | R2, Vercel Blob | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
+| Shared bytes                                               | Vercel Blob     | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
+| Fresh file and a put in flight                             | none            | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
+| Unused upload link stores the bytes again until it expires | none            | S3                                                                                                      |
 
 - The local tests are in `test/erasure.test.ts` and run on every build.
-- The same plain-erase check is in the live files for each service (`test/blob-store-r2.test.ts`, `test/blob-store-aws.test.ts`, `test/blob-store-azure.test.ts`, `test/blob-store-gcs.test.ts`, `test/blob-store-vercel-live.test.ts`). They skip where no credentials are set and run in the release suite. So far only R2 has run them against the real service; AWS S3, Azure, Google Cloud Storage and Vercel Blob have run only against stand-ins.
+- The same plain-erase check is in the live files for each service (`test/blob-store-r2.test.ts`, `test/blob-store-aws.test.ts`, `test/blob-store-azure.test.ts`, `test/blob-store-gcs.test.ts`, `test/blob-store-vercel-live.test.ts`). They skip where no credentials are set and run in the release suite. So far only R2 and Vercel Blob have run them against the real service; AWS S3, Azure and Google Cloud Storage have run only against stand-ins.
 - Unproven: old versions, soft delete, object lock and retention, and CDN and browser copies. No test runs them; they are described from the providers' documentation.
 
 ## Provider settings
