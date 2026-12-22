@@ -256,16 +256,16 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 
 Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whole test suite passes, so `engines` names `node >=24`.
 
-| Runtime                   | Status        | Notes                                                                                                                                                                                                       |
-| ------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node 26                   | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
-| Node 24                   | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
-| Node 22                   | Not supported | An `s3` `getStream` aborted mid-body raises an uncaught `ERR_INVALID_STATE` error.                                                                                                                          |
-| Deno 2.9                  | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
-| Bun 1.5                   | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
-| AWS Lambda                | Untested      | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried.                                                         |
-| Browsers                  | Tested        | The `browser`, `react`, `vue` and `svelte` entry points, in headless Firefox by `test/browser.test.ts`. The main entry does not run in a browser. |
-| Edge workers              | Not supported | The package imports `node:` modules such as `node:fs`. No Node compatibility layer has been tried. |
+| Runtime      | Status        | Notes                                                                                                                                                                                                       |
+| ------------ | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node 26      | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 24      | Tested        | CI runs the whole suite on it with `corepack pnpm test`.                                                                                                                                                    |
+| Node 22      | Not supported | An `s3` `getStream` aborted mid-body raises an uncaught `ERR_INVALID_STATE` error.                                                                                                                          |
+| Deno 2.9     | Tested        | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command.                                                                          |
+| Bun 1.5      | Tested        | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
+| AWS Lambda   | Untested      | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried.                                                         |
+| Browsers     | Tested        | The `browser`, `react`, `vue` and `svelte` entry points, in headless Firefox by `test/browser.test.ts`. The main entry does not run in a browser.                                                           |
+| Edge workers | Not supported | The package imports `node:` modules such as `node:fs`. No Node compatibility layer has been tried.                                                                                                          |
 
 ## Documentation
 
