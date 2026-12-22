@@ -269,19 +269,35 @@ export function storeTools(
         const want = Math.min(length ?? max, max);
         const stream = await store.getRangeUnverified?.(hash, { offset, length: want }, { signal });
         const prefix = await readPrefix(stream as ReadableStream<Uint8Array>, want);
-        const shown = trimPartial(prefix);
+        // A range may start inside a multi-byte character: skip its continuation bytes.
+        let lead = 0;
+        while (lead < Math.min(3, prefix.length) && ((prefix[lead] as number) & 0xc0) === 0x80)
+          lead++;
+        const shown = trimPartial(prefix.subarray(lead));
         const { size } = await store.stat(hash, { signal });
         const text = decodeText(shown);
         const end = offset + prefix.length >= size;
+        const start = offset + lead;
         const base =
           text === undefined
             ? describeBinary(hash, size, prefix, { offset })
-            : { hash, size, offset, text, shownBytes: shown.length };
-        const next = offset + (text === undefined ? prefix.length : shown.length);
+            : {
+                hash,
+                size,
+                offset: start,
+                ...(lead ? { skippedBytes: lead } : {}),
+                text,
+                shownBytes: shown.length,
+              };
+        const next = text === undefined ? offset + prefix.length : start + shown.length;
+        const more =
+          next > offset
+            ? `Read on from offset ${next}.`
+            : `No whole character fits in ${want} bytes from offset ${offset}; read again with a length of at least 4.`;
         return {
           ...base,
           end,
-          ...(end ? {} : { more: `Read on from offset ${next}.` }),
+          ...(end ? {} : { more }),
           note: "Part reads are not checked against the hash.",
         };
       },

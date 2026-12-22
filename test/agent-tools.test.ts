@@ -96,6 +96,22 @@ describe("storeTools calls", () => {
     assert.equal(last.end, true);
   });
 
+  it("reads a range that starts or ends inside a character as text", async () => {
+    const store = await openBlobStore("memory:");
+    const hash = await store.put("é".repeat(400));
+    const tools = storeTools(store);
+    const mid = await tool(tools, "read_range").call({ hash, offset: 1, length: 50 });
+    assert.equal(mid.binary, undefined);
+    assert.equal(mid.offset, 2);
+    assert.equal(mid.skippedBytes, 1);
+    assert.equal(mid.text, "é".repeat(24));
+    assert.match(String(mid.more), /offset 50\b/);
+    const tiny = await tool(tools, "read_range").call({ hash, offset: 0, length: 1 });
+    assert.equal(tiny.text, "");
+    assert.doesNotMatch(String(tiny.more), /from offset 0\./);
+    assert.match(String(tiny.more), /length of at least 4/);
+  });
+
   it("names the limit when the store cannot read a range", async () => {
     const store = await openBlobStore("memory:");
     const hash = await store.put("a".repeat(500));

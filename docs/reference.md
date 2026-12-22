@@ -447,9 +447,9 @@ Three entry points give an agent SDK ready-made tools over an open store. Each S
 | `share_blob`  | Signs a time-limited link.                        | The store has `share`.              | `share`  |
 | `remove_blob` | Deletes a blob.                                   | The store has `remove`.             | `remove` |
 
-Output is bounded to `maxOutputBytes`. Large text comes back as its first part with `truncated` and a `more` field that names `read_range` and the offset. Binary is described, not dumped: its sniffed type, size and hash.
+Output is bounded to `maxOutputBytes`. Large text comes back as its first part with `truncated` and a `more` field that names `read_range` and the offset. A range that starts inside a multi-byte character skips to the next whole one, and says so with `skippedBytes`. Binary is described, not dumped: its sniffed type, size and hash.
 
-A failure reaches the model as `{ error: { kind, message } }`. `kind` is a `StoreError` kind and `message` is fixed for that kind. The store's own message is never passed on, so no credential, signed URL or local path reaches the model.
+A failure reaches the model as `{ error: { kind, message } }`. `kind` is a `StoreError` kind and `message` is the tool's own: a fixed message for that kind, or, for `invalid_input`, a note on what in the tool input is not valid. The store's own message is never passed on, so no credential, signed URL or local path reaches the model.
 
 A tool set to `"approval"` waits for a person, in the way each SDK does it:
 

@@ -14,7 +14,7 @@ Give an agent SDK ready-made tools over an open store. Each SDK is an optional p
 - `maxOutputBytes`: default 8192. Large text comes back as its first part with `truncated` and a `more` field that names `read_range` and the offset; binary is described by type, size and hash.
 - `maxShareExpiresInS`: default 3600.
 
-Reading (`read_blob`, `read_range`, `check_blob`, `list_blobs`) is on by default. A tool whose store method is missing, or whose store is read-only, is left out. A failure reaches the model as `{ error: { kind, message } }` with a fixed message per kind, never the store's own message.
+Reading (`read_blob`, `read_range`, `check_blob`, `list_blobs`) is on by default. A tool whose store method is missing, or whose store is read-only, is left out. A failure reaches the model as `{ error: { kind, message } }` with the tool's own message: fixed per kind, or for `invalid_input` a note on what in the tool input is not valid; never the store's own message.
 
 ## Approval
 
