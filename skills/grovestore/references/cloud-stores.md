@@ -5,6 +5,7 @@
 - [URIs and packages](#uris-and-packages)
 - [Credential sources](#credential-sources)
 - [Which answer to give](#which-answer-to-give)
+- [Vercel Blob limits and what it cannot do](#vercel-blob-limits-and-what-it-cannot-do)
 - [Reuse one setup for many stores](#reuse-one-setup-for-many-stores)
 - [Check a new setup](#check-a-new-setup)
 
@@ -16,8 +17,11 @@
 | Cloudflare R2 | `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto` |
 | Azure Blob    | `az://account/container/media`                                                         |
 | Google Cloud  | `gs://my-bucket/media`                                                                 |
+| Vercel Blob   | `vercel-blob://<store id>/media?access=private`                                        |
 
 For `az`, `?endpoint=<url>` (the only option) sets the account's Blob service URL, default `https://<account>.blob.core.windows.net`; the account stays the URI host. Azure Government: `az://account/container/media?endpoint=https://account.blob.core.usgovcloudapi.net`. Azure China: `az://account/container/media?endpoint=https://account.blob.core.chinacloudapi.cn`. Custom domain: `az://account/container/media?endpoint=https://files.example.com`. Azurite, with the account in the path and its well-known `devstoreaccount1` `accountKey`: `az://devstoreaccount1/container/media?endpoint=http://127.0.0.1:10000/devstoreaccount1`. The endpoint must be `https`; `http` is accepted only for a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`), else `invalid_input`. `share` links use the endpoint. For `identity` in a sovereign cloud, set `AZURE_AUTHORITY_HOST`.
+
+For `vercel-blob`, the host is the store id, the one in the read-write token `vercel_blob_rw_<store id>_...` (a leading `store_` is accepted). `?access=private|public` defaults to `private` and must match the store's access.
 
 The path is an optional prefix. Blobs are at `<prefix>/sha256/<hash>`, so a public address for the same bucket is also an `https` store.
 
@@ -28,6 +32,7 @@ Install the SDK for the store:
 - `s3`: `npm install @aws-sdk/client-s3@^3.1194.0 @aws-sdk/lib-storage@^3.1194.0 @aws-sdk/s3-request-presigner@^3.1194.0`
 - `az`: `npm install @azure/storage-blob@^12.34.0`
 - `gs`: `npm install @google-cloud/storage@^9.1.0`
+- `vercel-blob`: `npm install @vercel/blob@^3.0.1` (loaded only when such a store opens)
 
 If the installed GroveStore wants other versions, `error.details.install` says so. Prefer it to this list.
 
@@ -69,6 +74,10 @@ Return `undefined` when a variable is missing. An answer with empty strings turn
 | `az`   | a managed identity or `az login`           | `{ kind: "identity" }`, after `npm install @azure/identity@^4.14.1`                           |
 | `gs`   | a service account key                      | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }`                              |
 | `gs`   | Application Default Credentials            | `{ kind: "identity" }`, after `npm install google-auth-library@^11.4.1`                       |
+| `vercel-blob` | a read-write token | `{ kind: "bearer", token: process.env.BLOB_READ_WRITE_TOKEN }`; its store id must match the URI, else `credential_failed` |
+| `vercel-blob` | running on Vercel (OIDC) | `{ kind: "identity" }`; the SDK uses `VERCEL_OIDC_TOKEN` with the URI's store id |
+
+For `vercel-blob`, return `undefined` when the variable is missing.
 
 ### Azure permissions
 
@@ -100,6 +109,16 @@ Set `expiresAt` on a temporary `key`. The `s3` store then asks the source again 
 Any answer may carry `operations`, such as `["get", "has"]` for a read-only key. `describe()` then reports the rest as `denied` before a call is made. It informs the app and enforces nothing; the bucket's own policy does that.
 
 On `s3`, `az` and `gs` a request that sends and receives no bytes for 30 s fails `unavailable` with `details.timeoutMs`; a slow transfer that keeps moving bytes is not cut off. Change the limit with `openBlobStore(uri, { idleTimeoutMs })` or `new StoreRegistry({ idleTimeoutMs })`, and pass `{ signal }` to any call to cancel it or bound its whole time. An aborted upload leaves nothing under the key: `s3` aborts its multipart upload, `gs` cancels its resumable session and `az` commits no block list.
+
+## Vercel Blob limits and what it cannot do
+
+`vercel-blob` offers `put`, `get`, `has`, `stat`, `list`, `remove` and `removeIf`, streaming both ways in flat memory: one request up to 100 MiB, 8 MiB multipart parts above that, and nothing shows under the key unless the whole upload succeeded. It is registered by the main entry only, not the core (Workers) entry.
+
+- No `share` and no `uploadLink` (`describe()` reports them `unsupported`). Stream the blob through your own route, or use `s3`.
+- `list({ after })` does not resume. The `fetch` and `idleTimeoutMs` options do not apply: the SDK uses the global fetch and retries up to 10 times (`VERCEL_BLOB_RETRIES` sets the count). `put({ refresh: true })` re-uploads the bytes.
+- Limits: a blob up to 5 TB, a pathname up to 950 characters, list pages of up to 1000. Vercel's CDN may serve an overwritten or deleted blob for up to 60 seconds.
+- A public store serves `https://<store id>.public.blob.vercel-storage.com/<pathname>` to anyone, and the hash pathname is guessable from the content. Prefer a private store for anything not meant to be public; private blobs need the token.
+- Errors: a refused token, missing store or no credential is `unauthenticated`; a suspended store, a disallowed OIDC environment or a 403 read is `forbidden`; a missing blob is `not_found`; network, rate limit and 5xx are `unavailable`. `details` names `store` and `operation`, never the token.
 
 ## Reuse one setup for many stores
 
