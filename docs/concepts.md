@@ -88,6 +88,121 @@ A reference grants nothing (see [A hash is not permission](#a-hash-is-not-permis
 
 For the steps on both sides, see [Pass a blob between tools](recipes.md#pass-a-blob-between-tools).
 
+## Files with names
+
+A hash names bytes. When you also need a name, a content type, metadata or an expiry for a saved file, open the store with `openFiles`. Every save is an entry with its own `id`, so one entry is one save and the blob under it is stored once:
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const files = openFiles(store);
+
+const first = await files.put("hello", {
+  name: "notes/a.txt",
+  contentType: "text/plain",
+  metadata: { author: "ana" },
+  expiresAt: new Date(Date.now() + 3_600_000),
+});
+const second = await files.put("hello", { name: "notes/a.txt" });
+
+console.log(first.hash === second.hash); // true
+console.log(first.id === second.id); // false
+console.log((await files.byName("notes/a.txt")).length); // 2
+console.log((await files.get(first.id)).metadata?.author); // ana
+```
+
+- Saving a name again adds an entry; it never replaces one. Identical content is stored once, with an entry per save.
+- `get` takes an id and refuses a name. Lookups by name, prefix, pattern and hash return every match and never pick one. `byName` lists newest first.
+- A pattern is a glob: `*` matches any run of characters, including `/`, and `?` matches one character.
+- `latest(name)` is the only call that chooses.
+- `replaces` removes the old entry only once the new one is stored. A crash leaves the old entry, the new one or both, never neither.
+- `remove(id)` removes one entry and `removeName(name)` every entry of a name. Neither deletes the file. `erase(id)` removes the entry and deletes the file when no other entry uses it.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+await files.put("a", { name: "logs/2024/app.txt" });
+await files.put("b", { name: "logs/2025/app.txt" });
+await files.put("c", { name: "logs/2025/db.txt" });
+
+console.log((await files.find({ prefix: "logs/2025/" })).length); // 2
+console.log((await files.find({ pattern: "logs/*/app.txt" })).length); // 2
+console.log((await files.find({ pattern: "logs/????/db.txt" })).length); // 1
+```
+
+### Do not use `latest` to pick a save you need
+
+Several writers may save under one name at once, and "latest" is by write time to the millisecond, as each machine's clock reads it. When you need a particular save, keep its `id` and `get` it. Do not use `latest` to coordinate writers: two saves in the same millisecond, or on clocks that disagree, can come out in either order. `byName` lists every save so that you choose.
+
+### Layout
+
+Files add records under `metadata/`, beside the blobs under `sha256/`:
+
+- `metadata/names/<encoded name>/@/<tid>`: one entry per save, each its own object, never rewritten. The `<tid>` sorts newest first.
+- `metadata/hashes/<hash>/<expiry>/<id>`: an empty marker per entry. It is written after the file and before the entry, so a crash leaves at worst a marker that a sweep can report.
+
+A store used only by hash is unchanged. A backend keeps records through its optional `records` member (see [Adapters](reference.md#files-with-names)); `memory`, `file`, `s3`, `az` and `gs` have it. Without it, `openFiles` calls fail `unsupported`.
+
+### Limits on names
+
+Names are case-sensitive on every platform. A name is refused with `invalid_input` when it is empty, has an empty part (`a//b`, a leading or trailing `/`), has a `.` or `..` part (which would climb out), or holds a NUL or an unpaired surrogate.
+
+Length is counted in the encoded form: the lowercase ASCII letters, digits, `.`, `_` and `-` count one each, and every other byte of the UTF-8 form counts three. Each part between slashes may be up to 240 and the whole name up to 900.
+
+### What each call costs
+
+Requests per call, where a page is up to 1000 keys:
+
+| Call             | Requests                                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------- |
+| `get`            | 1                                                                                        |
+| `latest`         | 2: one listing, one read                                                                 |
+| `withHash`       | 1 listing per page                                                                       |
+| `byName`, `find` | 1 listing per page, plus 1 read per match                                                |
+| `remove`         | 3: one read, two deletes                                                                 |
+| `erase`          | 3, plus 1 listing and 1 conditional delete                                               |
+| `put`            | the blob put and 2 writes (and `remove`'s 3 with `replaces`)                             |
+| `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal |
+
+`find` by prefix or pattern lists everything under the literal prefix before the first wildcard, so give it a long one. A store of 10 million entries and files takes about 20,000 list requests per full sweep.
+
+Use a database instead when you need queries other than by name, prefix, pattern and hash, transactions across entries, frequent sweeps of very large stores, or a name that must be unique.
+
+### Expiry and sweeping
+
+An expired entry stays readable until a sweep removes it. `sweep` reports by default and deletes only with `delete: true`. It finds entries past their `expiresAt` and files no entry uses. It keeps files written within the last day (`keepWrittenWithinMs`) and the hashes in `keep`.
+
+> **Warning:** a file used only by hash, stored with plain `store.put` and referenced by your own records, has no entry. A sweep reports it unused, and a `delete` sweep removes it unless its hash is in `keep`.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const files = openFiles(store);
+const byHashOnly = await store.put("referenced by my own record");
+const entry = await files.put("short lived", {
+  name: "tmp/x",
+  expiresAt: new Date(Date.now() - 1000),
+});
+
+const found = [];
+for await (const finding of files.sweep({ keep: new Set([byHashOnly]), keepWrittenWithinMs: 0 })) {
+  found.push(finding);
+}
+console.log(found.map((finding) => finding.kind).join()); // expired,unused
+console.log((await files.get(entry.id)).name); // tmp/x
+
+for await (const _ of files.sweep({ delete: true, keep: new Set([byHashOnly]) })) {
+}
+console.log(await files.withHash(entry.hash).then((refs) => refs.length)); // 0
+```
+
+An expired entry's file is reported unused too once no live entry holds it and it is older than `keepWrittenWithinMs`.
+
+To run a big sweep in parallel, give each worker a hash range with `from` and `before` (hex prefixes are fine). To resume one that stopped, pass `after`, the hash of the last finding you handled.
+
 ## Streaming and memory
 
 | Method               | Takes or gives                                          | Memory                     |

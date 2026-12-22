@@ -200,6 +200,14 @@ Every method takes a trailing `{ signal }` (`putStream(hash, stream, { size, sig
 
 A hash is not permission. Anyone who can reach the store and knows a hash can read the blob, so look up your own record of who owns it before you read, share or answer whether it exists. When tenants must not learn about each other, open one store per tenant, each with its own prefix.
 
+## Files with names: `openFiles` or plain hashes
+
+Use plain hashes when your own records hold the hash. Use `openFiles(store)` when a file needs a name, content type, metadata or expiry kept with it: `put` returns an entry with its own `id` and `hash`, and saving a name again adds an entry, never replaces one. `get` takes an id; `byName`, `find({ prefix })`, `find({ pattern })` and `withHash` return every match.
+
+`latest(name)` is the only call that chooses. Do not use it when several writers save under one name or when you need a particular save: it goes by write time to the millisecond across machines' clocks. Keep the `id` that `put` returned, or list with `byName` and read each by id.
+
+`sweep` reports by default and deletes only with `delete: true`. A file stored with plain `store.put` has no entry, so a delete sweep removes it unless its hash is in `keep`. Backends without records (`https`, third-party adapters lacking `records`) fail `unsupported`. Costs and limits: [Files with names](https://github.com/clockgrove/grovestore/blob/main/docs/concepts.md#files-with-names).
+
 ## Delete safely
 
 Delete the record first, then check that no other record uses the hash, then call `remove`. An upload of the same bytes whose record is not saved yet is invisible to that check. Where that can happen, hold one lock around "store the bytes and save the record" and the same lock around the delete, or leave deletion to a cleanup job.

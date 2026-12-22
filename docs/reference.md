@@ -37,12 +37,13 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 | `azAdapter`               | adapter  | The built-in `az` adapter                                                                                      |
 | `gsAdapter`               | adapter  | The built-in `gs` adapter                                                                                      |
 | `s3Adapter`               | adapter  | The built-in `s3` adapter                                                                                      |
+| `openFiles`               | function | Opens named files with content type, metadata and expiry over a store whose backend keeps records              |
 | `createS3Adapter`         | function | Builds an `s3` adapter with a custom SDK request handler                                                       |
 | `SDK_PACKAGES`            | constant | Optional SDK packages and version ranges by scheme and credential kind                                         |
 | `runStoreSuite`           | function | Runs the conformance checks against an adapter                                                                 |
 | `withStoreFaults`         | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                 |
 
-Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `ByteRange`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `FaultCall`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `RangeRead`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveResult`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
+Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `ByteRange`, `CallOptions`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `EraseResult`, `FaultCall`, `FileEntry`, `FilePutOptions`, `FileQuery`, `FileRef`, `FileStore`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `RangeRead`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveResult`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreOperation`, `StoreRegistryOptions`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StreamSource`, `SweepFinding`, `SweepOptions`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
 
 For `s3`, `az` and `gs`, `SDK_PACKAGES[scheme].base` lists the packages needed to open a store. Each entry has a package `name` and a `version` expressed as a caret range. The `identity` property on each scheme and `SDK_PACKAGES.s3.profile` each give one additional package in the same format for that credential kind. See [storage SDK installs](adapters.md) and [credential SDK installs](concepts.md#profiles-and-platform-identities).
 
@@ -354,6 +355,29 @@ type CredentialAnswer =
 
 How sources are asked and what each field does: [Concepts](concepts.md#credential-sources).
 
+## Files with names
+
+`openFiles(store)` returns a `FileStore` over a store whose backend keeps records. A store without them fails every call `unsupported` with `details.operation` `"files"`. Concepts, costs, limits and the layout: [Files with names](concepts.md#files-with-names).
+
+| Member                       | Result                                                                                        | Fails                                                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `put(source, options?)`      | the new `FileEntry`; `source` is any [put source](#put-sources); options are `FilePutOptions` | `invalid_input` for a bad name, `contentType`, `metadata`, `expiresAt` or `replaces`, and what `put` raises |
+| `get(id, options?)`          | the `FileEntry` of an id                                                                      | `invalid_input` for a value that is not an id (a name too), `not_found`                                     |
+| `latest(name, options?)`     | the newest `FileEntry` of the name, or `undefined`; the only call that chooses                | `invalid_input`                                                                                             |
+| `byName(name, options?)`     | every `FileEntry` of the name, newest first                                                   | `invalid_input`                                                                                             |
+| `find(query, options?)`      | every `FileEntry` whose name matches `{ prefix }` or `{ pattern }`                            | `invalid_input`                                                                                             |
+| `withHash(hash, options?)`   | a `FileRef` per entry that holds the hash, read from markers only                             | `invalid_input`                                                                                             |
+| `remove(id, options?)`       | `true` when an entry was removed                                                              | `invalid_input`                                                                                             |
+| `removeName(name, options?)` | how many entries were removed                                                                 | `invalid_input`                                                                                             |
+| `erase(id, options?)`        | an `EraseResult`: `{ removed, fileDeleted }`                                                  | `invalid_input`                                                                                             |
+| `sweep(options?)`            | an async iterable of `SweepFinding`                                                           | `invalid_input`, `unsupported`                                                                              |
+
+`FileEntry` is `{ id; name?; hash; size; contentType?; metadata?; expiresAt?; storedAt }`. `FileRef` is `{ id; name?; hash; expiresAt? }`. `FilePutOptions` is `PutSourceOptions` without `refresh` plus `{ name?, contentType?, metadata?: Record<string, string>, expiresAt?, replaces? }`; `replaces` is the id of an entry removed once the new one is stored. `FileQuery` is `{ prefix: string } | { pattern: string }`.
+
+`SweepOptions` is `{ delete?, keep?, keepWrittenWithinMs?, from?, before?, after?, signal? }`. `delete` defaults to `false`, which only reports. `keep` is a set of hashes or a function from a hash to a boolean. `keepWrittenWithinMs` defaults to a day. `from` is the lowest hash visited and `before` the first not visited (hex prefixes are fine); `after` is a full hash to resume after. A `SweepFinding` is `{ kind: "expired"; hash; entry: FileRef; deleted }` or `{ kind: "unused"; hash; size?; writtenAt; deleted }`. A `delete` sweep needs a store with `removeIf`, and a sweep needs `listEntries`; without them it fails `unsupported`. A file stored with plain `put` has no entry: pass its hash in `keep`.
+
+Adapters keep records through an optional `records` member of the backend, with `get`, `put`, `remove` and a resumable `list` of keys under a prefix. The built-in `memory`, `file`, `s3`, `az` and `gs` adapters have it. `https` and an adapter without it fail `unsupported`.
+
 ## Adapter types
 
 `StoreAdapter`, `AdapterContext`, `StoreBackend`, `StreamSource` and `PutStreamOptions` are the types for writing an adapter. Their shapes and the guarantees the store adds around a backend: [Adapters](adapters.md#write-your-own-adapter).
@@ -377,7 +401,7 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 
 `@clockgrove/grovestore/core` is the entry for runtimes with no disk. Under the `workerd` condition, `@clockgrove/grovestore` resolves to it too, so Wrangler needs no alias. Node keeps the full entry. The core needs the Workers `nodejs_compat` flag, because it uses `node:crypto` for SHA-256. It never loads `node:fs` or `node:fs/promises`.
 
-It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
+It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `openFiles`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
 
 `openBlobStore` and `new StoreRegistry()` register `https`, `memory` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`. `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call. `put` of a stream fails `unsupported` too (see [Put sources](#put-sources)). `put` of any other source, `putStream`, `blob`, `readonly`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
 
