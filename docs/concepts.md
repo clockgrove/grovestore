@@ -403,6 +403,37 @@ The link signs three conditions. What each service does with them differs:
 
 Confirm the bytes before you use them. When your app learns the browser finished, read the blob with a verified read: `store.get(hash)`, or for a large blob drain `store.getStream(hash)`, which errors `hash_mismatch` at its end. On `hash_mismatch`, call `store.remove(hash)` so the key is free again. Until the read passes, treat the upload as unverified, for example by keeping your record of it pending. On a service that enforces SHA-256 the read still guards against a misconfiguration. `stat(hash)` confirms the blob is present and its size cheaply, but not its bytes. A runnable program: [Let a browser upload a blob](recipes.md#let-a-browser-upload-a-blob).
 
+## Combine stores
+
+Three builders make one store out of stores your app has already opened. Each returns a `StoreAdapter`; pass it to `openBlobStore` in `adapters` and open its scheme. The options are in the [reference](reference.md#combined-stores).
+
+- A fallback store (`createFallbackAdapter`) reads from the first store and moves on to the next when a store lacks the blob, cannot be reached or holds a damaged copy. A write goes to every store, or to the first and then the others.
+- A cache store (`createCacheAdapter`) keeps recent blobs from an origin in a cache store, typically a `file:` folder, within a size limit. The origin holds every blob.
+- A tiered store (`createTieredAdapter`) sends each written blob to one of two stores, by size or by a rule, and reads from either.
+
+Every read is still checked against its hash. A damaged copy in a fallback or cache store is skipped and the next store answers; it is never served. `describe()` joins the stores' identities with `+` and reports each operation as what the stores together can do, and `share` and `upload` as `unsupported`.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { createFallbackAdapter, openBlobStore } from "@clockgrove/grovestore";
+
+const main = await openBlobStore(pathToFileURL("main").href);
+const copy = await openBlobStore(pathToFileURL("copy").href);
+const hash = await copy.put("only in the copy");
+
+const adapter = createFallbackAdapter({ stores: [main, copy] });
+const combined = await openBlobStore("fallback:", { adapters: [adapter] });
+console.log(await main.has(hash)); // false
+console.log(new TextDecoder().decode(await combined.get(hash))); // only in the copy
+console.log((await combined.describe()).operations.share.state); // unsupported
+```
+
+### Listing
+
+A combined store lists its entries from the main store, not from a copy, unless the app sets `olderList: true`. A copy can lag behind the main store, so its list may miss new blobs or still show blobs that were removed. A sweep built on such a list would remove blobs still in use, and a pass that looks for what changed would skip new ones. So when the main store cannot list, a fallback store throws its error. With `olderList: true` the app accepts the next store's list, which may be older.
+
+A cache folder holds only some blobs, so a cache store always lists from its origin. A tiered store keeps each blob in one of its stores, so it lists both stores, merged, with each hash once.
+
 ## describe(): what this store lets you do
 
 `describe()` reports who the store acts as and the state of each operation, so an app can hide an upload button the caller cannot use.
