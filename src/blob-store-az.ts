@@ -309,6 +309,8 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
       if (expiry !== undefined && !Number.isFinite(expiry)) throw invalid();
       checkExpiry("open");
       const blob = (hash: string) => client.getBlockBlobClient(`${prefix}/${hash}`);
+      const metadataRoot = `${prefix.slice(0, -"sha256".length)}metadata/`;
+      const recordBlob = (key: string) => client.getBlockBlobClient(`${metadataRoot}${key}`);
       function mapError(operation: string, signal: AbortSignal | undefined, error: unknown): never {
         if (signal?.aborted) throw signal.reason;
         if (idleCause(error))
@@ -677,6 +679,54 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             }
             return { status: "removed" };
           }),
+        records: {
+          put: (key, bytes, { signal } = {}) =>
+            run("put", signal, async () => {
+              await recordBlob(key).upload(bytes as Uint8Array<ArrayBuffer>, bytes.byteLength, {
+                abortSignal: signal,
+              });
+            }),
+          get: (key, { signal } = {}) =>
+            run("get", signal, async () => {
+              try {
+                const { readableStreamBody } = await recordBlob(key).download(0, undefined, {
+                  abortSignal: signal,
+                });
+                if (!readableStreamBody) throw fail("unavailable", "get");
+                return await collect(webBody(readableStreamBody, signal));
+              } catch (error) {
+                if (sdk.isRestError(error) && error.statusCode === 404) return undefined;
+                throw error;
+              }
+            }),
+          list: (keyPrefix, { cursor, after, limit, signal } = {}) =>
+            run("list", signal, async () => {
+              const from = after === undefined ? undefined : `${metadataRoot}${after}`;
+              const pages = client
+                .listBlobsFlat({
+                  prefix: `${metadataRoot}${keyPrefix}`,
+                  ...(cursor === undefined && from !== undefined ? { startFrom: from } : {}),
+                })
+                .byPage({
+                  maxPageSize: Math.max(1, Math.min(limit ?? 1000, 1000)),
+                  ...(cursor ? { continuationToken: cursor } : {}),
+                });
+              const { value } = await pages[Symbol.asyncIterator]().next();
+              const keys = (value?.segment.blobItems ?? [])
+                .map((item: { name: string }) => item.name)
+                .filter((name: string) => name !== from && name.startsWith(metadataRoot))
+                .map((name: string) => name.slice(metadataRoot.length));
+              const next = value?.continuationToken;
+              return next ? { keys, cursor: next } : { keys };
+            }),
+          remove: (key, { signal } = {}) =>
+            run("remove", signal, async () => {
+              await recordBlob(key).deleteIfExists({
+                deleteSnapshots: "include",
+                abortSignal: signal,
+              });
+            }),
+        },
         getStream,
         getRange,
         async get(hash, options) {

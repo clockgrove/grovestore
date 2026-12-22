@@ -187,6 +187,13 @@ export async function azStub(
           const data = Buffer.concat(parts);
           staged.set(url.searchParams.get("blockid") ?? "", await save(data));
           state.received += data.length;
+        } else if (!url.searchParams.get("comp") && headers.get("x-ms-blob-type") === "BlockBlob") {
+          const parts: Buffer[] = [];
+          for await (const part of body as AsyncIterable<Buffer>) parts.push(Buffer.from(part));
+          const data = Buffer.concat(parts);
+          objects.set(key, [await save(data)]);
+          stamp(key);
+          state.received += data.length;
         } else {
           if (state.onCommit?.(state.auth)) {
             if (state.authenticationErrorDetail)
