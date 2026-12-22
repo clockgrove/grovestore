@@ -77,6 +77,8 @@ function checkEndpoint(endpoint: string) {
   }
 }
 
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+
 function parseUri(uri: URL) {
   const account = uri.hostname;
   const path = uri.pathname;
@@ -96,13 +98,18 @@ function parseUri(uri: URL) {
     throw new StoreError("invalid_input", "Expected az://account/container[/prefix]");
   }
   for (const key of uri.searchParams.keys()) {
-    if (key !== "endpoint") {
+    if (key !== "endpoint" && key !== "cacheControl") {
       throw new StoreError(
         "invalid_input",
-        `An az store URI takes the option endpoint, not ${key}: az://account/container[/prefix]?endpoint=<url>`,
+        `An az store URI takes the options endpoint and cacheControl, not ${key}: az://account/container[/prefix]?endpoint=<url>&cacheControl=immutable`,
       );
     }
   }
+  const cacheControlOption = uri.searchParams.get("cacheControl");
+  if (cacheControlOption !== null && cacheControlOption !== "immutable") {
+    throw new StoreError("invalid_input", "The cacheControl option accepts only immutable");
+  }
+  const cacheControl = cacheControlOption === null ? undefined : IMMUTABLE_CACHE_CONTROL;
   const endpoint = uri.searchParams.get("endpoint") ?? undefined;
   if (endpoint !== undefined) checkEndpoint(endpoint);
   try {
@@ -110,6 +117,7 @@ function parseUri(uri: URL) {
       account,
       container,
       endpoint,
+      cacheControl,
       prefix: [...prefix.map(decodeURIComponent), "sha256"].join("/"),
     };
   } catch {
@@ -139,7 +147,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
   return {
     scheme: "az",
     async open(uri, context) {
-      const { account, container, prefix, endpoint: named } = parseUri(uri);
+      const { account, container, prefix, endpoint: named, cacheControl } = parseUri(uri);
       const sdk = await import("@azure/storage-blob").catch(missing(SDK_PACKAGES.az.base[0]));
       const store = uri.href;
       const accepts: ("accountKey" | "sas" | "identity")[] = ["accountKey", "sas", "identity"];
@@ -489,6 +497,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
               await blob(hash).uploadStream(body, BLOCK_BYTES, 2, {
                 abortSignal: signal,
                 conditions: { ifNoneMatch: "*" },
+                ...(cacheControl && { blobHTTPHeaders: { blobCacheControl: cacheControl } }),
               });
               return false;
             } catch (error) {
