@@ -91,8 +91,8 @@ export interface FileStore {
 }
 
 const NO_EXPIRY = "zzzzzzzzz";
-const TID = /^[0-9a-z]{9}-[0-9a-z]{16}$/;
-const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
+export const TID = /^[0-9a-z]{9}-[0-9a-z]{16}$/;
+export const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
 const HEX_BOUND = /^[0-9a-f]{0,64}$/;
 const DAY_MS = 86_400_000;
 const encoder = new TextEncoder();
@@ -143,7 +143,7 @@ const entryKey = ({ tid, encoded }: ParsedId): string =>
 const expOf = (expiresAt: Date | undefined): string =>
   expiresAt === undefined ? NO_EXPIRY : expiresAt.getTime().toString(36).padStart(9, "0");
 
-const markerKey = (hash: string, expiresAt: Date | undefined, id: string): string =>
+export const markerKey = (hash: string, expiresAt: Date | undefined, id: string): string =>
   `hashes/${hash}/${expOf(expiresAt)}/${id}`;
 
 interface Marker {
@@ -153,7 +153,7 @@ interface Marker {
   key: string;
 }
 
-function parseMarker(key: string): Marker | undefined {
+export function parseMarker(key: string): Marker | undefined {
   const match = /^hashes\/([0-9a-f]{64})\/([0-9a-z]{9})\/(.+)$/.exec(key);
   if (!match) return undefined;
   try {
@@ -199,7 +199,7 @@ function knownSize(source: PutSource): number | undefined {
   return undefined;
 }
 
-function entryFrom(bytes: Uint8Array): FileEntry {
+export function entryFrom(bytes: Uint8Array): FileEntry {
   const raw = JSON.parse(decoder.decode(bytes)) as Record<string, unknown>;
   const entry: FileEntry = {
     id: raw.id as string,

@@ -34,6 +34,8 @@ export { createR2Adapter } from "./blob-store-r2.ts";
 export type { R2BucketBinding } from "./blob-store-r2.ts";
 export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
 export { openFiles } from "./blob-store-files.ts";
+export { syncStores } from "./blob-store-sync.ts";
+export type { SyncOptions, SyncPlan, SyncResult } from "./blob-store-sync.ts";
 export type {
   EraseOptions,
   EraseResult,
