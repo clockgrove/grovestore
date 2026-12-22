@@ -133,6 +133,10 @@ console.log((await Array.fromAsync(files.find({ pattern: "logs/*/app.txt" }))).l
 console.log((await Array.fromAsync(files.find({ pattern: "logs/????/db.txt" }))).length); // 1
 ```
 
+### Bring in files already in the bucket
+
+`files.importOriginals({ prefix })` makes an entry, named after its key, for each object already in the store's bucket, container or folder, without uploading it again. Keys count from the root of the bucket, not from the store's prefix. Keys under the store's own areas (`sha256/`, `metadata/`, parts and temporary files) are never brought in, and the originals are never changed or removed. Each original is read once to hash it and then copied inside the store to the blob under its hash; if it changed between the read and the copy, it is reported `changed` and no entry names it. The call can report what it would do first (`dryRun`), runs several originals at once with flat memory, and a rerun after an interruption skips the finished ones. `file`, `s3`, `az` and `gs` offer it. Walk-through: [Bring in a bucket's files by name](recipes.md#bring-in-a-buckets-files-by-name); options and findings: [Files with names](reference.md#files-with-names).
+
 ### Erase a file
 
 `erase` keeps a file written in the last day unless you tell it otherwise. It always removes the entry, but deletes the file only when no other entry uses it and the file was not written within `keepWrittenWithinMs` (default 86 400 000, one day). To erase at once, pass `keepWrittenWithinMs: 0`.
@@ -191,6 +195,16 @@ Requests per call, where a page is up to 1000 keys:
 | `erase`          | 5 as `remove`, plus 1 listing and 1 conditional delete (kept if written within `keepWrittenWithinMs`) |
 | `put`            | the blob put and 2 writes (and `remove`'s 5 with `replaces`)                                          |
 | `sweep`          | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal              |
+
+One import costs, per original:
+
+- a listing request per 1000 keys, shared by those keys;
+- one record read, or two for a key already finished (the import record and its entry);
+- one full read of its bytes, which is the download or egress, to hash them;
+- one copy inside the store, with no upload, billed as a write or copy request: on `s3` a HEAD as well, on `az` the copy and two property writes, on `gs` a metadata read;
+- three small record writes: the marker, the import record and the entry.
+
+Each file is held twice, the original and the blob under `sha256/`, until you remove the originals, plus the small records. A dry run costs the listing and the record reads only.
 
 `find` by prefix or pattern lists everything under the literal prefix before the first wildcard, so give it a long one. When the last part of that prefix could begin a device name (`a`, `co`, `lpt1`), it is two listings, one for each encoded form. A store of 10 million entries and files takes about 20,000 list requests per full sweep.
 
