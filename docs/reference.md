@@ -17,6 +17,7 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 - [Keeping two stores in step](#keeping-two-stores-in-step)
 - [Credential types](#credential-types)
 - [serveStore](#servestore)
+- [Browser client](#browser-client)
 - [Adapter types](#adapter-types)
 - [Built-in adapters](#built-in-adapters)
 - [Combined stores](#combined-stores)
@@ -633,21 +634,23 @@ Adapters keep records through an optional `records` member of the backend, with 
 | `disposition`      | `"attachment"` (default) or `"inline"` for downloads                                                                                  |
 | `uploadSecret`     | A string or `Uint8Array` of at least 32 bytes that signs completion tokens; direct uploads need it                                    |
 | `uploadExpiresInS` | How long an upload link lasts, in seconds; a positive integer, default 900                                                            |
+| `reuseStored`      | `true` lets `POST <name>?stored` link bytes the store already holds to a name; default `false`, which answers 501 `no_reuse`          |
 | `onError`          | Called with the original error of every store failure and every 5xx answer; an error it throws is ignored                             |
 
 ### Routes
 
 A path under `basePath` is a name (files) or a hash (blobs), split on `/` and percent-decoded; a bad encoding fails 400 `bad_encoding`.
 
-| Request                      | Does                                                                                                                                                                    | Success                                                 |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `GET <name>`, `HEAD <name>`  | Download; files read the newest entry of the name. A compressed entry downloads as its original bytes, with the original's hash as `ETag` and its size, whole: no range | 200, 206 for a range, 304                               |
-| `GET <base>/?prefix=&limit=` | List files (`{ entries, truncated }`, entries are `FileEntry`) or hashes (`{ hash }`); `limit` is 1 to 1000, default 1000                                               | 200                                                     |
-| `PUT <name>`                 | Upload the body. A blob store needs `Content-Length` (else 411 `length_required`) and checks the hash in the path; files take `Content-Type` as the entry's type        | 201 with the `FileEntry`, or `{ hash, size }` for blobs |
-| `DELETE <name>`              | Remove: `{ removed }`, the count of entries removed (files) or a boolean (blobs)                                                                                        | 200                                                     |
-| `POST <name>?upload`         | Start a direct upload ([below](#direct-uploads))                                                                                                                        | 200                                                     |
-| `POST <name>?complete`       | Finish a direct upload                                                                                                                                                  | 201 (files) or 200 (blobs)                              |
-| `OPTIONS`                    | Answers 204 for a listed origin; otherwise 405                                                                                                                          | 204                                                     |
+| Request                      | Does                                                                                                                                                                                | Success                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `GET <name>`, `HEAD <name>`  | Download; files read the newest entry of the name. A compressed entry downloads as its original bytes, with the original's hash as `ETag` and its size, whole: no range             | 200, 206 for a range, 304                                   |
+| `GET <base>/?prefix=&limit=` | List files (`{ entries, truncated }`, entries are `FileEntry`) or hashes (`{ hash }`); `limit` is 1 to 1000, default 1000                                                           | 200                                                         |
+| `PUT <name>`                 | Upload the body. A blob store needs `Content-Length` (else 411 `length_required`) and checks the hash in the path; files take `Content-Type` as the entry's type                    | 201 with the `FileEntry`, or `{ hash, size }` for blobs     |
+| `DELETE <name>`              | Remove: `{ removed }`, the count of entries removed (files) or a boolean (blobs)                                                                                                    | 200                                                         |
+| `POST <name>?upload`         | Start a direct upload ([below](#direct-uploads))                                                                                                                                    | 200                                                         |
+| `POST <name>?complete`       | Finish a direct upload                                                                                                                                                              | 201 (files) or 200 (blobs)                                  |
+| `POST <name>?stored`         | Link bytes the store holds: JSON `{ hash, size, contentType? }`, authorized as `put`. Needs `reuseStored`; fails 404 `not_found` when the store does not hold the hash at that size | 201 with the `FileEntry`, or 200 `{ hash, size }` for blobs |
+| `OPTIONS`                    | Answers 204 for a listed origin; otherwise 405                                                                                                                                      | 204                                                         |
 
 Any other method or `POST` form fails 405 `method_not_allowed` with an `allow` header.
 
@@ -690,7 +693,7 @@ An error answer is JSON, `{ "error": { "kind", "reason"? } }`, with `cache-contr
 | 416    | `invalid_input`                                                | Reason `range_not_satisfiable`                                                                                                 |
 | 422    | `hash_mismatch`                                                | The bytes do not match the hash                                                                                                |
 | 500    | `internal`, `unknown_scheme`                                   | An error that is not a store error, or an unknown scheme                                                                       |
-| 501    | `unsupported`                                                  | The store cannot do it; reasons `no_upload_link`, `already_stored`                                                             |
+| 501    | `unsupported`                                                  | The store cannot do it; reasons `no_upload_link`, `already_stored`, `no_reuse`                                                 |
 | 502    | `unauthenticated`, `forbidden`, `credential_failed`, `expired` | The handler's own credential to the store failed                                                                               |
 | 503    | `unavailable`                                                  | The store could not be reached                                                                                                 |
 
@@ -699,6 +702,54 @@ An error answer is JSON, `{ "error": { "kind", "reason"? } }`, with `cache-contr
 On a store with `uploadLink` and with `uploadSecret` set, `POST <name>?upload` takes JSON `{ hash?, size, contentType? }` (`hash` is required for files and is the path for blobs). It asks `authorize` for a `put` with that size and type, then answers `{ link: { url, method, headers, expiresAt }, token }`. The caller sends the bytes to `link.url` with `link.headers`, then `POST <name>?complete` with `{ token }`. The token is signed, names the path, hash, size and type, and is good until the link and an hour more have passed; another path or a bad signature fails 403 `bad_token`. Completion asks `authorize` again, checks the stored size and reads the blob to check its hash; a mismatch fails 422 `hash_mismatch` and records nothing. Over a `withRules` store both steps also apply its rules ([Direct uploads under rules](#direct-uploads-under-rules)). The blob is removed only when its bytes fail their own hash and no file entry points at it; a valid blob of another size, or a corrupt one an entry already references, is kept, and only a match records the file entry. Without `uploadSecret`, without `uploadLink` on the store, or for a blob the store already holds, `?upload` fails 501 `unsupported`; send the file with `PUT`.
 
 On a runtime without local files (the core on Workers), a file upload is held in memory up to `maxSize` before it is stored.
+
+## Browser client
+
+`@clockgrove/grovestore/browser` is the client for the routes `serveStore` answers. It runs in a page, bundles no store and no adapter, and needs no framework. Recipe: [Upload and show files from a browser](recipes.md#upload-and-show-files-from-a-browser). Minified and gzipped, the `browser` entry point bundles to at most 5.5 kB; the `react`, `vue` and `svelte` entry points add about 0.2 kB to that, their framework not counted. `test/browser.test.ts` measures both.
+
+`createFileClient(options: FileClientOptions): FileClient`:
+
+| Option      | Meaning                                                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `baseUrl`   | Required. The route `serveStore` sits under, such as `"/files"`; a relative one resolves against `location.href`                     |
+| `fetch`     | The `fetch` to use; default the global one. With the default in a browser, an upload goes through `XMLHttpRequest` for byte progress |
+| `headers`   | `HeadersInit`, or a function returning one (or a promise of one), called for every request, for a token                              |
+| `worker`    | Hash in a Web Worker when the browser has one; default `true`. Without one, hashing runs on the calling thread                       |
+| `chunkSize` | Bytes hashed per slice; default 4 MiB                                                                                                |
+
+| Method                                 | Does                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hash(file, { signal?, onProgress? })` | The SHA-256 of a `Blob` or `File` as 64 lowercase hex characters, a slice at a time                                                                                                                                                                                                                                                    |
+| `upload(file, options?)`               | Hashes the file, asks `POST <name>?stored` unless `reuse` is `false`, and sends the bytes with `PUT <name>` when the server does not hold them (or answers 404, 405 or 501). Resolves `{ entry, hash, size, skipped }`; `skipped` is `true` when no bytes were sent. Fails `hash_mismatch` if the entry's hash differs from the file's |
+| `download(name, options?)`             | `GET <name>`, hashed as it arrives and checked against `options.hash` or the answer's `ETag`; resolves `{ blob, hash, size, contentType }`. A mismatch fails `hash_mismatch`; no hash to check against fails `invalid_input`                                                                                                           |
+| `list({ prefix?, limit?, signal? })`   | `GET <base>/?prefix=&limit=`; resolves `{ entries, truncated }`                                                                                                                                                                                                                                                                        |
+| `remove(name, { signal? })`            | `DELETE <name>`; resolves the count of entries removed                                                                                                                                                                                                                                                                                 |
+
+`UploadOptions` is `{ name?, contentType?, signal?, onProgress?, reuse? }`. `name` defaults to a `File`'s name, and an upload without one fails `invalid_input`. `contentType` defaults to the file's type. `DownloadOptions` is `{ signal?, onProgress?, hash? }`.
+
+`hashFile(file, { signal?, onProgress?, worker?, chunkSize? }): Promise<string>` is the same hashing without a client.
+
+`TransferProgress` is `{ phase: "hash" | "upload" | "download", loaded: number, total?: number }`, in bytes. An upload reports its `hash` phase first, then `upload`; a skipped upload reports one `upload` event with `loaded` equal to `total`.
+
+### Errors
+
+Every failure is a `StoreError` (also exported, with `isStoreError` and `STORE_ERROR_KINDS`). An error answer takes the server's `kind` and carries `details.status` and, when the server gave one, `details.reason`. A server `internal` answer is not a `StoreErrorKind`, so it becomes `unavailable` with `details.kind: "internal"`. An answer without a readable error body takes its kind from the status: 404 `not_found`, 401 `unauthenticated`, 403 `forbidden`, other 4xx `invalid_input`, the rest `unavailable`. A network failure is `unavailable`. An abort rejects with the signal's reason.
+
+### Framework entry points
+
+Each entry point re-exports everything from `browser`. The framework is an optional peer dependency; install the one you use:
+
+- `react`: `npm install react@^19.3.1`
+- `vue`: `npm install vue@^3.5.48`
+- `svelte`: `npm install svelte@^5.63.0`
+
+| Entry                           | Exports                                                                                                                                                               | Peer             |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `@clockgrove/grovestore/react`  | `useFileTransfer(client)` returns `{ state, upload, download, cancel, reset }`; `useFileListing(client, { prefix?, limit? })` returns the listing state and `refresh` | `react@^19.3.1`  |
+| `@clockgrove/grovestore/vue`    | The same two functions, with `state` a read-only ref; stopping the effect scope cancels the transfer                                                                  | `vue@^3.5.48`    |
+| `@clockgrove/grovestore/svelte` | `fileTransfer(client)`, a store of the transfer with `upload`, `download`, `cancel` and `reset`; `fileListing(client, options?)`, a store with `refresh`              | `svelte@^5.63.0` |
+
+`createTransfer(client)` and `createFileListing(client, options?)` are the framework-free state they share, exported from `browser`. A `Transfer` has `getState()`, `subscribe(listener)` (returns an unsubscribe function), `upload`, `download`, `cancel()` and `reset()`; its `upload` and `download` never reject and resolve `undefined` on failure or cancel. `TransferState` is `{ status, progress?, upload?, download?, error? }`, where `status` is `idle`, `hashing`, `uploading`, `downloading`, `done`, `error` or `cancelled`. A new transfer cancels the one running. A `FileListing` has `getState()` (`{ entries, truncated, loading, error? }`), `subscribe` and `refresh()`.
 
 ## Adapter types
 
