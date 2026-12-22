@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdir, readdir } from "node:fs/promises";
+import { appendFile, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -388,6 +388,40 @@ describe("putStreamUnhashed", () => {
     assert.deepEqual(await readdir(missing), []);
   });
 
+  it("a temporary file that changed before the send fails hash_mismatch and stores nothing", async () => {
+    const temp = await fresh();
+    const stored = new Map<string, Uint8Array>();
+    const adapter: StoreAdapter = {
+      scheme: "mem",
+      open: () => ({
+        describe: async () => ({ identity: "mem", auth: "none" }),
+        get: async (hash) => {
+          const bytes = stored.get(hash);
+          if (!bytes) throw new StoreError("not_found", "absent");
+          return bytes;
+        },
+        has: async (hash) => stored.has(hash),
+        put: async (hash, bytes) => {
+          stored.set(hash, bytes);
+        },
+      }),
+    };
+    const store = await new StoreRegistry({ builtIns: false })
+      .registerAdapter(adapter)
+      .open("mem://x");
+    const { stream } = source([new TextEncoder().encode("hello")], async (controller) => {
+      const [name] = await readdir(temp);
+      await appendFile(join(temp, name ?? ""), "!");
+      controller.close();
+    });
+    await assert.rejects(
+      store.putStreamUnhashed(stream, { tempDir: temp }),
+      kindOf("hash_mismatch"),
+    );
+    assert.equal(stored.size, 0);
+    assert.deepEqual(await readdir(temp), []);
+  });
+
   it("rejects an invalid maxSize or tempDir before reading the stream", async () => {
     const store = await open(await fresh());
     const bad: Record<string, unknown>[] = [
@@ -425,5 +459,40 @@ describe("putStreamUnhashed", () => {
       store.putStreamUnhashed(chunked(data(10), 5), { tempDir: await fresh() }),
       kindOf("unsupported"),
     );
+  });
+
+  it("a backend that reads the source twice restarts the write from the start", async () => {
+    const stored = new Map<string, Uint8Array>();
+    let calls = 0;
+    const adapter: StoreAdapter = {
+      scheme: "twice",
+      open: () => ({
+        describe: async () => ({ identity: "twice", auth: "none" }),
+        get: async (hash) => {
+          const bytes = stored.get(hash);
+          if (!bytes) throw new StoreError("not_found", "absent");
+          return bytes;
+        },
+        has: async (hash) => stored.has(hash),
+        putStream: async (hash, source) => {
+          calls++;
+          // The first attempt reads part of the stream and gives up, as s3 does after a 409.
+          const first = source().getReader();
+          await first.read();
+          await first.cancel();
+          const chunks: Uint8Array[] = [];
+          for await (const chunk of source()) chunks.push(chunk);
+          stored.set(hash, Buffer.concat(chunks));
+        },
+      }),
+    };
+    const store = await new StoreRegistry({ builtIns: false })
+      .registerAdapter(adapter)
+      .open("twice://x");
+    const bytes = data(100_000);
+    const result = await store.putStreamUnhashed(chunked(bytes, 1000), { tempDir: await fresh() });
+    assert.deepEqual(result, { hash: sha(bytes), size: bytes.length });
+    assert.equal(calls, 1);
+    assert.deepEqual(new Uint8Array(stored.get(sha(bytes)) ?? []), bytes);
   });
 });

@@ -12,14 +12,14 @@ import type {
   StoreOperation,
   StreamSource,
   Versioning,
-} from "./blob-store.ts";
+} from "./blob-store-core.ts";
 import {
   ABORT_SETTLE_MS,
   checkRemoveCondition,
   DEFAULT_IDLE_TIMEOUT_MS,
   drain,
   StoreError,
-} from "./blob-store.ts";
+} from "./blob-store-core.ts";
 
 import { SDK_PACKAGES, installCommand } from "./sdk.ts";
 

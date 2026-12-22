@@ -178,6 +178,8 @@ GroveStore is a library in your process. It has no server and sends no telemetry
 - An `az` store sends blob requests to the container at `https://<account>.blob.core.windows.net`. A share link is signed locally with an account key; with an identity, the store first requests a user delegation key from the account.
 - A `gs` store sends object requests to the named bucket through the Google Cloud Storage API.
 
+In Cloudflare Workers and other runtimes with no file system, the [core entry](docs/reference.md#runtimes-without-a-file-system) loads no file modules and opens no folder.
+
 For authentication, cloud SDKs may contact identity services to obtain or refresh credentials. With a [profile or platform identity](docs/concepts.md#profiles-and-platform-identities), they can also read local settings and environment variables.
 
 ## Requirements
@@ -185,6 +187,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 - Node 26 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
 - No runtime dependencies. The AWS, Azure and Google Cloud SDKs are optional peer dependencies. Each loads only when its adapter opens a store.
 - ESM only, with its own type declarations.
+- Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `s3` and the adapters you pass; `putFile` and `getFile` fail `unsupported`. See [Runtimes without a file system](docs/reference.md#runtimes-without-a-file-system).
 
 Of the maintained Node lines (22, 24 and 26), 26 is the oldest on which the whole test suite passes, so `engines` names `node >=26`.
 
