@@ -4,6 +4,7 @@ import { azAdapter as azure } from "./blob-store-az.ts";
 import { gsAdapter as google } from "./blob-store-gs.ts";
 
 export {
+  DEFAULT_IDLE_TIMEOUT_MS,
   isStoreError,
   openBlobStore,
   STORE_ERROR_KINDS,
@@ -15,6 +16,7 @@ export type {
   AdapterContext,
   AuthKind,
   BlobStore,
+  CallOptions,
   CredentialAnswer,
   CredentialKind,
   CredentialRequest,

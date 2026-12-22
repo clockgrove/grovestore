@@ -29,7 +29,7 @@ export const STORE_ERROR_KINDS = [
 ] as const;
 export type StoreErrorKind = (typeof STORE_ERROR_KINDS)[number];
 
-/** Every failure of a store call is one of these. */
+/** Every failure of a store call is one of these, except an abort: a call whose `signal` aborted rejects with the signal's reason instead. */
 export class StoreError extends Error {
   readonly kind: StoreErrorKind;
   readonly details: Record<string, unknown>;
@@ -71,7 +71,15 @@ export interface StoreDescription {
   versioning?: Versioning;
 }
 
-export interface ShareOptions {
+/** Taken last by every store method; aborting `signal` rejects the call with its reason. */
+export interface CallOptions {
+  signal?: AbortSignal;
+}
+
+/** How long, in milliseconds, a request may send and receive no bytes before it fails when no `idleTimeoutMs` is given. */
+export const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
+
+export interface ShareOptions extends CallOptions {
   /** How long the link should last, in seconds: a positive safe integer. */
   expiresInS: number;
 }
@@ -86,7 +94,7 @@ export interface SharedLink {
   limitedBy?: "credential";
 }
 
-export interface PutStreamOptions {
+export interface PutStreamOptions extends CallOptions {
   /** The exact number of bytes the stream carries. */
   size: number;
 }
@@ -149,10 +157,10 @@ export function checkRemoveCondition(
 /** What callers use. */
 export interface BlobStore {
   readonly uri: string;
-  describe(): Promise<StoreDescription>;
-  put(bytes: Uint8Array): Promise<string>;
-  get(hash: string): Promise<Uint8Array>;
-  has(hash: string): Promise<boolean>;
+  describe(options?: CallOptions): Promise<StoreDescription>;
+  put(bytes: Uint8Array, options?: CallOptions): Promise<string>;
+  get(hash: string, options?: CallOptions): Promise<Uint8Array>;
+  has(hash: string, options?: CallOptions): Promise<boolean>;
   /** Hashes while it sends; a stream that differs from `hash` or `size` fails hash_mismatch and leaves nothing under the key. */
   putStream(
     hash: string,
@@ -160,40 +168,40 @@ export interface BlobStore {
     options: PutStreamOptions,
   ): Promise<string>;
   /** The stream errors hash_mismatch at its end when the bytes differ from `hash`. */
-  getStream(hash: string): Promise<ReadableStream<Uint8Array>>;
+  getStream(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
   /** Reads the file, stores it and returns its hash. */
-  putFile(path: string): Promise<string>;
+  putFile(path: string, options?: CallOptions): Promise<string>;
   /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
-  getFile(hash: string, path: string): Promise<void>;
-  list?(): AsyncIterable<string>;
-  listEntries?(): AsyncIterable<StoreEntry>;
-  removeIf?(hash: string, condition: RemoveCondition): Promise<RemoveResult>;
-  remove?(hash: string): Promise<boolean>;
+  getFile(hash: string, path: string, options?: CallOptions): Promise<void>;
+  list?(options?: CallOptions): AsyncIterable<string>;
+  listEntries?(options?: CallOptions): AsyncIterable<StoreEntry>;
+  removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
+  remove?(hash: string, options?: CallOptions): Promise<boolean>;
   share?(hash: string, options: ShareOptions): Promise<SharedLink>;
 }
 
 /** What an adapter returns from open(); the registry wraps it into a BlobStore. */
 export interface StoreBackend {
-  describe(): Promise<{
+  describe(options?: CallOptions): Promise<{
     identity: string;
     auth: AuthKind;
     expiresAt?: Date;
     operations?: Partial<Record<StoreOperation, OperationReport>>;
     versioning?: Versioning;
   }>;
-  get(hash: string): Promise<Uint8Array>;
-  has(hash: string): Promise<boolean>;
-  put?(hash: string, bytes: Uint8Array): Promise<void>;
+  get(hash: string, options?: CallOptions): Promise<Uint8Array>;
+  has(hash: string, options?: CallOptions): Promise<boolean>;
+  put?(hash: string, bytes: Uint8Array, options?: CallOptions): Promise<void>;
   /** The streams `source` returns are already verified by the registry: they error (hash_mismatch) at their end,
    * holding back their last chunk until the hash and size check out, so a write that ends cleanly is the right bytes.
    * The backend must make nothing visible under the key unless the stream ended cleanly. */
   putStream?(hash: string, source: StreamSource, options: PutStreamOptions): Promise<void>;
   /** The registry verifies the hash at the end of the stream. */
-  getStream?(hash: string): Promise<ReadableStream<Uint8Array>>;
-  list?(): AsyncIterable<string>;
-  listEntries?(): AsyncIterable<StoreEntry>;
-  removeIf?(hash: string, condition: RemoveCondition): Promise<RemoveResult>;
-  remove?(hash: string): Promise<boolean>;
+  getStream?(hash: string, options?: CallOptions): Promise<ReadableStream<Uint8Array>>;
+  list?(options?: CallOptions): AsyncIterable<string>;
+  listEntries?(options?: CallOptions): AsyncIterable<StoreEntry>;
+  removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
+  remove?(hash: string, options?: CallOptions): Promise<boolean>;
   share?(hash: string, options: ShareOptions): Promise<SharedLink>;
   /** The longest link, in seconds, the backend can sign. */
   shareMaxExpiresInS?: number;
@@ -275,7 +283,9 @@ export interface AdapterContext {
   credential(
     request: Omit<CredentialRequest, "scheme" | "uri">,
   ): Promise<CredentialAnswer | undefined>;
+  /** The configured fetch fails a request that sends and receives no bytes for `idleTimeoutMs`. */
   fetch: typeof fetch;
+  idleTimeoutMs?: number;
 }
 
 export interface StoreAdapter {
@@ -286,12 +296,15 @@ export interface StoreAdapter {
 export interface StoreRegistryOptions {
   builtIns?: boolean;
   fetch?: typeof fetch;
+  /** Milliseconds a request may send and receive no bytes; a positive finite number, default DEFAULT_IDLE_TIMEOUT_MS. */
+  idleTimeoutMs?: number;
 }
 
 export interface OpenBlobStoreOptions {
   adapters?: StoreAdapter[];
   credentialSources?: CredentialSource[];
   fetch?: typeof fetch;
+  idleTimeoutMs?: number;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -317,6 +330,195 @@ async function guarded<T>(run: () => Promise<T>): Promise<T> {
   } catch (error) {
     throw wrapBackend(error);
   }
+}
+
+const noop = () => {};
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw signal.reason;
+}
+
+/** Rejects with the signal's reason as soon as it aborts, and swallows what `run` settles with later. */
+function raceAbort<T>(
+  signal: AbortSignal | undefined,
+  run: () => Promise<T>,
+  dispose?: (late: T) => void,
+): Promise<T> {
+  if (!signal) return run();
+  throwIfAborted(signal);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    let pending: Promise<T>;
+    try {
+      pending = run();
+    } catch (error) {
+      signal.removeEventListener("abort", onAbort);
+      reject(signal.aborted ? signal.reason : error);
+      return;
+    }
+    pending.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) {
+          reject(signal.reason);
+          dispose?.(value);
+        } else resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(signal.aborted ? signal.reason : error);
+      },
+    );
+  });
+}
+
+/** Waits for a write to settle: one the store committed anyway succeeds, any other failure of an aborted call is the abort. */
+async function settleWrite(
+  signal: AbortSignal | undefined,
+  run: () => Promise<void>,
+): Promise<void> {
+  throwIfAborted(signal);
+  try {
+    await run();
+  } catch (error) {
+    throw signal?.aborted ? signal.reason : error;
+  }
+}
+
+function checkIdleTimeout(ms: unknown): number {
+  if (ms === undefined) return DEFAULT_IDLE_TIMEOUT_MS;
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) {
+    throw new StoreError("invalid_input", "idleTimeoutMs is a positive finite number", {
+      details: { idleTimeoutMs: ms },
+    });
+  }
+  return ms;
+}
+
+/** Fails a request that sends and receives no bytes for `ms`; time the consumer spends not reading never counts. */
+function withIdleTimeout(base: typeof fetch, ms: number): typeof fetch {
+  return async (input, init) => {
+    const controller = new AbortController();
+    const linked: AbortSignal[] = [];
+    for (const signal of [init?.signal, input instanceof Request ? input.signal : undefined]) {
+      if (signal) linked.push(signal);
+    }
+    const forward = (event: Event) => controller.abort((event.target as AbortSignal).reason);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        controller.abort(
+          new StoreError("unavailable", `The store sent or took no bytes for ${ms} ms`, {
+            details: { timeoutMs: ms },
+          }),
+        );
+      }, ms);
+    };
+    const finish = () => {
+      stop();
+      for (const signal of linked) signal.removeEventListener("abort", forward);
+    };
+    for (const signal of linked) {
+      if (signal.aborted) {
+        controller.abort(signal.reason);
+        break;
+      }
+      signal.addEventListener("abort", forward, { once: true });
+    }
+
+    let requestInit = init;
+    const body = init?.body as unknown;
+    if (body instanceof ReadableStream) {
+      const reader = body.getReader();
+      requestInit = {
+        ...init,
+        body: new ReadableStream<Uint8Array>({
+          async pull(c) {
+            arm();
+            const result = await reader.read();
+            arm();
+            if (result.done) c.close();
+            else c.enqueue(result.value);
+          },
+          cancel: (reason) => reader.cancel(reason),
+        }),
+      };
+    } else if (
+      body &&
+      typeof (body as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
+    ) {
+      const iterable = body as AsyncIterable<unknown>;
+      requestInit = {
+        ...init,
+        body: (async function* () {
+          const iterator = iterable[Symbol.asyncIterator]();
+          try {
+            for (;;) {
+              arm();
+              const result = await iterator.next();
+              if (result.done) return;
+              arm();
+              yield result.value;
+            }
+          } finally {
+            await iterator.return?.();
+          }
+        })(),
+      } as RequestInit;
+    }
+
+    arm();
+    let response: Response;
+    try {
+      response = await raceAbort(controller.signal, () =>
+        base(input, { ...requestInit, signal: controller.signal }),
+      );
+    } catch (error) {
+      finish();
+      throw controller.signal.aborted ? controller.signal.reason : error;
+    }
+    stop();
+    if (!response.body) {
+      finish();
+      return response;
+    }
+    const reader = response.body.getReader();
+    const wrapped = new Response(
+      new ReadableStream<Uint8Array>({
+        async pull(c) {
+          arm();
+          let result: Awaited<ReturnType<typeof reader.read>>;
+          try {
+            result = await raceAbort(controller.signal, () => reader.read());
+          } catch (error) {
+            finish();
+            reader.cancel(error).catch(noop);
+            c.error(error);
+            return;
+          }
+          stop();
+          if (result.done) {
+            finish();
+            c.close();
+          } else c.enqueue(result.value);
+        },
+        cancel(reason) {
+          finish();
+          return reader.cancel(reason);
+        },
+      }),
+      { status: response.status, statusText: response.statusText, headers: response.headers },
+    );
+    Object.defineProperty(wrapped, "url", { value: response.url });
+    Object.defineProperty(wrapped, "redirected", { value: response.redirected });
+    return wrapped;
+  };
 }
 
 const publicUri = (uri: URL): string => {
@@ -398,22 +600,40 @@ function verified(
   hash: string,
   size?: number,
   failure: (error: unknown) => StoreError = wrapBackend,
+  signal?: AbortSignal,
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
   const digest = createHash("sha256");
   let count = 0;
   let held: Uint8Array | undefined;
+  let aborted = false;
+  let release = noop;
   return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (!signal) return;
+      const onAbort = () => {
+        aborted = true;
+        release();
+        reader.cancel(signal.reason).catch(noop);
+        controller.error(signal.reason);
+      };
+      release = () => signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    },
     async pull(controller) {
       for (;;) {
         let result: Awaited<ReturnType<typeof reader.read>>;
         try {
           result = await reader.read();
         } catch (error) {
-          controller.error(failure(error));
+          release();
+          if (!aborted) controller.error(failure(error));
           return;
         }
+        if (aborted) return;
         if (result.done) {
+          release();
           const actual = digest.digest("hex");
           if (actual !== hash || (size !== undefined && count !== size)) {
             controller.error(
@@ -437,13 +657,16 @@ function verified(
         }
       }
     },
-    cancel: (reason) => reader.cancel(reason),
+    cancel(reason) {
+      release();
+      return reader.cancel(reason);
+    },
   });
 }
 
-async function hashFile(path: string): Promise<string> {
+async function hashFile(path: string, signal?: AbortSignal): Promise<string> {
   const digest = createHash("sha256");
-  for await (const chunk of createReadStream(path)) digest.update(chunk as Uint8Array);
+  for await (const chunk of createReadStream(path, { signal })) digest.update(chunk as Uint8Array);
   return digest.digest("hex");
 }
 
@@ -486,22 +709,33 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
     }
   }
 
-  async function send(hash: string, source: StreamSource, size: number): Promise<void> {
-    const options = { size };
-    if (backend.putStream) {
-      const putStream = backend.putStream;
-      await learn("put", () => guarded(() => putStream.call(backend, hash, source, options)));
-      return;
-    }
-    const put = backend.put;
-    if (!put) return;
-    await learn("put", () => guarded(async () => put.call(backend, hash, await collect(source()))));
+  async function send(
+    hash: string,
+    source: StreamSource,
+    size: number,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const options = { size, signal };
+    await settleWrite(signal, async () => {
+      if (backend.putStream) {
+        const putStream = backend.putStream;
+        await learn("put", () => guarded(() => putStream.call(backend, hash, source, options)));
+        return;
+      }
+      const put = backend.put;
+      if (!put) return;
+      await learn("put", () =>
+        guarded(async () => put.call(backend, hash, await collect(source()), { signal })),
+      );
+    });
   }
 
   const store: BlobStore = {
     uri: shown,
-    async describe() {
-      const reported = await guarded(() => backend.describe());
+    async describe(options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
+      const reported = await raceAbort(signal, () => guarded(() => backend.describe({ signal })));
       const implemented: Record<StoreOperation, boolean> = {
         put: backend.put !== undefined || backend.putStream !== undefined,
         get: true,
@@ -532,7 +766,9 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         ...(reported.versioning === undefined ? {} : { versioning: reported.versioning }),
       };
     },
-    async put(bytes) {
+    async put(bytes, options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
       requireWrite();
       if (!(bytes instanceof Uint8Array)) {
         throw new StoreError("invalid_input", "put takes a Uint8Array", {
@@ -542,13 +778,25 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
       const hash = sha256(bytes);
       if (backend.put) {
         const put = backend.put;
-        await learn("put", () => guarded(() => put.call(backend, hash, bytes)));
+        await settleWrite(signal, () =>
+          learn("put", () => guarded(() => put.call(backend, hash, bytes, { signal }))),
+        );
       } else {
-        await send(hash, () => bytesStream(bytes), bytes.length);
+        await send(
+          hash,
+          () =>
+            signal
+              ? verified(bytesStream(bytes), hash, bytes.length, wrapBackend, signal)
+              : bytesStream(bytes),
+          bytes.length,
+          signal,
+        );
       }
       return hash;
     },
     async putStream(hash, stream, options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
       checkHash(hash);
       const size = options?.size;
       if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
@@ -572,31 +820,48 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
             });
           }
           used = true;
-          return verified(stream, hash, size, (error) =>
-            sourceFailure(error, { operation: "putStream", hash }),
+          return verified(
+            stream,
+            hash,
+            size,
+            (error) => sourceFailure(error, { operation: "putStream", hash }),
+            signal,
           );
         },
         size,
+        signal,
       );
       return hash;
     },
-    async getStream(hash) {
+    async getStream(hash, options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
       checkHash(hash);
-      const raw = await learn("get", () =>
-        guarded(async () =>
-          backend.getStream ? backend.getStream(hash) : bytesStream(await backend.get(hash)),
-        ),
+      const raw = await raceAbort(
+        signal,
+        () =>
+          learn("get", () =>
+            guarded(async () =>
+              backend.getStream
+                ? backend.getStream(hash, { signal })
+                : bytesStream(await backend.get(hash, { signal })),
+            ),
+          ),
+        (late) => late.cancel().catch(noop),
       );
-      return verified(raw, hash);
+      return verified(raw, hash, undefined, wrapBackend, signal);
     },
-    async putFile(path) {
+    async putFile(path, options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
       requireWrite();
       let size: number;
       let hash: string;
       try {
         size = (await stat(path)).size;
-        hash = await hashFile(path);
+        hash = await hashFile(path, signal);
       } catch (error) {
+        throwIfAborted(signal);
         throw new StoreError("invalid_input", "The file cannot be read", {
           details: { operation: "putFile", path },
           cause: error,
@@ -610,31 +875,43 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
             hash,
             size,
             (error) => sourceFailure(error, { operation: "putFile", hash, path }),
+            signal,
           ),
         size,
+        signal,
       );
       return hash;
     },
-    async getFile(hash, path) {
+    async getFile(hash, path, options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
       checkHash(hash);
       if (typeof path !== "string" || path === "") {
         throw new StoreError("invalid_input", "getFile takes a path", {
           details: { operation: "getFile", path },
         });
       }
-      const stream = await store.getStream(hash);
+      const stream = await store.getStream(hash, { signal });
       const temp = join(dirname(path), `.${randomUUID()}.tmp`);
+      const out = createWriteStream(temp, { flags: "wx" });
       try {
-        await pipeline(toNode(stream), createWriteStream(temp, { flags: "wx" }));
+        await pipeline(toNode(stream), out, { signal });
+        throwIfAborted(signal);
         await rename(temp, path);
       } catch (error) {
-        await rm(temp, { force: true }).catch(() => {});
+        if (!out.closed) await new Promise<void>((done) => out.once("close", () => done()));
+        await rm(temp, { force: true }).catch(noop);
+        throwIfAborted(signal);
         throw targetFailure(error, hash, path);
       }
     },
-    async get(hash) {
+    async get(hash, options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
       checkHash(hash);
-      const bytes = await learn("get", () => guarded(() => backend.get(hash)));
+      const bytes = await raceAbort(signal, () =>
+        learn("get", () => guarded(() => backend.get(hash, { signal }))),
+      );
       const actual = sha256(bytes);
       if (actual !== hash) {
         throw new StoreError("hash_mismatch", "The bytes read do not match the requested hash", {
@@ -643,40 +920,79 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
       }
       return bytes;
     },
-    async has(hash) {
+    async has(hash, options) {
+      const signal = options?.signal;
+      throwIfAborted(signal);
       checkHash(hash);
-      return learn("has", () => guarded(() => backend.has(hash)));
+      return raceAbort(signal, () =>
+        learn("has", () => guarded(() => backend.has(hash, { signal }))),
+      );
     },
   };
 
   const { list, listEntries, remove, removeIf, share } = backend;
-  function wrapList<T>(iterate: () => AsyncIterable<T>) {
-    return async function* () {
-      let first = true;
-      try {
-        for await (const entry of iterate.call(backend)) {
-          if (first) learned.list = { state: "allowed", learnedBy: "probe" };
-          first = false;
-          yield entry;
-        }
-        learned.list = { state: "allowed", learnedBy: "probe" };
-      } catch (error) {
-        const wrapped = wrapBackend(error);
-        if (wrapped instanceof StoreError && wrapped.kind === "forbidden") {
-          learned.list = { state: "denied", learnedBy: "probe" };
-        }
-        throw wrapped;
-      }
-    };
+  function wrapList<T>(iterate: (options?: CallOptions) => AsyncIterable<T>) {
+    return (options?: CallOptions): AsyncIterable<T> => ({
+      [Symbol.asyncIterator](): AsyncIterator<T> {
+        const signal = options?.signal;
+        let inner: AsyncIterator<T> | undefined;
+        let first = true;
+        let finished = false;
+        const closeInner = () => {
+          const open = inner;
+          inner = undefined;
+          return open?.return?.();
+        };
+        signal?.addEventListener("abort", () => void closeInner()?.catch(noop), { once: true });
+        return {
+          async next() {
+            if (finished) return { done: true, value: undefined };
+            try {
+              throwIfAborted(signal);
+              const current = (inner ??= iterate.call(backend, { signal })[Symbol.asyncIterator]());
+              const result = await raceAbort(signal, () => current.next());
+              if (result.done) {
+                finished = true;
+                learned.list = { state: "allowed", learnedBy: "probe" };
+                return { done: true, value: undefined };
+              }
+              if (first) learned.list = { state: "allowed", learnedBy: "probe" };
+              first = false;
+              return result;
+            } catch (error) {
+              finished = true;
+              if (signal?.aborted) {
+                void closeInner()?.catch(noop);
+                throw signal.reason;
+              }
+              const wrapped = wrapBackend(error);
+              if (wrapped.kind === "forbidden") {
+                learned.list = { state: "denied", learnedBy: "probe" };
+              }
+              throw wrapped;
+            }
+          },
+          async return() {
+            finished = true;
+            await closeInner();
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    });
   }
   if (list) store.list = wrapList(list);
   if (listEntries) store.listEntries = wrapList(listEntries);
   if (removeIf) {
-    store.removeIf = async (hash, condition) => {
+    store.removeIf = async (hash, condition, options) => {
+      const signal = options?.signal;
+      throwIfAborted(signal);
       checkHash(hash);
       const guard = checkedCondition(condition);
       try {
-        const result = await guarded(() => removeIf.call(backend, hash, guard));
+        const result = await raceAbort(signal, () =>
+          guarded(() => removeIf.call(backend, hash, guard, { signal })),
+        );
         // A kept result may have required only read access.
         if (result.status === "removed") learned.remove = { state: "allowed", learnedBy: "probe" };
         return result;
@@ -690,13 +1006,18 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
     };
   }
   if (remove) {
-    store.remove = async (hash) => {
+    store.remove = async (hash, options) => {
+      const signal = options?.signal;
+      throwIfAborted(signal);
       checkHash(hash);
-      return learn("remove", () => guarded(() => remove.call(backend, hash)));
+      return raceAbort(signal, () =>
+        learn("remove", () => guarded(() => remove.call(backend, hash, { signal }))),
+      );
     };
   }
   if (share) {
     store.share = async (hash, options) => {
+      throwIfAborted(options?.signal);
       checkHash(hash);
       const expiresInS = options?.expiresInS;
       if (typeof expiresInS !== "number" || !Number.isSafeInteger(expiresInS) || expiresInS < 1) {
@@ -714,7 +1035,9 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
           },
         );
       }
-      return learn("share", () => guarded(() => share.call(backend, hash, options)));
+      return raceAbort(options.signal, () =>
+        learn("share", () => guarded(() => share.call(backend, hash, options))),
+      );
     };
   }
   return store;
@@ -725,9 +1048,14 @@ export class StoreRegistry {
   readonly #adapters = new Map<string, StoreAdapter>();
   readonly #sources: CredentialSource[] = [];
   readonly #fetch: typeof fetch;
+  readonly #idleTimeoutMs: number;
 
   constructor(options: StoreRegistryOptions = {}) {
-    this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
+    this.#idleTimeoutMs = checkIdleTimeout(options.idleTimeoutMs);
+    this.#fetch = withIdleTimeout(
+      options.fetch ?? ((input, init) => fetch(input, init)),
+      this.#idleTimeoutMs,
+    );
     if (options.builtIns ?? true) {
       for (const adapter of builtInAdapters()) this.registerAdapter(adapter);
     }
@@ -781,6 +1109,7 @@ export class StoreRegistry {
         return answer;
       },
       fetch: this.#fetch,
+      idleTimeoutMs: this.#idleTimeoutMs,
     };
     let backend: StoreBackend;
     try {
@@ -824,8 +1153,14 @@ function publicUriText(text: string): string {
 }
 
 /** Opens a store by URI with the built-in adapters plus the ones given; needs no server. */
-export function openBlobStore(uri: string, options: OpenBlobStoreOptions = {}): Promise<BlobStore> {
-  const registry = new StoreRegistry(options.fetch ? { fetch: options.fetch } : {});
+export async function openBlobStore(
+  uri: string,
+  options: OpenBlobStoreOptions = {},
+): Promise<BlobStore> {
+  const registry = new StoreRegistry({
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+  });
   for (const adapter of options.adapters ?? []) registry.registerAdapter(adapter);
   for (const source of options.credentialSources ?? []) registry.registerCredentialSource(source);
   return registry.open(uri);
