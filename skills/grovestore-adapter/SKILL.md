@@ -59,19 +59,20 @@ const failed = report.checks.filter((check) => check.status === "failed");
 console.log(failed.length, report.passed); // 0 true
 ```
 
-| Method                                       | Contract                                                                                               |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `describe()`                                 | `identity` and `auth`. Never include a secret. Report `operations` only when you know them.            |
-| `get(hash)`                                  | The bytes. Throw `not_found` when absent.                                                              |
-| `has(hash)`                                  | `false` only when the blob is absent. Throw on a refusal or an outage, or callers take it for missing. |
-| `put(hash, bytes)`                           | Store under `hash`. The same bytes again must succeed and change nothing.                              |
-| `putStream(hash, source, { size })`          | Call `source()` for the body. See below.                                                               |
-| `getStream(hash)`                            | A web stream. Throw `not_found` before returning it.                                                   |
-| `list()`                                     | Hashes only. Page through all of them and skip other files.                                            |
+| Method                                       | Contract                                                                                                                                                                                                                           |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `describe()`                                 | `identity` and `auth`. Never include a secret. Report `operations` only when you know them.                                                                                                                                        |
+| `get(hash)`                                  | The bytes. Throw `not_found` when absent.                                                                                                                                                                                          |
+| `has(hash)`                                  | `false` only when the blob is absent. Throw on a refusal or an outage, or callers take it for missing.                                                                                                                             |
+| `put(hash, bytes)`                           | Store under `hash`. The same bytes again must succeed and change nothing.                                                                                                                                                          |
+| `putStream(hash, source, { size })`          | Call `source()` for the body. See below.                                                                                                                                                                                           |
+| `getStream(hash)`                            | A web stream. Throw `not_found` before returning it.                                                                                                                                                                               |
+| `getRange?(hash, { offset, length? })`       | Return `{ stream, start }`; `start` is where the stream begins (at most `offset`, `0` for a whole blob). Empty stream at or past the end. `not_found` when absent. The store trims it and does not verify it.                      |
+| `list()`                                     | Hashes only. Page through all of them and skip other files.                                                                                                                                                                        |
 | `stat(hash)`                                 | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
-| `listEntries()`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither.                             |
-| `remove(hash)`                               | `true` when removed, `false` when there was none.                                                      |
-| `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.            |
+| `listEntries()`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither.                                                                                                                                                         |
+| `remove(hash)`                               | `true` when removed, `false` when there was none.                                                                                                                                                                                  |
+| `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life.                                                                                                                                        |
 
 `removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter.
 
@@ -125,18 +126,19 @@ Read `report.skipped` as well, since a skipped check proves nothing. The suite s
 
 If a check fails, fix the adapter:
 
-| Failing check               | Usual cause                                                                            |
-| --------------------------- | -------------------------------------------------------------------------------------- |
-| `absent`                    | `get` returned empty bytes or threw a plain error for a missing blob                   |
-| `round trip`                | empty blobs mishandled, or a second `put` of the same bytes fails                      |
-| `stream mismatch`           | bytes were visible under the key before the stream ended                               |
-| `remove`                    | `remove` is not `false` the second time, or `place` left the blob's identity as it was |
-| `wrong bytes`, `get stream` | `get` and `getStream` read a cached copy instead of what `place` wrote                 |
-| `list`                      | names other than hashes                                                                |
-| `long list`                 | only the first page of names is read                                                   |
-| `upload in progress`        | bytes are written straight to the key, or large blobs are cut off or dropped           |
-| `broken upload`             | a failed write is not undone, or the source's `StoreError` is replaced                 |
-| `describe`                  | a method exists that `operations` reports as `unsupported`, or the reverse             |
+| Failing check               | Usual cause                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `absent`                    | `get` returned empty bytes or threw a plain error for a missing blob                                    |
+| `round trip`                | empty blobs mishandled, or a second `put` of the same bytes fails                                       |
+| `stream mismatch`           | bytes were visible under the key before the stream ended                                                |
+| `remove`                    | `remove` is not `false` the second time, or `place` left the blob's identity as it was                  |
+| `wrong bytes`, `get stream` | `get` and `getStream` read a cached copy instead of what `place` wrote                                  |
+| `range`                     | `getRange` slices, past-end, empty and absent cases, or placed wrong bytes are not returned as they are |
+| `list`                      | names other than hashes                                                                                 |
+| `long list`                 | only the first page of names is read                                                                    |
+| `upload in progress`        | bytes are written straight to the key, or large blobs are cut off or dropped                            |
+| `broken upload`             | a failed write is not undone, or the source's `StoreError` is replaced                                  |
+| `describe`                  | a method exists that `operations` reports as `unsupported`, or the reverse                              |
 
 ## Register it
 

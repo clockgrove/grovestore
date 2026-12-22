@@ -268,6 +268,55 @@ test("az does not send a large blob the container holds", async (t) => {
   });
 });
 
+async function bytesOf(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+test("az getRangeUnverified sends only the named range", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  assert.ok(store.getRangeUnverified);
+  const bytes = new Uint8Array(1024 * 1024).map((_, i) => (i * 7 + (i >> 8)) % 251);
+  const hash = await store.put(bytes);
+  stub.state.sent = 0;
+  assert.deepEqual(
+    await bytesOf(await store.getRangeUnverified(hash, { offset: 1000, length: 500 })),
+    bytes.subarray(1000, 1500),
+  );
+  assert.equal(stub.state.sent, 500);
+  stub.state.sent = 0;
+  assert.deepEqual(
+    await bytesOf(await store.getRangeUnverified(hash, { offset: bytes.length - 100 })),
+    bytes.subarray(-100),
+  );
+  assert.equal(stub.state.sent, 100);
+  assert.deepEqual(
+    await bytesOf(await store.getRangeUnverified(hash, { offset: bytes.length - 10, length: 500 })),
+    bytes.subarray(-10),
+  );
+  stub.state.sent = 0;
+  for (const range of [{ offset: bytes.length }, { offset: bytes.length + 9, length: 4 }])
+    assert.deepEqual(await bytesOf(await store.getRangeUnverified(hash, range)), new Uint8Array());
+  assert.equal(stub.state.sent, 0);
+});
+
+test("az getRangeUnverified reads an empty blob as empty and an absent blob as not_found", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  assert.ok(store.getRangeUnverified);
+  const empty = await store.put(new Uint8Array());
+  assert.deepEqual(
+    await bytesOf(await store.getRangeUnverified(empty, { offset: 0, length: 5 })),
+    new Uint8Array(),
+  );
+  assert.deepEqual(
+    await bytesOf(await store.getRangeUnverified(empty, { offset: 3 })),
+    new Uint8Array(),
+  );
+  const absent = createHash("sha256").update("absent").digest("hex");
+  await assert.rejects(store.getRangeUnverified(absent, { offset: 0 }), { kind: "not_found" });
+});
+
 test("az stat gives a blob's length and write time without downloading it", async (t) => {
   const stub = await azStub(t);
   const store = await open(stub);

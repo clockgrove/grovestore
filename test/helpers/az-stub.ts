@@ -30,12 +30,18 @@ export async function azStub(t: TestContext) {
     await writeFile(path, bytes);
     return { path, size: bytes.length };
   }
-  async function* read(blocks: Block[]) {
+  async function* read(blocks: Block[], first = 0, last = Infinity) {
+    let at = 0;
     for (const block of blocks) {
-      for await (const chunk of createReadStream(block.path)) {
-        state.sent += chunk.length;
-        yield chunk;
+      const from = Math.max(first - at, 0);
+      const to = Math.min(last - at, block.size - 1);
+      if (from <= to) {
+        for await (const chunk of createReadStream(block.path, { start: from, end: to })) {
+          state.sent += chunk.length;
+          yield chunk;
+        }
       }
+      at += block.size;
     }
   }
   const transport: IHttpClient = {
@@ -90,9 +96,26 @@ export async function azStub(t: TestContext) {
         return { request, headers, status: 201 };
       }
       if (!blocks) return fail(404, "BlobNotFound");
-      headers.set("content-length", String(blocks.reduce((n, b) => n + b.size, 0)));
+      const total = blocks.reduce((n, b) => n + b.size, 0);
       headers.set("last-modified", (modified.get(key) ?? new Date(0)).toUTCString());
       headers.set("etag", '"1"');
+      const range = /^bytes=(\d+)-(\d*)$/.exec(
+        headers.get("x-ms-range") ?? headers.get("range") ?? "",
+      );
+      if (range && request.method === "GET") {
+        const first = Number(range[1]);
+        if (first >= total) return fail(416, "InvalidRange");
+        const last = Math.min(range[2] === "" ? total - 1 : Number(range[2]), total - 1);
+        headers.set("content-length", String(last - first + 1));
+        headers.set("content-range", `bytes ${first}-${last}/${total}`);
+        return {
+          request,
+          headers,
+          status: 206,
+          readableStreamBody: Readable.from(read(blocks, first, last)),
+        };
+      }
+      headers.set("content-length", String(total));
       return {
         request,
         headers,

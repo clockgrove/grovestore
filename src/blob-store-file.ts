@@ -290,6 +290,17 @@ function openRoot(root: string): StoreBackend {
       }
       return Readable.toWeb(handle.createReadStream()) as ReadableStream<Uint8Array>;
     },
+    async getRange(hash, { offset, length }) {
+      let handle: FileHandle;
+      try {
+        handle = await open(join(dir, hash), "r");
+      } catch (error) {
+        throw mapError(error, { hash });
+      }
+      const end = length === undefined ? undefined : offset + length - 1;
+      const stream = handle.createReadStream({ start: offset, end });
+      return { stream: Readable.toWeb(stream) as ReadableStream<Uint8Array>, start: offset };
+    },
     list,
     remove,
     async *listEntries() {
