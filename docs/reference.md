@@ -12,10 +12,14 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 - [StoreError](#storeerror)
 - [StoreRegistry](#storeregistry)
 - [parseHash](#parsehash)
+- [Store events](#store-events)
 - [Bulk calls](#bulk-calls)
+- [Keeping two stores in step](#keeping-two-stores-in-step)
 - [Credential types](#credential-types)
+- [serveStore](#servestore)
 - [Adapter types](#adapter-types)
 - [Built-in adapters](#built-in-adapters)
+- [Combined stores](#combined-stores)
 - [runStoreSuite](#runstoresuite)
 - [withStoreFaults](#withstorefaults)
 - [Rules](#rules)
@@ -23,41 +27,48 @@ Everything `@clockgrove/grovestore` exports. The package is ESM only and ships i
 
 ## Exports
 
-| Export                     | Kind     | What it is                                                                                                     |
-| -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------- |
-| `openBlobStore`            | function | Opens a store by URI with the built-in adapters plus any you pass                                              |
-| `StoreRegistry`            | class    | A reusable set of adapters and credential sources that opens stores                                            |
-| `StoreError`               | class    | The error every store call throws                                                                              |
-| `isStoreError`             | function | `true` when a value is a `StoreError`                                                                          |
-| `parseHash`                | function | Reads a hash written as hex, `sha256:<hex>` or `sha256-<base64>` and returns the store's 64 lowercase hex form |
-| `STORE_ERROR_KINDS`        | constant | Every `StoreErrorKind`, in a fixed order                                                                       |
-| `STORE_OPERATIONS`         | constant | `["put", "get", "has", "list", "remove", "share", "upload"]`                                                   |
-| `DEFAULT_IDLE_TIMEOUT_MS`  | constant | `30000`: how long a request may move no bytes before it fails                                                  |
-| `fileAdapter`              | adapter  | The built-in `file` adapter                                                                                    |
-| `httpsAdapter`             | adapter  | The built-in `https` adapter                                                                                   |
-| `memoryAdapter`            | adapter  | The built-in `memory` adapter                                                                                  |
-| `azAdapter`                | adapter  | The built-in `az` adapter                                                                                      |
-| `gsAdapter`                | adapter  | The built-in `gs` adapter                                                                                      |
-| `s3Adapter`                | adapter  | The built-in `s3` adapter                                                                                      |
-| `openFiles`                | function | Opens named files with content type, metadata and expiry over a store whose backend keeps records              |
-| `createS3Adapter`          | function | Builds an `s3` adapter with a custom SDK request handler                                                       |
-| `createR2Adapter`          | function | Builds an `r2` adapter over a Worker's R2 binding (`R2BucketBinding`)                                          |
-| `SDK_PACKAGES`             | constant | Optional SDK packages and version ranges by scheme and credential kind                                         |
-| `DEFAULT_BULK_CONCURRENCY` | constant | `8`: how many calls a bulk call runs at once                                                                   |
-| `runMany`                  | function | Runs your own per-input work over many inputs, a bounded number at a time                                      |
-| `putFiles`                 | function | Stores many files with `putFile` and yields each hash                                                          |
-| `getFiles`                 | function | Writes many blobs to files with `getFile`                                                                      |
-| `hasMany`                  | function | Checks many hashes with `has`                                                                                  |
-| `removeMany`               | function | Removes many blobs with `remove` or `removeIf`                                                                 |
-| `withRules`                | function | Wraps a store so put, putFile, putStream, share and uploadLink keep to your rules                              |
-| `RuleError`                | class    | The `StoreError` (`invalid_input`) a rule throws, with `rule` naming it                                        |
-| `isRuleError`              | function | `true` when a value is a `RuleError`                                                                           |
-| `detectType`               | function | Names a media type from the first bytes of content, or returns `undefined`                                     |
-| `uploadHandler`            | function | A `Request` to `Response` handler for direct uploads under a store's rules                                     |
-| `runStoreSuite`            | function | Runs the conformance checks against an adapter                                                                 |
-| `withStoreFaults`          | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                 |
+| Export                     | Kind     | What it is                                                                                                           |
+| -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
+| `openBlobStore`            | function | Opens a store by URI with the built-in adapters plus any you pass                                                    |
+| `StoreRegistry`            | class    | A reusable set of adapters and credential sources that opens stores                                                  |
+| `StoreError`               | class    | The error every store call throws                                                                                    |
+| `isStoreError`             | function | `true` when a value is a `StoreError`                                                                                |
+| `parseHash`                | function | Reads a hash written as hex, `sha256:<hex>` or `sha256-<base64>` and returns the store's 64 lowercase hex form       |
+| `STORE_ERROR_KINDS`        | constant | Every `StoreErrorKind`, in a fixed order                                                                             |
+| `STORE_OPERATIONS`         | constant | `["put", "get", "has", "list", "remove", "share", "upload"]`                                                         |
+| `DEFAULT_IDLE_TIMEOUT_MS`  | constant | `30000`: how long a request may move no bytes before it fails                                                        |
+| `fileAdapter`              | adapter  | The built-in `file` adapter                                                                                          |
+| `httpsAdapter`             | adapter  | The built-in `https` adapter                                                                                         |
+| `memoryAdapter`            | adapter  | The built-in `memory` adapter                                                                                        |
+| `azAdapter`                | adapter  | The built-in `az` adapter                                                                                            |
+| `gsAdapter`                | adapter  | The built-in `gs` adapter                                                                                            |
+| `s3Adapter`                | adapter  | The built-in `s3` adapter                                                                                            |
+| `openFiles`                | function | Opens named files with content type, metadata and expiry over a store whose backend keeps records                    |
+| `serveStore`               | function | Turns a store or its files into a `Request` to `Response` handler that refuses every call `authorize` does not allow |
+| `createS3Adapter`          | function | Builds an `s3` adapter with a custom SDK request handler                                                             |
+| `createR2Adapter`          | function | Builds an `r2` adapter over a Worker's R2 binding (`R2BucketBinding`)                                                |
+| `SDK_PACKAGES`             | constant | Optional SDK packages and version ranges by scheme and credential kind                                               |
+| `DEFAULT_BULK_CONCURRENCY` | constant | `8`: how many calls a bulk call runs at once                                                                         |
+| `runMany`                  | function | Runs your own per-input work over many inputs, a bounded number at a time                                            |
+| `putFiles`                 | function | Stores many files with `putFile` and yields each hash                                                                |
+| `getFiles`                 | function | Writes many blobs to files with `getFile`                                                                            |
+| `hasMany`                  | function | Checks many hashes with `has`                                                                                        |
+| `removeMany`               | function | Removes many blobs with `remove` or `removeIf`                                                                       |
+| `createFallbackAdapter`    | function | Builds an adapter that reads from stores in order and writes to all or the first (`FallbackStoreOptions`)            |
+| `createCacheAdapter`       | function | Builds an adapter that keeps recent blobs of an origin store in a cache store (`CacheStoreOptions`)                  |
+| `createTieredAdapter`      | function | Builds an adapter that sends each blob to one of two stores by size or rule (`TieredStoreOptions`)                   |
+| `syncStores`               | function | Copies one store's blobs and named files to another, and with `mirror` removes what the source lacks                 |
+| `readStoreEvents`          | function | Turns a storage notification into the changes it reports to a store's blobs and named files                          |
+| `receiveStoreEvents`       | function | Checks a webhook `Request` from a provider and returns its changes, with any handshake reply                         |
+| `withRules`                | function | Wraps a store so put, putFile, putStream, share and uploadLink keep to your rules                                    |
+| `RuleError`                | class    | The `StoreError` (`invalid_input`) a rule throws, with `rule` naming it                                              |
+| `isRuleError`              | function | `true` when a value is a `RuleError`                                                                                 |
+| `detectType`               | function | Names a media type from the first bytes of content, or returns `undefined`                                           |
+| `uploadHandler`            | function | A `Request` to `Response` handler for direct uploads under a store's rules                                           |
+| `runStoreSuite`            | function | Runs the conformance checks against an adapter                                                                       |
+| `withStoreFaults`          | function | Wraps an adapter so chosen calls fail with a chosen error kind                                                       |
 
-Types: `AdapterContext`, `AuthKind`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `BulkInputs`, `BulkOptions`, `BulkResult`, `BulkWorkOptions`, `ByteRange`, `CallOptions`, `CheckedContent`, `ContentCheck`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `EraseOptions`, `EraseResult`, `FaultCall`, `FileEntry`, `FilePutOptions`, `FileQuery`, `FileRef`, `FileStore`, `FileTarget`, `HashInput`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `OutgoingPart`, `PartUpload`, `ProgressCallback`, `PutFileOptions`, `PutFilesOptions`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `R2BucketBinding`, `RangeRead`, `ReadOptions`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveManyOptions`, `RemoveResult`, `RemoveTarget`, `RuleName`, `RulePutOptions`, `RulesStore`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreCallEnd`, `StoreCallEvent`, `StoreCallOperation`, `StoreCallStart`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreObserver`, `StoreOperation`, `StoreRegistryOptions`, `StoreRules`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StoredPart`, `StreamSource`, `SweepFinding`, `SweepOptions`, `TransferProgress`, `UploadHandlerOptions`, `UploadLink`, `UploadLinkOptions`, `Versioning`, `WriteIdentity`.
+Types: `AdapterContext`, `AuthKind`, `Authorize`, `BackendShareOptions`, `BlobHandle`, `BlobStat`, `BlobStore`, `BulkInputs`, `BulkOptions`, `BulkResult`, `BulkWorkOptions`, `ByteRange`, `CacheStoreOptions`, `CallOptions`, `CheckedContent`, `ContentCheck`, `CredentialAnswer`, `CredentialKind`, `CredentialRequest`, `CredentialSource`, `EraseOptions`, `EraseResult`, `FallbackStoreOptions`, `FaultCall`, `FileEntry`, `FilePutOptions`, `FileQuery`, `FileRef`, `FileStore`, `FileTarget`, `HashInput`, `LearnedBy`, `ListOptions`, `OpenBlobStoreOptions`, `OperationReport`, `OperationState`, `OutgoingPart`, `PartUpload`, `ProgressCallback`, `PutFileOptions`, `PutFilesOptions`, `PutOptions`, `PutSource`, `PutSourceOptions`, `PutStreamOptions`, `R2BucketBinding`, `RangeRead`, `ReadOptions`, `ReadonlyBlobHandle`, `ReadonlyBlobStore`, `RemoveCondition`, `RemoveManyOptions`, `RemoveResult`, `RemoveTarget`, `RuleName`, `RulePutOptions`, `RulesStore`, `ServeCall`, `ServeGrant`, `ServeOperation`, `ServeOptions`, `ShareDisposition`, `ShareOptions`, `SharedLink`, `StoreAdapter`, `StoreBackend`, `StoreCallEnd`, `StoreCallEvent`, `StoreCallOperation`, `StoreCallStart`, `StoreDescription`, `StoreEntry`, `StoreErrorKind`, `StoreEvent`, `StoreEventAction`, `StoreEventOptions`, `StoreEventSource`, `StoreObserver`, `StoreOperation`, `StoreRegistryOptions`, `StoreRules`, `StoreSuiteCheck`, `StoreSuiteOptions`, `StoreSuiteReport`, `StoreWebhookOptions`, `StoreWebhookResult`, `StoredPart`, `StreamSource`, `SweepFinding`, `SweepOptions`, `SyncOptions`, `SyncPlan`, `SyncResult`, `TierChoice`, `TieredStoreOptions`, `TransferProgress`, `UploadHandlerOptions`, `UploadLink`, `UploadLinkOptions`, `UnzipOptions`, `Versioning`, `WriteIdentity`, `ZipItem`, `ZipOptions`.
 
 For `s3`, `az` and `gs`, `SDK_PACKAGES[scheme].base` lists the packages needed to open a store. Each entry has a package `name` and a `version` expressed as a caret range. The `identity` property on each scheme and `SDK_PACKAGES.s3.profile` each give one additional package in the same format for that credential kind. See [storage SDK installs](adapters.md) and [credential SDK installs](concepts.md#profiles-and-platform-identities).
 
@@ -335,6 +346,50 @@ try {
 
 Anything else fails `StoreError` of kind `invalid_input` with `details.hash` set to the input: a value that is not a string, another algorithm, the wrong length, base64url or unpadded base64, base64 that is not canonical, or text with spaces around it (nothing is trimmed). The same function is exported by the core entry.
 
+## Store events
+
+`readStoreEvents(notification, { store })` turns a storage notification into the changes it reports to a store's blobs and named files. It is synchronous and sends nothing. `notification` is parsed JSON (an object or a list), as a queue, topic or function hands it over; a queue message's `Body` or `body`, an SQS or SNS record, a Queues batch (`{ messages }`) and a Pub/Sub push envelope (`{ message }`) are unwrapped. The result is a `StoreEvent[]`, empty when the notification holds nothing for this store.
+
+`receiveStoreEvents(request, options)` does the same for an HTTP `Request` a provider pushes to your endpoint, after checking it, and returns `{ events, reply?, replyHeaders?, subscribeUrl? }`. `options` is `StoreEventOptions` (`store`) and `StoreWebhookOptions`: `sns.topicArns` accepts SNS messages only from those topics, `pubsub: { audience, email }` accepts Pub/Sub pushes whose Google-signed token has that audience and verified service account email (an SNS message without `sns`, or a push without `pubsub`, fails `unauthenticated`); a body with no signature is read only as Event Grid or EventBridge events, and `fetch` fetches signing certificates and keys. The provider is found from the body, never from a header.
+
+| Field    | Meaning                                                                                                   |
+| -------- | --------------------------------------------------------------------------------------------------------- |
+| `id`     | equal for every delivery of the same change, so a repeat can be spotted                                   |
+| `action` | `"stored"` or `"removed"` (`StoreEventAction`)                                                            |
+| `source` | `"s3"`, `"r2"`, `"gs"` or `"az"` (`StoreEventSource`): the provider that sent it                          |
+| `time`   | a `Date`: when the provider says the change happened                                                      |
+| `hash`   | the blob's hash, for a change to a blob                                                                   |
+| `name`   | the file's name, for a change to a named file                                                             |
+| `size`   | the blob's size in bytes, where the provider gives it; never on a named file or a removal on Google Cloud |
+
+Which keys produce an event, under the store's prefix:
+
+- `<prefix>/sha256/<hash>` is a blob: the event has `hash`.
+- `<prefix>/metadata/names/<encoded>/@/<tid>` is an entry of a named file: the event has `name` and no `size`.
+- Any other key, a key outside the prefix and an object in another bucket are skipped.
+
+The store URI says which providers it accepts: `s3://` and `r2://` take S3 records (SQS, SNS, Lambda), EventBridge and R2 notifications; `gs://` takes Pub/Sub; `az://account/container` takes Event Grid. Another provider's event for the store is skipped.
+
+| Provider               | `stored`                                             | `removed`                                            |
+| ---------------------- | ---------------------------------------------------- | ---------------------------------------------------- |
+| S3 record              | `ObjectCreated:*`                                    | `ObjectRemoved:*`, `LifecycleExpiration:*`           |
+| EventBridge            | `Object Created`                                     | `Object Deleted`                                     |
+| R2                     | `PutObject`, `CopyObject`, `CompleteMultipartUpload` | `DeleteObject`, `LifecycleDeletion`                  |
+| Google Cloud (Pub/Sub) | `OBJECT_FINALIZE`                                    | `OBJECT_DELETE`, `OBJECT_ARCHIVE` (not an overwrite) |
+| Azure (Event Grid)     | `Microsoft.Storage.BlobCreated`                      | `Microsoft.Storage.BlobDeleted`                      |
+
+Other events (S3 restores, replication, a test event, an SNS confirmation) give no events. The `id` is `s3:<bucket>/<key>#<sequencer>` for an S3 record and for EventBridge (`s3:<event id>` when EventBridge sends no sequencer), `r2:<bucket>/<key>#<action>#<eventTime>` for R2, `gs:<bucket>/<object>#<generation>#<eventType>` for Google Cloud and `az:<event id>` for Azure. Delivery is at least once and unordered, so drop an `id` you have handled and compare `time` before acting on a later change to the same blob.
+
+`receiveStoreEvents` verifies an SNS message's signature (versions 1 and 2) with a certificate fetched only from `https://sns.<region>.amazonaws.com`, and a Pub/Sub push's `Authorization: Bearer` token against Google's keys. Without `pubsub` a push is refused. Event Grid and EventBridge API destinations do not sign a delivery, so they are accepted unchecked: protect such an endpoint with a secret in its URL that your app checks, or with Event Grid's Microsoft Entra delivery authentication or an EventBridge connection's API key header. A handshake sets `reply` (an Event Grid validation: answer with that JSON), `replyHeaders` (an Event Grid CloudEvents `OPTIONS` check: answer with these headers) or `subscribeUrl` (a verified SNS confirmation: send a `GET` to it). Each has `events` empty. Recipe: [React when files change](recipes.md#react-when-files-change).
+
+| Error                                                      | When                                                                                                                               |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_input`, `details.reason` `unknown_notification`   | the body is none of the providers' notifications; for `receiveStoreEvents`, none of SNS, a Pub/Sub push, Event Grid or EventBridge |
+| `invalid_input`, `details.reason` `malformed_notification` | a known notification lacks a field or holds one that is not valid                                                                  |
+| `invalid_input`, `details.reason` `bad_store`              | `store` is not an `s3`, `r2`, `gs` or `az` URI it can read                                                                         |
+| `unauthenticated`, `details.reason` `bad_signature`        | an SNS signature or a Pub/Sub token failed its check                                                                               |
+| `unavailable`                                              | a signing certificate or key could not be fetched                                                                                  |
+
 ## Bulk calls
 
 ```ts
@@ -407,6 +462,45 @@ Results arrive in completion order, not input order; match them by `input`. Inpu
 `removeMany` takes the option `condition`, the same [`RemoveCondition`](#guarded-removal) as `removeIf`, for every input that has none of its own; a `{ hash, condition }` input overrides it. With a condition it calls `removeIf`; without one it calls `remove`, and a `false` becomes `{ status: "kept", reason: "missing" }`. Its value is always a `RemoveResult`. A store with neither method fails `unsupported`.
 
 `runMany` is the runner the other four share. Pass your own work, and hand its `signal` to each store call so a stop or an abort reaches the call. Recipes: [copy every blob to another store](recipes.md#copy-every-blob-to-another-store) and [sweep blobs no record uses](recipes.md#sweep-blobs-no-record-uses).
+
+## Keeping two stores in step
+
+```ts
+declare function syncStores(
+  source: BlobStore,
+  target: BlobStore,
+  options?: SyncOptions,
+): Promise<SyncResult>;
+
+interface SyncOptions extends CallOptions {
+  mirror?: boolean; // remove target entries and files the source lacks; default false
+  allowEmptySource?: boolean; // let mirror run when the source holds no entries and no files; default false
+  dryRun?: boolean; // return the plan without changing the target; default false
+  concurrency?: number; // default DEFAULT_BULK_CONCURRENCY (8)
+}
+
+interface SyncPlan {
+  copyFiles: string[]; // hashes
+  copyEntries: string[]; // ids
+  removeEntries: string[]; // ids
+  removeFiles: string[]; // hashes
+}
+
+interface SyncResult {
+  plan: SyncPlan; // each list is sorted
+  dryRun: boolean;
+}
+```
+
+`syncStores` makes `target` hold what `source` holds. The files are every blob `source.list()` yields plus every hash a named-file entry of the source uses, so a store used only by hash syncs its blobs. A file is skipped when `target.has(hash)` is true: blobs are content addressed, so nothing is guessed from size or ETag. A file is copied as a verified stream.
+
+When the source keeps records, each entry is copied with its id, `storedAt`, name, content type, metadata and expiry. An id the target already holds is not rewritten. A source with entries and a target without records fails `unsupported` with `details.operation` `"files"` before any write; a source with neither records nor `list` fails `unsupported` with `details.operation` `"list"`.
+
+`mirror: true` also removes the target entries whose id the source lacks, as `FileStore.remove` does, and the target blobs the source lacks that no remaining target entry uses. Where the target has `removeIf`, a blob goes with `removeIf(hash, { notWrittenAfter })` set to the start of the call, so a blob written during the call stays; otherwise it goes with `remove`. `mirror` needs the target's `list` and a remove, else it fails `unsupported`. When the source holds no entries and no files, `mirror` fails `invalid_input` with `details.option` `"allowEmptySource"` before any change, unless you pass `allowEmptySource: true`.
+
+`dryRun: true` returns the plan the real run follows and changes nothing; the real run returns the same plan.
+
+The call stores all files before any entry, then writes the entries, then removes entries for `mirror`, then removes files. An interrupted call leaves no entry without its file. Call it again: it plans only what is left and finishes. See [Two stores in step](concepts.md#two-stores-in-step).
 
 ## Credential types
 
@@ -491,26 +585,110 @@ How sources are asked and what each field does: [Concepts](concepts.md#credentia
 
 `openFiles(store)` returns a `FileStore` over a store whose backend keeps records. A store without them fails every call `unsupported` with `details.operation` `"files"`. Concepts, costs, limits and the layout: [Files with names](concepts.md#files-with-names).
 
-| Member                       | Result                                                                                        | Fails                                                                                                       |
-| ---------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `put(source, options?)`      | the new `FileEntry`; `source` is any [put source](#put-sources); options are `FilePutOptions` | `invalid_input` for a bad name, `contentType`, `metadata`, `expiresAt` or `replaces`, and what `put` raises |
-| `get(id, options?)`          | the `FileEntry` of an id                                                                      | `invalid_input` for a value that is not an id (a name too), `not_found`                                     |
-| `latest(name, options?)`     | the newest `FileEntry` of the name, or `undefined`; the only call that chooses                | `invalid_input`                                                                                             |
-| `byName(name, options?)`     | an async iterable of every `FileEntry` of the name, newest first                              | `invalid_input`                                                                                             |
-| `find(query, options?)`      | an async iterable of every `FileEntry` whose name matches `{ prefix }` or `{ pattern }`       | `invalid_input`                                                                                             |
-| `withHash(hash, options?)`   | an async iterable of a `FileRef` per entry that holds the hash, read from markers only        | `invalid_input`                                                                                             |
-| `remove(id, options?)`       | `true` when an entry was removed                                                              | `invalid_input`                                                                                             |
-| `removeName(name, options?)` | how many entries were removed                                                                 | `invalid_input`                                                                                             |
-| `erase(id, options?)`        | an `EraseResult`: `{ removed, fileDeleted }`                                                  | `invalid_input`                                                                                             |
-| `sweep(options?)`            | an async iterable of `SweepFinding`                                                           | `invalid_input`, `unsupported`                                                                              |
+| Member                        | Result                                                                                                                   | Fails                                                                                                       |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `put(source, options?)`       | the new `FileEntry`; `source` is any [put source](#put-sources); options are `FilePutOptions`                            | `invalid_input` for a bad name, `contentType`, `metadata`, `expiresAt` or `replaces`, and what `put` raises |
+| `get(id, options?)`           | the `FileEntry` of an id                                                                                                 | `invalid_input` for a value that is not an id (a name too), `not_found`                                     |
+| `latest(name, options?)`      | the newest `FileEntry` of the name, or `undefined`; the only call that chooses                                           | `invalid_input`                                                                                             |
+| `byName(name, options?)`      | an async iterable of every `FileEntry` of the name, newest first                                                         | `invalid_input`                                                                                             |
+| `find(query, options?)`       | an async iterable of every `FileEntry` whose name matches `{ prefix }` or `{ pattern }`                                  | `invalid_input`                                                                                             |
+| `withHash(hash, options?)`    | an async iterable of a `FileRef` per entry that holds the hash, read from markers only                                   | `invalid_input`                                                                                             |
+| `read(id \| entry, options?)` | a `ReadableStream` of the original bytes; a gzip entry is unpacked and checked against `originalHash` and `originalSize` | `not_found`, and `hash_mismatch` at the end of the stream                                                   |
+| `zip(items, options?)`        | a `ReadableStream` of one ZIP; `items` is any iterable or async iterable of `ZipItem`                                    | the stream errors `not_found` for a name with no entry, `invalid_input` for a bad path                      |
+| `unzip(source, options?)`     | a promise of the `FileEntry` list, in archive order; `source` is a `Blob`, `Uint8Array` or `ArrayBuffer`                 | `invalid_input` with `details.reason`, `unsupported`                                                        |
+| `remove(id, options?)`        | `true` when an entry was removed                                                                                         | `invalid_input`                                                                                             |
+| `removeName(name, options?)`  | how many entries were removed                                                                                            | `invalid_input`                                                                                             |
+| `erase(id, options?)`         | an `EraseResult`: `{ removed, fileDeleted }`                                                                             | `invalid_input`                                                                                             |
+| `sweep(options?)`             | an async iterable of `SweepFinding`                                                                                      | `invalid_input`, `unsupported`                                                                              |
 
-`FileEntry` is `{ id; name?; hash; size; contentType?; metadata?; expiresAt?; storedAt }`. `FileRef` is `{ id; name?; hash; expiresAt? }`. `FilePutOptions` is `PutSourceOptions` without `refresh` plus `{ name?, contentType?, metadata?: Record<string, string>, expiresAt?, replaces? }`; `replaces` is the id of an entry removed once the new one is stored. `FileQuery` is `{ prefix: string } | { pattern: string }`; in a pattern `*` and `?` match within one part of a name and a part `**` matches any number of parts.
+`FileEntry` is `{ id; name?; hash; size; contentType?; metadata?; expiresAt?; storedAt; encoding?; originalHash?; originalSize? }`; a compressed entry has `encoding: "gzip"`, its `hash` and `size` are the stored gzip's, and `originalHash` and `originalSize` are the original's. `FileRef` is `{ id; name?; hash; expiresAt? }`. `FilePutOptions` is `PutSourceOptions` without `refresh` plus `{ name?, contentType?, metadata?: Record<string, string>, expiresAt?, replaces? }`; `compress` (default `false`) stores the gzip when it is strictly smaller than the content and the content as it is otherwise; `replaces` is the id of an entry removed once the new one is stored. `FileQuery` is `{ prefix: string } | { pattern: string }`; in a pattern `*` and `?` match within one part of a name and a part `**` matches any number of parts.
+
+`ZipItem` is a name, `{ name, path? }` or `{ hash, path? }`; `path` is the file's path in the archive and defaults to the name or the hash; a name item of a compressed entry goes in unpacked, and a hash item goes in as the stored bytes (a compressed entry's `hash` gives its gzip). `ZipOptions` is `{ signal? }`. `UnzipOptions` is `{ prefix?, maxEntries?, maxBytes?, compress?, tempDir?, signal? }`: `prefix` goes before each path, `maxEntries` (entries in the ZIP's directory, folder entries included) defaults to 10000, `maxBytes` (unpacked bytes in all) to 1073741824, `compress` gzips each file as `put` does and `tempDir` is where a file waits while it is stored. `unzip` checks the whole directory and every path first: a path that is absolute, has a drive letter, a backslash, NUL, or an empty, `.` or `..` part fails `invalid_input` with `details.reason` `"climbs"` (`"invalid"` for other bad paths); `"too_many_entries"`, `"too_large"` (also when unpacking passes `maxBytes`), `"corrupt"` and `"crc"` are the other reasons; encrypted entries and methods other than stored and deflate fail `unsupported`. Files stored before a failure found while unpacking stay.
 
 `EraseOptions` is `{ keepWrittenWithinMs?, signal? }`. `erase` keeps a file written in the last day unless `keepWrittenWithinMs` says otherwise; call `erase(id, { keepWrittenWithinMs: 0 })` to erase at once. It deletes the file only when no other entry uses it and the store's `removeIf` finds it not written within `keepWrittenWithinMs` (default a day, as in `sweep`), measured from the start of the call; a fresh file is kept and `fileDeleted` is `false`, as it is on a store without `removeIf`. Use `0` only when no write of the same file can be in flight.
 
 `SweepOptions` is `{ delete?, keep?, keepWrittenWithinMs?, checkMarkers?, from?, before?, after?, signal? }`. `delete` defaults to `false`, which only reports. `keep` is a set of hashes or a function from a hash to a boolean. `keepWrittenWithinMs` defaults to a day. `checkMarkers` (default `false`) reads the entry of each unexpired marker older than `keepWrittenWithinMs` and reports those with none. `from` is the lowest hash visited and `before` the first not visited (hex prefixes are fine); `after` is a full hash to resume after. A `SweepFinding` is `{ kind: "expired"; hash; entry: FileRef; deleted }`, `{ kind: "orphan"; hash; entry: FileRef; deleted }` (a marker with no entry, found with `checkMarkers`) or `{ kind: "unused"; hash; size?; writtenAt; deleted }`. A `delete` sweep needs a store with `removeIf`, and a sweep needs `listEntries`; without them it fails `unsupported`. A file stored with plain `put` has no entry: pass its hash in `keep`.
 
-Adapters keep records through an optional `records` member of the backend, with `get`, `put`, `remove` and a resumable `list` of keys under a prefix, and an optional `maxKeyLength`: the longest key, in UTF-8 bytes, the backend keeps under its own prefix, which `put` checks a name against before it stores the file (`s3`, `az` and `gs` set it to 1024 less their `<prefix>/metadata/`). The built-in `memory`, `file`, `s3`, `az` and `gs` adapters have it. `https` and an adapter without it fail `unsupported`. An `s3` directory bucket (a name ending `--x-s3`) keeps no records, because it lists out of order and takes no `StartAfter`; `openFiles` fails `unsupported` there.
+Adapters keep records through an optional `records` member of the backend, with `get`, `put`, `remove` and a resumable `list` of keys under a prefix, and an optional `maxKeyLength`: the longest key, in UTF-8 bytes, the backend keeps under its own prefix, which `put` checks a name against before it stores the file (`s3`, `az` and `gs` set it to 1024 less their `<prefix>/metadata/`; `file` sets it to the platform's longest path, 4095 on Linux, 1023 on macOS and 32758 on Windows, less the length of `<folder>/metadata/` and 6 for the hash fan-out), and an optional `tempPartLength`: the length of a temporary sibling `put` writes first, which `openFiles` also makes room for when a name's last part is shorter (`file` sets it to 41). The built-in `memory`, `file`, `s3`, `az` and `gs` adapters have it. `https` and an adapter without it fail `unsupported`. An `s3` directory bucket (a name ending `--x-s3`) keeps no records, because it lists out of order and takes no `StartAfter`; `openFiles` fails `unsupported` there.
+
+## serveStore
+
+`serveStore(target: BlobStore | FileStore, options: ServeOptions): (request: Request) => Promise<Response>` turns a store (keys are hashes) or a `FileStore` from `openFiles` (keys are names) into a handler for download, list, upload and remove. It throws `invalid_input` for a missing `authorize`, a `target` that is neither, a bad `uploadExpiresInS` or an `uploadSecret` under 32 bytes. Recipes for Next.js, Hono, Express and Cloudflare Workers: [Serve files over HTTP](recipes.md#serve-files-over-http). The ideas: [Serve a store over HTTP](concepts.md#serve-a-store-over-http).
+
+| Option             | Meaning                                                                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `authorize`        | Required `Authorize` function, called for every operation                                                                             |
+| `basePath`         | The path the routes sit under; default `"/"`. A request outside it fails 404 `not_found`                                              |
+| `origins`          | Other origins (such as `https://app.example`) allowed to make changes and to read answers; the request's own origin is always allowed |
+| `disposition`      | `"attachment"` (default) or `"inline"` for downloads                                                                                  |
+| `uploadSecret`     | A string or `Uint8Array` of at least 32 bytes that signs completion tokens; direct uploads need it                                    |
+| `uploadExpiresInS` | How long an upload link lasts, in seconds; a positive integer, default 900                                                            |
+| `onError`          | Called with the original error of every store failure and every 5xx answer; an error it throws is ignored                             |
+
+### Routes
+
+A path under `basePath` is a name (files) or a hash (blobs), split on `/` and percent-decoded; a bad encoding fails 400 `bad_encoding`.
+
+| Request                      | Does                                                                                                                                                                    | Success                                                 |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `GET <name>`, `HEAD <name>`  | Download; files read the newest entry of the name. A compressed entry downloads as its original bytes, with the original's hash as `ETag` and its size, whole: no range | 200, 206 for a range, 304                               |
+| `GET <base>/?prefix=&limit=` | List files (`{ entries, truncated }`, entries are `FileEntry`) or hashes (`{ hash }`); `limit` is 1 to 1000, default 1000                                               | 200                                                     |
+| `PUT <name>`                 | Upload the body. A blob store needs `Content-Length` (else 411 `length_required`) and checks the hash in the path; files take `Content-Type` as the entry's type        | 201 with the `FileEntry`, or `{ hash, size }` for blobs |
+| `DELETE <name>`              | Remove: `{ removed }`, the count of entries removed (files) or a boolean (blobs)                                                                                        | 200                                                     |
+| `POST <name>?upload`         | Start a direct upload ([below](#direct-uploads))                                                                                                                        | 200                                                     |
+| `POST <name>?complete`       | Finish a direct upload                                                                                                                                                  | 201 (files) or 200 (blobs)                              |
+| `OPTIONS`                    | Answers 204 for a listed origin; otherwise 405                                                                                                                          | 204                                                     |
+
+Any other method or `POST` form fails 405 `method_not_allowed` with an `allow` header.
+
+### authorize and grants
+
+`authorize(call)` returns, or resolves to, `false`, `null` or `undefined` to refuse (403 `forbidden`, reason `not_allowed`), `true` to allow, or a `ServeGrant` to allow with limits. Throwing a `StoreError` of kind `unauthenticated` answers 401 `unauthenticated`, and of kind `forbidden` answers 403 as a refusal; any other error answers 500 `internal`.
+
+`ServeCall` is `{ operation, name, request, size?, contentType? }`. `operation` is `"get"` (also for `HEAD`), `"list"`, `"put"` (an upload, a direct upload start and its completion) or `"remove"`. `name` is the name or hash, or for `list` the asked prefix (`""` for none). `size` is the declared size of an upload and `contentType` its declared type. `ServeGrant` is `{ prefix?, maxSize?, contentTypes? }`:
+
+- `prefix`: every name must start with it, else 403 `outside_prefix`. A list is cut to the prefix; a list that asks for a prefix outside it fails 403 `outside_prefix`.
+- `maxSize`: a declared size above it fails 413 `invalid_input`, reason `too_large`. A body without a declared length is counted as it arrives and fails the same way once it passes the limit.
+- `contentTypes`: media types (`type/subtype` or `type/*`, case-insensitive, parameters ignored). An upload with another type, or none, fails 415 `invalid_input`, reason `type_not_allowed`.
+
+### Origins
+
+A `PUT`, `POST` or `DELETE` whose `Origin` header is neither the request's own origin nor in `origins` fails 403 `forbidden`, reason `cross_origin`. Without `Origin`, a `Sec-Fetch-Site` of `cross-site` or `same-site` is refused the same way. A response to a listed origin carries `access-control-allow-origin` for it, `vary: Origin` and `access-control-expose-headers`; an `OPTIONS` call from it also gets the allowed methods and headers.
+
+### Download headers
+
+A download carries `content-type` (the entry's type, else `application/octet-stream`), `content-disposition` (`attachment` with the file's last name part as `filename`, or what `disposition` says), `x-content-type-options: nosniff` and `content-security-policy: sandbox`. Files answer `cache-control: private, no-cache`; blobs answer `private, max-age=31536000, immutable`, since a hash never changes.
+
+### Range, ETag and If-None-Match
+
+The `ETag` is the hash in quotes. `If-None-Match` with that tag, a weak form of it or `*` answers 304 with no body. `Accept-Ranges: bytes` is set, and a `Range` of one range (`bytes=a-b`, `bytes=a-` or `bytes=-n`) answers 206 with `Content-Range` when the store has `getRangeUnverified`; a range past the end fails 416 `invalid_input`, reason `range_not_satisfiable`, with `content-range: bytes */<size>`. `If-Range` with another value, a multiple range or a malformed one answers the whole blob. A range read is not checked against the hash; only a whole read is. `HEAD` answers the headers and `content-length` with no body.
+
+### Errors
+
+An error answer is JSON, `{ "error": { "kind", "reason"? } }`, with `cache-control: private, no-store`. The `kind` is a `StoreErrorKind` or `internal`; `reason` is a short lowercase code. The answer never holds a message, a credential, a bucket name or a local path; `onError` receives the original error for your log.
+
+| Status | kind                                                           | When                                                                                                                           |
+| ------ | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 400    | `invalid_input`                                                | A bad request; reasons `bad_encoding`, `bad_length`, `bad_body`, `bad_size`, `bad_content_type`, `bad_limit`, or a store's own |
+| 401    | `unauthenticated`                                              | `authorize` threw `unauthenticated`                                                                                            |
+| 403    | `forbidden`                                                    | Reasons `not_allowed`, `outside_prefix`, `cross_origin`, `bad_token`                                                           |
+| 404    | `not_found`                                                    | A missing name or hash, or a path outside `basePath`                                                                           |
+| 405    | `invalid_input`                                                | Reason `method_not_allowed`                                                                                                    |
+| 411    | `invalid_input`                                                | Reason `length_required`                                                                                                       |
+| 413    | `invalid_input`                                                | Reason `too_large`                                                                                                             |
+| 415    | `invalid_input`                                                | Reason `type_not_allowed`                                                                                                      |
+| 416    | `invalid_input`                                                | Reason `range_not_satisfiable`                                                                                                 |
+| 422    | `hash_mismatch`                                                | The bytes do not match the hash                                                                                                |
+| 500    | `internal`, `unknown_scheme`                                   | An error that is not a store error, or an unknown scheme                                                                       |
+| 501    | `unsupported`                                                  | The store cannot do it; reasons `no_upload_link`, `already_stored`                                                             |
+| 502    | `unauthenticated`, `forbidden`, `credential_failed`, `expired` | The handler's own credential to the store failed                                                                               |
+| 503    | `unavailable`                                                  | The store could not be reached                                                                                                 |
+
+### Direct uploads
+
+On a store with `uploadLink` and with `uploadSecret` set, `POST <name>?upload` takes JSON `{ hash?, size, contentType? }` (`hash` is required for files and is the path for blobs). It asks `authorize` for a `put` with that size and type, then answers `{ link: { url, method, headers, expiresAt }, token }`. The caller sends the bytes to `link.url` with `link.headers`, then `POST <name>?complete` with `{ token }`. The token is signed, names the path, hash, size and type, and is good until the link and an hour more have passed; another path or a bad signature fails 403 `bad_token`. Completion asks `authorize` again, checks the stored size and reads the blob to check its hash; a mismatch fails 422 `hash_mismatch` and records nothing. The blob is removed only when its bytes fail their own hash and no file entry points at it; a valid blob of another size, or a corrupt one an entry already references, is kept, and only a match records the file entry. Without `uploadSecret`, without `uploadLink` on the store, or for a blob the store already holds, `?upload` fails 501 `unsupported`; send the file with `PUT`.
+
+On a runtime without local files (the core on Workers), a file upload is held in memory up to `maxSize` before it is stored.
 
 ## Adapter types
 
@@ -536,9 +714,71 @@ Adapters keep records through an optional `records` member of the backend, with 
 
 `@clockgrove/grovestore/core` is the entry for runtimes with no disk. Under the `workerd` condition, `@clockgrove/grovestore` resolves to it too, so Wrangler needs no alias. Node keeps the full entry. The core needs the Workers `nodejs_compat` flag, because it uses `node:crypto` for SHA-256. It never loads `node:fs` or `node:fs/promises`.
 
-It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `openFiles`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `DEFAULT_BULK_CONCURRENCY`, `runMany`, `putFiles`, `getFiles`, `hasMany`, `removeMany`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter`, `createR2Adapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
+It exports `openBlobStore`, `StoreRegistry`, `StoreError`, `isStoreError`, `parseHash`, `openFiles`, `STORE_ERROR_KINDS`, `STORE_OPERATIONS`, `DEFAULT_IDLE_TIMEOUT_MS`, `DEFAULT_BULK_CONCURRENCY`, `runMany`, `putFiles`, `getFiles`, `hasMany`, `removeMany`, `syncStores`, `httpsAdapter`, `memoryAdapter`, `s3Adapter`, `createS3Adapter`, `createR2Adapter`, `createFallbackAdapter`, `createCacheAdapter`, `createTieredAdapter` and every type the main entry exports except `FaultCall`, `StoreSuiteCheck`, `StoreSuiteOptions` and `StoreSuiteReport`. It leaves out `fileAdapter`, `azAdapter`, `gsAdapter`, `runStoreSuite`, `withStoreFaults` and `SDK_PACKAGES`. The Azure and Google adapters stay out: they use Node's HTTP agents and sockets, and the Google one finds its fetch on disk.
 
-`openBlobStore` and `new StoreRegistry()` register `https`, `memory` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`; an `r2` store needs `createR2Adapter(env.BUCKET)` there ([r2](adapters.md#r2-an-r2-binding-in-a-worker)). `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call; so `putFiles` and `getFiles` yield that error as each input's result. `put` of a stream fails `unsupported` too (see [Put sources](#put-sources)). `put` of any other source, `putStream`, `blob`, `readonly`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
+`openBlobStore` and `new StoreRegistry()` register `https`, `memory` and `s3`. An `s3` store loads the AWS SDK when it opens, so bundle the SDK packages with the Worker. Register others with `adapters: [...]` or `registerAdapter`; an `r2` store needs `createR2Adapter(env.BUCKET)` there ([r2](adapters.md#r2-an-r2-binding-in-a-worker)). `putFile` and `getFile` throw `StoreError` of kind `unsupported` with `details.operation` `"putFile"` or `"getFile"`, before any read, write or backend call; so `putFiles` and `getFiles` yield that error as each input's result. `put` of a stream fails `unsupported` too (see [Put sources](#put-sources)), and so do `files.put` with `compress` of a stream and `files.unzip`, which stores each file from a stream. `put` of any other source, `putStream`, `blob`, `readonly`, `get`, `getStream`, `has`, `stat`, `getRangeUnverified`, `list`, `remove`, `share` and `describe` behave as on Node.
+
+## Combined stores
+
+A combined store is a `StoreAdapter` built over `BlobStore`s your app has already opened. Pass it to `openBlobStore` in `adapters` and open its scheme; the URI path is ignored. When to combine stores: [Combine stores](concepts.md#combine-stores).
+
+```ts
+import type {
+  BlobStore,
+  CacheStoreOptions,
+  FallbackStoreOptions,
+  StoreAdapter,
+  TieredStoreOptions,
+} from "@clockgrove/grovestore";
+
+declare function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapter;
+declare function createCacheAdapter(options: CacheStoreOptions): StoreAdapter;
+declare function createTieredAdapter(options: TieredStoreOptions): StoreAdapter;
+declare const origin: BlobStore;
+```
+
+Each builder throws `StoreError` of kind `invalid_input` for a bad option. A combined store offers no `removeIf`, `share`, `uploadLink`, resumable `putFile` or `records`, so `openFiles` cannot use one, and `describe()` reports `share` and `upload` as `unsupported`. It offers `getRangeUnverified`, `remove`, `list` and `listEntries` where its stores do (as each builder says). `describe()` joins the stores' identities with `+`. A store that cannot describe itself counts as `unknown` for every operation.
+
+### createFallbackAdapter
+
+`FallbackStoreOptions`:
+
+| Option      | Type               | Effect                                                                                                                                                                                       |
+| ----------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stores`    | `BlobStore[]`      | the stores to read from in order; the first is the main store; at least one                                                                                                                  |
+| `write`     | `"all" \| "first"` | `"all"` (default): a write goes to every store and fails when one fails; `"first"`: it goes to the first store, whose failure fails the call, then to the others, whose failures are ignored |
+| `olderList` | `boolean`          | when the main store's list is `unavailable`, list from the next store that answers; those entries may be older. Default `false`: the error is thrown                                         |
+| `scheme`    | `string`           | the scheme the adapter opens; default `"fallback"`                                                                                                                                           |
+
+A read (`get`, `stat`, `getStream`, `getRangeUnverified`) tries the stores in order and moves on after an error of kind `unavailable`, `not_found` or `hash_mismatch`; any other error is thrown. A stream moves on only when it fails before its first byte; after that the error reaches the reader. `has` is `true` when any store has the blob and throws only when no store answered. When every store fails, the call throws `not_found` if every store said `not_found`, and otherwise the first error of another kind. `remove` runs on every store that offers it and is `true` when any removed the blob. `list` and `listEntries` come from the first store, or with `olderList` from the next one that answers only when the failure is `unavailable` and nothing was yielded yet. `describe()` reports `get` and `has` as the most capable of the stores; `put` as the least capable with `write: "all"` and the first store's with `"first"`; `list` as the first store's, or with `olderList` the most capable; `remove` as the least capable; `auth` is the first store's.
+
+### createCacheAdapter
+
+`CacheStoreOptions`:
+
+| Option         | Type        | Effect                                                                                                                        |
+| -------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `origin`       | `BlobStore` | the store that holds every blob                                                                                               |
+| `cache`        | `BlobStore` | where recent blobs are kept, typically a `file:` folder; it must offer `listEntries` and `remove`. Default: a store in memory |
+| `maxBytes`     | `number`    | the most bytes the cache keeps, a positive safe integer                                                                       |
+| `maxBlobBytes` | `number`    | the largest blob the cache keeps, a positive safe integer at most `maxBytes`; default `maxBytes`                              |
+| `scheme`       | `string`    | the scheme the adapter opens; default `"cache"`                                                                               |
+
+A read serves a cached blob through the cache store's own check; otherwise it reads the origin and keeps the blob when it fits `maxBlobBytes`. Past `maxBytes` the least recently used blobs are removed from the cache; a read of a cached blob counts as a use. A cached copy that is damaged (`hash_mismatch`) or gone (`not_found`) is dropped and read from the origin again; an `unavailable` cache is skipped and the origin answers. A stream is kept only when it ends with the blob whole and within `maxBlobBytes`. On open, the cache's existing blobs are indexed by modified time and evicted down to `maxBytes`. `put`, `putStream`, `remove`, `list` and `listEntries` go to the origin (a `put` also fills the cache; `putStream` does not; `remove` also drops the cached copy), and the cache store offers `remove` and `list` only where the origin does. `describe()` reports `get` as the more capable of origin and cache, and `has`, `put`, `list`, `remove` and `auth` as the origin's; the identity is `<origin> + <cache>`.
+
+### createTieredAdapter
+
+`TieredStoreOptions` (give exactly one of `maxFirstBytes` and `route`):
+
+| Option          | Type                                                   | Effect                                                                                                   |
+| --------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `first`         | `BlobStore`                                            | the first store                                                                                          |
+| `second`        | `BlobStore`                                            | the second store                                                                                         |
+| `maxFirstBytes` | `number`                                               | a blob of at most this many bytes goes to `first`, a larger one to `second`; a non-negative safe integer |
+| `route`         | `(blob: { hash: string; size: number }) => TierChoice` | chooses the store for a blob; `TierChoice` is `"first" \| "second"`                                      |
+| `scheme`        | `string`                                               | the scheme the adapter opens; default `"tiered"`                                                         |
+
+A read tries `first`, then `second` only after `not_found`; any other error is thrown (a stream moves on only before its first byte). `has` is `true` when either has the blob. `remove` runs on both and is `true` when either removed it. `list`, `listEntries`, `remove` and `getRangeUnverified` exist only when both stores offer them; a listing merges both stores and yields each hash once. `describe()` reports `get` and `has` as the more capable of the two, and `put`, `list` and `remove` as the less capable; `auth` is the first store's.
 
 ## runStoreSuite
 

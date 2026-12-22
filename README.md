@@ -130,6 +130,10 @@ For AWS S3, drop `endpoint` and name the region: `s3://my-bucket/media?region=us
 
 `uploadLink(hash, { size, expiresInS })` on an `s3` store signs a link for one `PUT` of exactly `size` bytes under `hash`, so a browser sends the file to the bucket and the bytes never pass through your server. The link signs a no-overwrite header and the SHA-256, and the bucket refuses other sizes. What the service enforces differs per service, so the app confirms the bytes with a verified read before it uses them. `az` and `gs` offer no `uploadLink`: `describe()` reports `upload` as `unsupported`. Details and a runnable recipe: [Let a browser upload a blob](docs/recipes.md#let-a-browser-upload-a-blob) and [Upload links](docs/concepts.md#upload-links).
 
+### Serve files over HTTP
+
+`serveStore(files, { authorize })` gives a Next.js route, a Hono or Express app or a Cloudflare Worker a handler for download, upload, list and remove. Every call is refused until your `authorize` function allows it, a change from another origin is refused and a download is an attachment. Runnable programs for each host: [Serve files over HTTP](docs/recipes.md#serve-files-over-http).
+
 ### Limit what is stored and shared
 
 `withRules(store, rules)` sets an app's limits once, for size, type, names and links, and every call through the result follows them. A refusal is a `RuleError` with a `rule` and nothing is stored. `uploadHandler(store)` brings the same rules to direct browser uploads. Details: [Rules](docs/reference.md#rules) and [Limit what a store takes](docs/recipes.md#limit-what-a-store-takes).
@@ -187,11 +191,13 @@ const saved = await files.put("# Summary", { name: "reports/summary.md" });
 console.log((await files.get(saved.id)).name); // reports/summary.md
 ```
 
-`files.erase(id)` keeps a file written in the last day unless told otherwise; `files.erase(id, { keepWrittenWithinMs: 0 })` erases at once.
+`files.erase(id)` keeps a file written in the last day unless told otherwise; `files.erase(id, { keepWrittenWithinMs: 0 })` erases at once. To remove every readable copy, see [Erase a file for good](docs/erasure.md).
 
 Costs, limits and sweeping: [Files with names](docs/concepts.md#files-with-names).
 
 To move, check or remove many blobs in one call, use `putFiles`, `getFiles`, `hasMany` and `removeMany`: they run several calls at once, take any iterable or async iterable (so `hasMany` and `removeMany` take `store.list()` straight in) and keep memory flat. See [Bulk calls](docs/reference.md#bulk-calls).
+
+To bring one store up to date with another, use `syncStores(source, target)`: it copies the blobs and named files the target lacks, `mirror: true` removes what the source lacks, and `dryRun: true` returns the plan only. See [Keeping two stores in step](docs/reference.md#keeping-two-stores-in-step).
 
 ### Keep Git LFS media in your own store
 
@@ -238,6 +244,10 @@ try {
 }
 ```
 
+### React when files change
+
+`readStoreEvents` turns an S3, R2, Google Cloud or Azure bucket notification into one event shape: a blob or a named file was stored or removed. `receiveStoreEvents` does the same for a webhook after checking its signature. See [React when files change](docs/recipes.md#react-when-files-change).
+
 ### Add your own backend and prove it
 
 An adapter is a scheme and an `open` function that returns a few methods. The store adds hash checks, streaming, typed errors and `describe()` around it, so every adapter behaves the same. `runStoreSuite` runs the conformance checks against any adapter without a test framework, and `withStoreFaults` makes chosen calls fail so you can test your error handling. See [Write your own adapter](docs/adapters.md#write-your-own-adapter), [Prove an adapter](docs/adapters.md#prove-an-adapter) and [Test your error handling](docs/recipes.md#test-your-error-handling).
@@ -277,14 +287,14 @@ Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whol
 
 ## Documentation
 
-| Doc                                | What it covers                                                                                                             |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, streaming, sharing, files with names, `describe()`, errors and credential sources |
-| [Recipes](docs/recipes.md)         | copy between stores, read through a cache, accept hashed uploads, read from a CDN, scoped keys, test error handling        |
-| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                                   |
-| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                  |
-| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                          |
-| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                                |
+| Doc                                | What it covers                                                                                                                                                              |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Concepts](docs/concepts.md)       | blobs and hashes, store URIs, integrity, combining stores (fallback, cache, tiered), streaming, sharing, files with names, `describe()`, errors and credential sources      |
+| [Recipes](docs/recipes.md)         | copy between stores, fall back to a copy, read through a cache, keep large blobs in another store, accept hashed uploads, read from a CDN, scoped keys, test error handling |
+| [Adapters](docs/adapters.md)       | all six built-in adapters in detail; write your own adapter and prove it                                                                                                    |
+| [Git LFS](docs/git-lfs.md)         | keep a repository's Git LFS media in a store: setup, credentials, CI and what it gives up                                                                                   |
+| [API reference](docs/reference.md) | every export, method, option, type and error kind                                                                                                                           |
+| [Example app](examples/blob-store) | a command-line program that stores a file and reads it back                                                                                                                 |
 
 ## Agent skills
 

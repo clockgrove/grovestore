@@ -4,17 +4,25 @@ Task-sized examples. Each one is a complete program in TypeScript: save it as `r
 
 - [Copy every blob to another store](#copy-every-blob-to-another-store)
 - [Sweep blobs no record uses](#sweep-blobs-no-record-uses)
+- [Erase a person's file for good](#erase-a-persons-file-for-good)
+- [Fall back to a copy](#fall-back-to-a-copy)
 - [Read through a local cache](#read-through-a-local-cache)
+- [Keep large blobs in another store](#keep-large-blobs-in-another-store)
 - [Accept an upload that names its hash](#accept-an-upload-that-names-its-hash)
 - [Pass a blob between tools](#pass-a-blob-between-tools)
+- [Let a browser upload a blob](#let-a-browser-upload-a-blob)
+- [Serve files over HTTP](#serve-files-over-http)
 - [Read from a CDN](#read-from-a-cdn)
 - [Serve blobs through a CDN](#serve-blobs-through-a-cdn)
 - [Show what a scoped key permits](#show-what-a-scoped-key-permits)
 - [Find what changed since the last pass](#find-what-changed-since-the-last-pass)
 - [Collect what several subagents saved under one name](#collect-what-several-subagents-saved-under-one-name)
+- [Download a set of files as one ZIP](#download-a-set-of-files-as-one-zip)
+- [Read an uploaded ZIP in as files](#read-an-uploaded-zip-in-as-files)
 - [Read part of a blob](#read-part-of-a-blob)
 - [Show transfer progress](#show-transfer-progress)
 - [Put a deadline on a call](#put-a-deadline-on-a-call)
+- [React when files change](#react-when-files-change)
 - [Test your error handling](#test-your-error-handling)
 - [Give an agent a store](#give-an-agent-a-store)
 - [Check your own S3 endpoint](#check-your-own-s3-endpoint)
@@ -117,36 +125,108 @@ console.log(await store.has(kept)); // true
 
 A failed removal comes back as a result with `ok: false` and does not stop the sweep; pass `stopOnError: true` to stop at the first one. To cap a sweep's time, pass `signal: AbortSignal.timeout(ms)`.
 
-## Read through a local cache
+## Erase a person's file for good
 
-Serve reads from a local folder and fall back to a remote store on `not_found`, filling the cache as you go. A cached blob never goes stale, because its hash names its bytes. If the disk damages one, the read fails `hash_mismatch`; treat that as a miss too, and storing the blob again repairs it.
+Erase every entry stored under a person's file name, then name what still holds the bytes. The steps, the checks and what each store can promise are on the [erasure](erasure.md) page; this program is its steps 2 to 4 for one name. `keepWrittenWithinMs: 0` is safe only when no `put` of the same bytes can be in flight ([step 3](erasure.md#steps)).
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const files = openFiles(store);
+await files.put("ana's scan, first draft", { name: "ana/scan.pdf" });
+await files.put("ana's scan", { name: "ana/scan.pdf" });
+await files.put("ana's scan", { name: "team/scan.pdf" }); // the same bytes under another name
+
+const left = new Set<string>();
+for (const entry of await Array.fromAsync(files.byName("ana/scan.pdf"))) {
+  const { fileDeleted } = await files.erase(entry.id, { keepWrittenWithinMs: 0 });
+  if (!fileDeleted) left.add(entry.hash);
+}
+for (const hash of left) {
+  const users = await Array.fromAsync(files.withHash(hash));
+  console.log(users.map((ref) => ref.name)); // [ 'team/scan.pdf' ]
+}
+```
+
+A hash left here is [shared bytes](erasure.md#shared-bytes): erase those entries too to erase it for everyone. Then close upload links, check the reads fail and look outside the store, as the page's steps 6 to 8 say.
+
+## Fall back to a copy
+
+Read from a main store and, when it lacks a blob or cannot be reached, from a copy. A read is checked against its hash in every store, so a damaged copy is skipped and never served. With the default `write: "all"` a write goes to both stores and fails when one fails; `write: "first"` writes to the main store, then tries the copy and ignores its failure. [Copy every blob to another store](#copy-every-blob-to-another-store) fills a copy that is behind. Entries are listed from the main store: a copy can lag, so a list from it could miss new blobs or show removed ones ([why](concepts.md#listing)).
 
 ```ts
 import { pathToFileURL } from "node:url";
-import { isStoreError, openBlobStore } from "@clockgrove/grovestore";
-import type { BlobStore } from "@clockgrove/grovestore";
+import { createFallbackAdapter, openBlobStore } from "@clockgrove/grovestore";
 
-async function getCached(cache: BlobStore, origin: BlobStore, hash: string): Promise<Uint8Array> {
-  try {
-    return await cache.get(hash);
-  } catch (error) {
-    if (!isStoreError(error) || !["not_found", "hash_mismatch"].includes(error.kind)) throw error;
-  }
-  const bytes = await origin.get(hash);
-  await cache.put(bytes);
-  return bytes;
-}
+const main = await openBlobStore(pathToFileURL("main").href);
+const copy = await openBlobStore(pathToFileURL("copy").href);
+const older = await copy.put("only in the copy");
+
+const adapter = createFallbackAdapter({ stores: [main, copy], write: "first" });
+const store = await openBlobStore("fallback:", { adapters: [adapter] });
+
+console.log(await main.has(older)); // false
+console.log(new TextDecoder().decode(await store.get(older))); // only in the copy
+
+const fresh = await store.put("new");
+console.log(await main.has(fresh)); // true
+console.log(await copy.has(fresh)); // true
+```
+
+## Read through a local cache
+
+Keep recent blobs from an origin in a local folder, within a size limit. A read of a blob the cache lacks reads the origin and keeps the blob; the next read comes from the folder. Past `maxBytes` the least recently used blobs are removed. A cached blob never goes stale, because its hash names its bytes; a damaged one fails its check and is read from the origin again. Listing, writes and removals go to the origin, because the folder holds only some blobs.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { createCacheAdapter, openBlobStore } from "@clockgrove/grovestore";
 
 const origin = await openBlobStore(pathToFileURL("origin").href);
 const cache = await openBlobStore(pathToFileURL("cache").href);
 const hash = await origin.put("hello");
 
+const adapter = createCacheAdapter({ origin, cache, maxBytes: 10_000_000 });
+const store = await openBlobStore("cache:", { adapters: [adapter] });
+
 console.log(await cache.has(hash)); // false
-console.log(new TextDecoder().decode(await getCached(cache, origin, hash))); // hello
+console.log(new TextDecoder().decode(await store.get(hash))); // hello
 console.log(await cache.has(hash)); // true
 ```
 
 In production the origin is often an `https://` CDN or an `s3://` bucket; the code does not change.
+
+## Keep large blobs in another store
+
+Send small blobs to one store and large ones to another, such as a local folder and a bucket. `maxFirstBytes` sends a blob of at most that many bytes to the first store; `route` decides from the blob's hash and size instead (give one of the two). A read tries the first store, then the second. A listing merges both stores.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { createTieredAdapter, openBlobStore } from "@clockgrove/grovestore";
+
+const small = await openBlobStore(pathToFileURL("small").href);
+const large = await openBlobStore(pathToFileURL("large").href);
+
+const bySize = createTieredAdapter({ first: small, second: large, maxFirstBytes: 16 });
+const store = await openBlobStore("tiered:", { adapters: [bySize] });
+const little = await store.put("tiny");
+const big = await store.put("a blob of more than sixteen bytes");
+console.log(await small.has(little), await large.has(little)); // true false
+console.log(await small.has(big), await large.has(big)); // false true
+
+const byRule = createTieredAdapter({
+  first: small,
+  second: large,
+  route: ({ size }) => (size % 2 === 0 ? "first" : "second"),
+  scheme: "even",
+});
+const evenStore = await openBlobStore("even:", { adapters: [byRule] });
+console.log(await small.has(await evenStore.put("four"))); // true
+
+let count = 0;
+for await (const _hash of store.list()) count += 1;
+console.log(count); // 3
+```
 
 ## Accept an upload that names its hash
 
@@ -300,6 +380,290 @@ The second upload fails because the key is held: a link never overwrites. A blob
 To apply rules to this flow, wrap the store with `withRules` and serve it with `uploadHandler(store)`, a handler from `Request` to `Response`. The page first `POST`s `{ hash, size, type, name }` as JSON and gets the link back, after the size, type and name were checked against the rules. When the upload finishes it `POST`s `{ hash, uploaded: true, type, name }`: the handler reads the blob verified, applies the rules and checks to the bytes that arrived, removes them if they are refused, and answers `{ hash, size, type }`. A refusal answers `{ error: { kind, rule, message } }`. The handler does no authentication, so the app puts its own around it. The protocol and statuses are in [Upload handler](reference.md#upload-handler).
 
 On `az` and `gs` stores `store.uploadLink` is absent and `describe()` reports `upload` as `unsupported`: [why](adapters.md#azure-and-google-cloud-upload-links). Receive the bytes in your app and call `putStream`, or use an `s3` store.
+
+## Serve files over HTTP
+
+`serveStore(target, options)` turns a store, or the files of `openFiles`, into one function from a web `Request` to a `Response`. It answers download (`GET`, `HEAD`), list, upload (`PUT`) and remove (`DELETE`) under a base path, and every call is refused until your `authorize` function allows it. That function sees the operation, the name (the hash for a plain store), the request, and for an upload its declared size and type. It returns `true`, or a grant that limits names to a `prefix`, uploads to `maxSize` bytes and uploads to `contentTypes`, or a refusal. A change from another origin is refused unless `origins` lists it, and a download is an attachment unless you pass `disposition`, so a stored web page cannot run on your origin. An error answer holds only the error kind and, for some, a short reason, never a credential, a bucket name or a local path. Every option and status is in the [reference](reference.md#servestore).
+
+All four programs below build the same handler over a `memory` store, let the caller `ada` write `text/*` files of at most 1000 bytes under `reports/`, and then call it as the host does.
+
+### Next.js
+
+A route module in the App Router exports one function per method. Next.js calls them with a web `Request`; the program calls them the same way, because Next.js itself is not installed here. Put the handler in `app/files/[...path]/route.ts`.
+
+```ts
+import { openBlobStore, openFiles, serveStore } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory://serve-next"));
+
+const handler = serveStore(files, {
+  basePath: "/files",
+  authorize: (call) =>
+    call.request.headers.get("x-user") === "ada" && {
+      prefix: "reports/",
+      maxSize: 1000,
+      contentTypes: ["text/*"],
+    },
+});
+
+// app/files/[...path]/route.ts
+export const GET = handler;
+export const HEAD = handler;
+export const PUT = handler;
+export const POST = handler;
+export const DELETE = handler;
+
+const ada = { "x-user": "ada", "content-type": "text/plain", "content-length": "5" };
+const upload = (name: string, headers: Record<string, string>) =>
+  PUT(new Request(`http://localhost/files/${name}`, { method: "PUT", headers, body: "hello" }));
+
+console.log((await upload("reports/a.txt", ada)).status); // 201
+console.log((await upload("reports/b.txt", { ...ada, "x-user": "eve" })).status); // 403
+
+const outside = await upload("private/a.txt", ada);
+console.log(outside.status, JSON.stringify(await outside.json())); // 403 {"error":{"kind":"forbidden","reason":"outside_prefix"}}
+```
+
+The name `private/a.txt` is outside the grant's prefix, so the call fails `forbidden` with the reason `outside_prefix`, and `eve` is refused by `authorize`.
+
+### Hono
+
+Hono hands the web `Request` to the handler as `c.req.raw`.
+
+```ts
+import { Hono } from "hono";
+import { openBlobStore, openFiles, serveStore } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory://serve-hono"));
+
+const handler = serveStore(files, {
+  basePath: "/files",
+  authorize: (call) =>
+    call.request.headers.get("x-user") === "ada" && {
+      prefix: "reports/",
+      maxSize: 1000,
+      contentTypes: ["text/*"],
+    },
+});
+
+const app = new Hono();
+app.all("/files/*", (c) => handler(c.req.raw));
+
+const ada = { "x-user": "ada", "content-type": "text/plain" };
+const big = await app.request("/files/reports/big.txt", {
+  method: "PUT",
+  headers: { ...ada, "content-length": "5000" },
+  body: "x".repeat(5000),
+});
+console.log(big.status, JSON.stringify(await big.json())); // 413 {"error":{"kind":"invalid_input","reason":"too_large"}}
+
+const html = await app.request("/files/reports/page.html", {
+  method: "PUT",
+  headers: { ...ada, "content-type": "text/html" },
+  body: "<h1>hi</h1>",
+});
+console.log(html.status); // 201
+
+const first = await app.request("/files/reports/page.html", { headers: ada });
+const etag = first.headers.get("etag") ?? "";
+console.log(first.status, first.headers.get("content-disposition")); // 200 attachment; filename="page.html"; filename*=UTF-8''page.html
+
+const again = await app.request("/files/reports/page.html", {
+  headers: { ...ada, "if-none-match": etag },
+});
+console.log(again.status); // 304
+```
+
+The upload of 5000 bytes is refused with 413 before the body is read, from its declared length. The page is stored as `text/html` and sent back as an attachment, with its `ETag`, which is the file's hash. A later request with `If-None-Match` set to that tag gets 304 and no body.
+
+### Express
+
+Express speaks Node's request and response, so a small bridge turns one into a web `Request` and writes the `Response` back. Mount the bridge before any body parser: `express.json()` and `express.raw()` read the body, and the handler needs it unread to stream it. Express 5 names a wildcard in a path, as in `/files/*splat`.
+
+```ts
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { Readable } from "node:stream";
+import type { ReadableStream } from "node:stream/web";
+import express from "express";
+import { openBlobStore, openFiles, serveStore } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory://serve-express"));
+
+const handler = serveStore(files, {
+  basePath: "/files",
+  authorize: (call) =>
+    call.request.headers.get("x-user") === "ada" && {
+      prefix: "reports/",
+      maxSize: 1000,
+      contentTypes: ["text/*"],
+    },
+});
+
+async function bridge(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(req.headers)) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item !== undefined) headers.append(name, item);
+    }
+  }
+  const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  const response = await handler(
+    new Request(`http://${req.headers.host}${req.url}`, {
+      method: req.method,
+      headers,
+      body: hasBody ? (Readable.toWeb(req) as ReadableStream<Uint8Array>) : undefined,
+      duplex: "half",
+    } as RequestInit),
+  );
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  if (response.body) Readable.fromWeb(response.body as ReadableStream<Uint8Array>).pipe(res);
+  else res.end();
+}
+
+// Mount it before any body parser: express.json() or express.raw() would read the body first.
+const app = express();
+app.all("/files/*splat", (req, res, next) => {
+  bridge(req, res).catch(next);
+});
+
+const server = app.listen(0);
+await new Promise((resolve) => server.once("listening", resolve));
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/files`;
+const ada = { "x-user": "ada", "content-type": "text/plain" };
+
+const put = await fetch(`${base}/reports/digits.txt`, {
+  method: "PUT",
+  headers: ada,
+  body: "0123456789",
+});
+console.log(put.status); // 201
+
+const part = await fetch(`${base}/reports/digits.txt`, { headers: { ...ada, range: "bytes=2-5" } });
+console.log(part.status, part.headers.get("content-range"), await part.text()); // 206 bytes 2-5/10 2345
+
+console.log(part.headers.get("content-disposition")); // attachment; filename="digits.txt"; filename*=UTF-8''digits.txt
+
+server.close();
+server.closeAllConnections();
+```
+
+A `Range` request answers 206 with the `Content-Range` of the bytes it holds. Range works on stores whose backend can read part of a blob, which the built-in stores can.
+
+### Cloudflare Workers
+
+A Worker exports an object with a `fetch` method, so the handler fits as it is. Import from `@clockgrove/grovestore`: the package's `workerd` condition picks the core, which has no local files. There a file is held in memory while it is stored, so `maxSize` also caps the memory an upload can take; set it.
+
+```ts
+import { openBlobStore, openFiles, serveStore } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory://serve-workers"));
+
+const handler = serveStore(files, {
+  basePath: "/files",
+  authorize: (call) =>
+    call.request.headers.get("x-user") === "ada" && {
+      prefix: "reports/",
+      maxSize: 1000,
+      contentTypes: ["text/*"],
+    },
+});
+
+const worker = { fetch: (request: Request) => handler(request) };
+export default worker;
+
+const ada = { "x-user": "ada", "content-length": "5" };
+const png = await worker.fetch(
+  new Request("http://localhost/files/reports/logo.png", {
+    method: "PUT",
+    headers: { ...ada, "content-type": "image/png" },
+    body: "hello",
+  }),
+);
+console.log(png.status, JSON.stringify(await png.json())); // 415 {"error":{"kind":"invalid_input","reason":"type_not_allowed"}}
+
+const note = await worker.fetch(
+  new Request("http://localhost/files/reports/note.txt", {
+    method: "PUT",
+    headers: { ...ada, "content-type": "text/plain" },
+    body: "hello",
+  }),
+);
+console.log(note.status); // 201
+```
+
+`image/png` is not in the grant's `contentTypes`, so the upload fails 415 before the body is read.
+
+### Send a large file straight to the bucket
+
+A file that passes through your server is limited by its time and memory. On an `s3` store a browser can instead send the bytes to the bucket and tell the server when it is done. Set `uploadSecret` (at least 32 bytes) so the server can sign a completion token. The page then makes three calls:
+
+1. `POST <path>?upload` with the JSON `{ "hash", "size", "contentType" }`. The `authorize` function is asked about a `put` with that size and type. The answer holds `link` (`url`, `method`, `headers`, `expiresAt`) and a `token`.
+2. `PUT` the file to `link.url` with exactly `link.headers`, as in [Let a browser upload a blob](#let-a-browser-upload-a-blob).
+3. `POST <path>?complete` with `{ "token" }`. The server asks `authorize` again, checks the stored size, reads the blob to check its hash, and only then adds the entry to the files. A blob with the wrong size or hash fails the call 422 `hash_mismatch`, and no entry is made. The blob is removed only when its bytes fail their own hash and no entry points at it; a valid blob of another size, or one an existing entry references, is kept.
+
+The program plays the page. The status 501 `unsupported` means the store cannot take a direct upload (it has no `uploadLink`, no `uploadSecret` is set, or the blob is already held): send the file through the server with `PUT` instead.
+
+```ts
+import { createHash, randomBytes } from "node:crypto";
+import { openBlobStore, openFiles, serveStore } from "@clockgrove/grovestore";
+import type { CredentialSource } from "@clockgrove/grovestore";
+
+const fromEnvironment: CredentialSource = {
+  name: "environment",
+  resolve: async () => {
+    const id = process.env.R2_ACCESS_KEY_ID;
+    const secret = process.env.R2_SECRET_ACCESS_KEY;
+    if (!id || !secret) return undefined;
+    return { kind: "key", id, secret };
+  },
+};
+
+const store = await openBlobStore(
+  `s3://${process.env.R2_BUCKET}/media?endpoint=https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  { credentialSources: [fromEnvironment] },
+);
+
+const handler = serveStore(openFiles(store), {
+  basePath: "/files",
+  // Keep one secret in your configuration so a token from one instance is good on another.
+  uploadSecret: randomBytes(32),
+  authorize: (call) =>
+    call.request.headers.get("x-user") === "ada" && { prefix: "reports/", maxSize: 10_000_000 },
+});
+
+const bytes = new TextEncoder().encode("a recording made in the browser");
+const hash = createHash("sha256").update(bytes).digest("hex");
+const url = "http://localhost/files/reports/recording.txt";
+const ada = { "x-user": "ada", "content-type": "application/json" };
+
+// 1. The page asks for a link, naming the hash and size it will send.
+const started = await handler(
+  new Request(`${url}?upload`, {
+    method: "POST",
+    headers: ada,
+    body: JSON.stringify({ hash, size: bytes.byteLength, contentType: "text/plain" }),
+  }),
+);
+console.log(started.status); // 200
+const { link, token } = (await started.json()) as {
+  link: { url: string; method: string; headers: Record<string, string> };
+  token: string;
+};
+
+// 2. The page sends the bytes straight to the bucket.
+const sent = await fetch(link.url, { method: link.method, headers: link.headers, body: bytes });
+console.log(sent.status); // 200
+
+// 3. The page reports it finished; the server checks size and hash, then keeps the entry.
+const completed = await handler(
+  new Request(`${url}?complete`, { method: "POST", headers: ada, body: JSON.stringify({ token }) }),
+);
+console.log(completed.status); // 201
+
+const read = await handler(new Request(url, { headers: ada }));
+console.log(await read.text()); // a recording made in the browser
+```
 
 ## Limit what a store takes
 
@@ -623,6 +987,53 @@ console.log(saved.length); // 3
 console.log(texts.sort().join(", ")); // summary of east, summary of north, summary of south
 ```
 
+## Download a set of files as one ZIP
+
+`files.zip` streams named files, or blobs by hash, as one ZIP with one blob open at a time, so a large set costs no more memory than a small one. Hand the stream to a `Response`; a compressed file named by its name is unpacked into the archive, while a hash goes in as the stored bytes.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+await files.put("first", { name: "report/a.txt" });
+await files.put("second", { name: "report/b.txt", compress: true });
+
+const response = new Response(
+  files.zip(["report/a.txt", { name: "report/b.txt", path: "b.txt" }]),
+  {
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": 'attachment; filename="report.zip"',
+    },
+  },
+);
+console.log(response.headers.get("Content-Type")); // application/zip
+console.log((await response.blob()).size > 0); // true
+```
+
+A name with no entry errors the stream with `not_found` after the headers are sent, so check the names first when the client must see a status code.
+
+## Read an uploaded ZIP in as files
+
+`files.unzip` stores each file of a ZIP under its path, after checking the whole directory. Pass a `Blob`: on Node, `openAsBlob(path)` from `node:fs` reads from disk as needed, so memory stays flat for a large upload. `maxEntries` (default 10000, counting folder entries as well as files) and `maxBytes` (default 1 GiB of unpacked bytes) bound what an archive may hold, and a path that climbs refuses the whole archive. Files stored before a failure found while unpacking stay, so give each upload its own `prefix`.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+await files.put("hello", { name: "greeting.txt" });
+const archive = await new Response(files.zip(["greeting.txt"])).blob();
+// With an upload on disk: const archive = await openAsBlob(path) from "node:fs".
+
+const entries = await files.unzip(archive, {
+  prefix: "uploads/42/",
+  maxBytes: 10_000_000,
+  compress: true,
+});
+console.log(entries.map((entry) => entry.name).join()); // uploads/42/greeting.txt
+console.log(await new Response(await files.read(entries[0])).text()); // hello
+```
+
 ## Read part of a blob
 
 `getRangeUnverified` streams just a byte range, such as the head of a large file. The bytes are **not checked against the hash**: only a whole read (`get`, `getStream` or `getFile`) is verified. A range past the end stops at the end, and an offset at or past the end gives an empty stream. Every built-in adapter offers it; check `store.getRangeUnverified` before you call.
@@ -865,6 +1276,102 @@ try {
   await rm(folder, { recursive: true, force: true });
 }
 ```
+
+## React when files change
+
+A bucket tells you when a blob or a named file is written or removed, and `readStoreEvents` turns that notification into the same `StoreEvent` for every provider: `id`, `action` (`stored` or `removed`), `source`, `time`, and the `hash` or `name` that changed. Objects that are not the store's blobs or named files, and objects under another prefix or in another bucket, are left out. This program reads the example message from AWS's "Event message structure", with its key set to a blob's key.
+
+```ts
+import { createHash } from "node:crypto";
+import { readStoreEvents } from "@clockgrove/grovestore";
+
+const hash = createHash("sha256").update("hello").digest("hex");
+const message = {
+  Records: [
+    {
+      eventVersion: "2.2",
+      eventSource: "aws:s3",
+      awsRegion: "us-west-2",
+      eventTime: "1970-01-01T00:00:00.000Z",
+      eventName: "ObjectCreated:Put",
+      userIdentity: { principalId: "AIDAJDPLRKLG7UEXAMPLE" },
+      requestParameters: { sourceIPAddress: "127.0.0.1" },
+      responseElements: {
+        "x-amz-request-id": "C3D13FE58DE4C810",
+        "x-amz-id-2": "FMyUVURIY8/IgAtTv8xRjskZQpcIZ9KG4V5Wp6S7S/JRWeUWerMUE5JgHvANOjpD",
+      },
+      s3: {
+        s3SchemaVersion: "1.0",
+        configurationId: "testConfigRule",
+        bucket: {
+          name: "amzn-s3-demo-bucket",
+          ownerIdentity: { principalId: "A3NL1KOZZKExample" },
+          arn: "arn:aws:s3:::amzn-s3-demo-bucket",
+        },
+        object: {
+          key: `media/sha256/${hash}`,
+          size: 5,
+          eTag: "5d41402abc4b2a76b9719d911017c592",
+          sequencer: "0A1B2C3D4E5F678901",
+        },
+      },
+    },
+  ],
+};
+
+for (const event of readStoreEvents(message, { store: "s3://amzn-s3-demo-bucket/media" })) {
+  console.log(`${event.action} ${event.source} ${event.hash} ${event.size} bytes`); // stored s3 <...> 5 bytes
+  console.log(event.id.startsWith("s3:amzn-s3-demo-bucket/media/sha256/")); // true
+}
+```
+
+An endpoint that a provider calls takes a `Request` through `receiveStoreEvents`, which checks it first and answers a handshake with `reply`. This handler serves an Event Grid subscription on an Azure container. Event Grid asks for the validation code before it delivers anything:
+
+```ts
+import { receiveStoreEvents } from "@clockgrove/grovestore";
+
+const code = "512d38b6-c7b8-40c8-89fe-f46f9e9622b6";
+const request = new Request("https://app.example.com/store-events", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify([
+    {
+      id: "2d1781af-3a4c-4d7c-bd0c-e34b19da4e66",
+      topic:
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/myaccount",
+      subject: "",
+      data: {
+        validationCode: code,
+        validationUrl: "https://rp-example.eventgrid.azure.net/validate",
+      },
+      eventType: "Microsoft.EventGrid.SubscriptionValidationEvent",
+      eventTime: "2026-01-01T00:00:00.000Z",
+      metadataVersion: "1",
+      dataVersion: "2",
+    },
+  ]),
+});
+
+const result = await receiveStoreEvents(request, { store: "az://myaccount/media" });
+console.log(result.events.length); // 0
+console.log(result.reply?.validationResponse === code); // true
+```
+
+In a real handler, return `Response.json(result.reply)` when `reply` is set, `new Response(null, { headers: result.replyHeaders })` when `replyHeaders` is set, and otherwise answer `200` once you have recorded each event. For `subscribeUrl`, send a `GET` to it and answer `200`. A `StoreError` of kind `unauthenticated` means the check failed: answer `401`. `unavailable` means a signing key could not be fetched: answer `503` and the provider retries.
+
+Delivery is at least once and not in order. Record each event's `id` and skip one you have seen, and compare `time` before you act on a change to a blob you already hold. Watching a local folder is not covered: a `file` store has no notifications.
+
+### Setup for each provider
+
+Point each notification at the store's prefix, so only its objects are announced, and name `store` as the same bucket and prefix.
+
+- **S3 to SQS.** Add a bucket notification configuration with a queue destination for `s3:ObjectCreated:*` and `s3:ObjectRemoved:*` and a prefix filter `<prefix>/`, using `aws s3api put-bucket-notification-configuration`. The queue's policy must allow `s3.amazonaws.com` to `sqs:SendMessage` from the bucket. Read with `ReceiveMessage` and pass each of its `Messages` to `readStoreEvents`; delete a message once handled.
+- **S3 to SNS.** Give the topic a policy that lets the bucket publish, point the same notification configuration at the topic, and subscribe your HTTPS endpoint with `aws sns subscribe --protocol https`. Leave raw message delivery off. `receiveStoreEvents` verifies each message; for the subscription's confirmation it returns `subscribeUrl`, and a `GET` to it confirms. Pass `sns: { topicArns: [...] }` with your topic's ARN: without it, or from another topic, a message fails `unauthenticated`, since any AWS account can subscribe your endpoint to its own topic.
+- **S3 to EventBridge.** Turn on EventBridge notifications for the bucket, then add a rule with source `aws.s3` and detail types `Object Created` and `Object Deleted`, and an SQS queue, a Lambda function or an API destination as its target. A queue or function receives the event for `readStoreEvents`; an API destination calls your endpoint, which `receiveStoreEvents` reads without a check, so keep a secret in the URL or use the connection's API key header.
+- **S3 to Lambda.** Make the function a notification destination of the bucket and pass its `event` to `readStoreEvents`.
+- **R2 to Queues.** Run `npx wrangler r2 bucket notification create <bucket> --event-type object-create --event-type object-delete --queue <queue> --prefix <prefix>/`. The queue's consumer Worker passes `batch.messages.map((m) => m.body)` to `readStoreEvents`. Importing from `@clockgrove/grovestore` in a Worker resolves to the core, which has both functions.
+- **Google Cloud to Pub/Sub.** Run `gcloud storage buckets notifications create gs://<bucket> --topic=<topic> --payload-format=json --object-prefix=<prefix>/ --event-types=OBJECT_FINALIZE,OBJECT_DELETE`. With a pull subscription, pass each received message to `readStoreEvents`. With a push subscription, create it with authentication (a service account and an audience) and call `receiveStoreEvents(request, { store, pubsub: { audience, email } })` with that audience and the service account's email (both are required, since any Google service account can mint a token for your audience); a push with no valid token fails `unauthenticated`.
+- **Azure to Event Grid.** Run `az eventgrid event-subscription create` on the storage account with `--included-event-types Microsoft.Storage.BlobCreated Microsoft.Storage.BlobDeleted` and `--subject-begins-with /blobServices/default/containers/<container>/blobs/<prefix>/`. A webhook endpoint calls `receiveStoreEvents` and answers the validation handshake with `reply`; a CloudEvents schema subscription also sends an `OPTIONS` check answered with `replyHeaders`. Or use a Storage Queue destination, and pass each message it holds, parsed from JSON, to `readStoreEvents`. Event Grid does not sign deliveries: protect the endpoint with a secret in its URL that you check, or with Microsoft Entra delivery authentication.
 
 ## Test your error handling
 

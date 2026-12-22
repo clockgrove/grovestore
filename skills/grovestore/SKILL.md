@@ -68,8 +68,11 @@ Take the URI from configuration, as here, so the same code runs on a folder and 
 | many hashes to write to files          | `getFiles(store, [{ hash, path }])`              | flat           |
 | many hashes to check                   | `hasMany(store, hashes)`                         | flat           |
 | many hashes to remove                  | `removeMany(store, hashes, { condition? })`      | flat           |
+| a second store to bring up to date     | `syncStores(source, target, { mirror?, dryRun? })` | grows with the number of entries and blobs |
 
-The four bulk calls take any iterable or async iterable (`hasMany` and `removeMany` take `store.list()` and `store.listEntries()` as they are; `putFiles` takes file paths and `getFiles` takes `{ hash, path }`) and yield `{ input, ok: true, value }` or `{ input, ok: false, error }` in completion order, so check `ok` and match by `input`. They run `concurrency` calls at once (default 8) and pull inputs only as slots free, so memory stays flat. `stopOnError: true` stops at the first failure and rejects with it; `signal` aborts the running calls and rejects with `signal.reason`. `runMany(inputs, work)` runs your own per-input work the same way.
+The four bulk calls take any iterable or async iterable (`hasMany` and `removeMany` take `store.list()` and `store.listEntries()` as they are; `putFiles` takes file paths and `getFiles` takes `{ hash, path }`) and yield `{ input, ok: true, value }` or `{ input, ok: false, error }` in completion order, so check `ok` and match by `input`. They run `concurrency` calls at once (default 8) and pull inputs only as slots free, so memory stays flat (`syncStores` is not one of them: it holds every source entry and hash while it plans). `stopOnError: true` stops at the first failure and rejects with it; `signal` aborts the running calls and rejects with `signal.reason`. `runMany(inputs, work)` runs your own per-input work the same way.
+
+`syncStores(source, target)` copies the blobs and named-file entries the target lacks (a file is skipped when `target.has(hash)`); it stores every file before any entry, so an interrupted call leaves no entry without its file and a second call finishes. `mirror: true` (default false) also removes target entries and blobs the source lacks, and fails `invalid_input` on an empty source unless `allowEmptySource: true`. `dryRun: true` returns the `{ plan }` and changes nothing.
 
 `az`, `gs`, `s3`, `file` and `memory` stores take writes. An `https` store is read only.
 
@@ -136,6 +139,10 @@ server.close();
 - The temporary folder needs disk space for every upload in progress. `/tmp` is memory on some systems; `TMPDIR` or `tempDir` moves it. `maxSize` stops an upload that runs past a cap, as it fails `invalid_input` before the disk fills.
 - Send the saved size as `Content-Length`. The store holds back the last chunk until the hash checks out, so a damaged blob then reaches the client as a broken download, not a complete one.
 - Serve files from untrusted users as attachments, as here, so that an HTML or SVG file does not run on your site.
+
+### Serve a store as a handler
+
+`serveStore(store or files, { authorize })` returns a `(request: Request) => Promise<Response>` for Next.js (`export const GET = handler` and the other methods in `app/files/[...path]/route.ts`), Hono (`app.all("/files/*", (c) => handler(c.req.raw))`), Express (bridge Node's request to a web `Request`, mounted before any body parser) and Cloudflare Workers (`{ fetch: handler }`). `authorize` is required and called for every operation (`get`, `list`, `put`, `remove`); return `false` to refuse or `true` or `{ prefix, maxSize, contentTypes }` to allow with limits. Changes from another origin are refused unless `origins` lists it; downloads are attachments by default. With `uploadSecret` and an `s3` store, a browser can send a large file straight to the bucket (`POST ?upload`, `PUT` to the link, `POST ?complete`), and the entry is made only after the server has checked size and hash. Error answers are `{ "error": { "kind", "reason"? } }` and hold no credential or path. Details: [Serve files over HTTP](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#serve-files-over-http) and [serveStore](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md#servestore).
 
 ## Limit what is stored and shared
 
@@ -227,9 +234,13 @@ A hash is not permission. Anyone who can reach the store and knows a hash can re
 
 Use plain hashes when your own records hold the hash. Use `openFiles(store)` when a file needs a name, content type, metadata or expiry kept with it: `put` returns an entry with its own `id` and `hash`, and saving a name again adds an entry, never replaces one. `get` takes an id; `byName`, `find({ prefix })`, `find({ pattern })` and `withHash` return every match as an async iterable that fetches pages as you read, so `for await` and `break` when you have enough; `Array.fromAsync` collects all.
 
+A name is at most 900 encoded characters, and fewer where the store's keys or paths are short: on `s3`, `az` and `gs`, 1024 less 109 and the length of `<prefix>/metadata/`, so a long prefix lowers it; on `file`, the platform's longest path (4095 bytes on Linux, 1023 on macOS) less 116 and the length of `<folder>/metadata`, and up to 40 less again when the name's last part is shorter than 41 characters. `put` refuses a longer name before it stores the file, with `invalid_input`, `details.reason` `too_long` and `details.maxLength`, the limit for that name in that store; a part over 240 encoded characters gives `details.maxPartLength` (240) instead. Keep prefixes short and folders shallow when names are long.
+
+`put(source, { compress: true })` stores a gzip when it is strictly smaller (`entry.encoding === "gzip"`, `hash` and `size` are the gzip's, `originalHash` and `originalSize` the original's); read the original with `files.read(entry)`, a stream that fails `hash_mismatch` at the end on a mismatch. `getRangeUnverified`, `share`, `get` and other tools on `entry.hash` see gzip bytes, so store without `compress` what you range-read or share. `files.zip(items)` streams names (`"a/b.txt"`, `{ name, path? }`) or `{ hash, path? }` as one ZIP; `files.unzip(blob, { prefix, maxEntries, maxBytes, compress })` stores each file and returns the entries, refusing a path that climbs with `invalid_input` (`details.reason`). Pass a `Blob` (`openAsBlob(path)` on Node); `unzip` and `compress` of a stream need a file system.
+
 `latest(name)` is the only call that chooses. Do not use it when several writers save under one name or when you need a particular save: it goes by write time to the millisecond across machines' clocks. Keep the `id` that `put` returned, or iterate `byName` and read each by id.
 
-`erase(id)` keeps a file written in the last day unless told otherwise; `erase(id, { keepWrittenWithinMs: 0 })` erases at once. It deletes the file only when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day). Calling `remove`, `erase` or `removeName` again finishes an interrupted removal. A failed `put`, or a removal that stopped after deleting the entry and is not called again, can leave a marker with no entry (and, for a removal, its `metadata/removing/` record), which keeps the file from sweeps and `erase` until `sweep({ checkMarkers: true })` removes it (`delete: true`); that costs one entry read per marker older than `keepWrittenWithinMs`, so leave it off by default. `sweep` reports by default and deletes only with `delete: true`. A file stored with plain `store.put` has no entry, so a delete sweep removes it unless its hash is in `keep`. Backends without records (`https`, third-party adapters lacking `records`) fail `unsupported`. Costs and limits: [Files with names](https://github.com/clockgrove/grovestore/blob/main/docs/concepts.md#files-with-names).
+`erase(id)` keeps a file written in the last day unless told otherwise; `erase(id, { keepWrittenWithinMs: 0 })` erases at once. It deletes the file only when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day). Calling `remove`, `erase` or `removeName` again finishes an interrupted removal. A failed `put`, or a removal that stopped after deleting the entry and is not called again, can leave a marker with no entry (and, for a removal, its `metadata/removing/` record), which keeps the file from sweeps and `erase` until `sweep({ checkMarkers: true })` removes it (`delete: true`); that costs one entry read per marker older than `keepWrittenWithinMs`, so leave it off by default. `sweep` reports by default and deletes only with `delete: true`. A file stored with plain `store.put` has no entry, so a delete sweep removes it unless its hash is in `keep`. Backends without records (`https`, third-party adapters lacking `records`) fail `unsupported`. When a person's file must be erased for good, follow [Erase a file for good](https://github.com/clockgrove/grovestore/blob/main/docs/erasure.md): it covers versions, soft delete, locks, upload and share links, shared bytes and fresh files. Costs and limits: [Files with names](https://github.com/clockgrove/grovestore/blob/main/docs/concepts.md#files-with-names).
 
 ## Delete safely
 
@@ -292,14 +303,23 @@ await store.get(hash).catch((error) => {
 });
 ```
 
+## Combine stores
+
+`createFallbackAdapter({ stores, write?, olderList? })`, `createCacheAdapter({ origin, cache?, maxBytes, maxBlobBytes? })` and `createTieredAdapter({ first, second, maxFirstBytes | route })` build a `StoreAdapter` over stores you opened. Pass it in `adapters` and open its scheme (`fallback:`, `cache:`, `tiered:`, or your `scheme`). A fallback store reads the next store when one lacks the blob, is unreachable or holds a damaged copy (`write: "all"` by default, or `"first"`); a cache store keeps recent origin blobs in a folder within `maxBytes`; a tiered store sends a blob to one of two stores by size or `route`. Every read is still hash-checked, so a damaged copy is skipped, never served. They offer no `share`, `uploadLink`, `removeIf` or `records`, so `openFiles` cannot use one. Entries are listed from the main store unless `olderList: true`: a copy can lag, so its list may miss new blobs or show removed ones, and a sweep or change pass built on it would remove blobs in use or skip new ones. A cache store always lists from its origin; a tiered store lists both stores merged. Details: [Combine stores](https://github.com/clockgrove/grovestore/blob/main/docs/concepts.md#combine-stores).
+
 ## Give an agent the store
 
 `@clockgrove/grovestore/ai-sdk`, `/openai-agents` and `/claude-agent-sdk` give an agent SDK tools over an open store. See [agent tools](references/agent-tools.md) for the three calls, the options, approval per SDK and the warning that stored content is untrusted input to a model.
 
+## React when files change
+
+`readStoreEvents(notification, { store })` turns an S3, R2, Google Cloud or Azure notification (a queue message, an SNS or Pub/Sub body, a Lambda event, a Queues batch) into `StoreEvent`s: `id`, `action` (`stored` or `removed`), `source`, `time` and the `hash` or `name` that changed. `receiveStoreEvents(request, { store, ... })` does the same for a webhook `Request` after checking an SNS signature or a Pub/Sub token, and sets `reply`, `replyHeaders` or `subscribeUrl` for a handshake. Delivery is at least once and unordered, so skip an `id` you have seen. Setup for each provider is in the [recipe](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#react-when-files-change).
+
 ## Go deeper
 
-- Worked programs (copy between stores, read-through cache, hashed uploads, CDN reads): [recipes](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md)
+- Worked programs (copy between stores, fallback to a copy, read-through cache, tiered stores, hashed uploads, CDN reads): [recipes](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md)
 - Observe every call: pass `observer` (on `openBlobStore` or `StoreRegistry`), a synchronous function told a `start` and an `end` event per call (`operation`, `scheme`, `hash`, `bytes`, `durationMs`, `outcome`, `errorKind`); events never hold URIs, credentials or bytes. See the recipes for OpenTelemetry spans and an audit log.
+- Erase a file so no readable copy is left: [erasure](https://github.com/clockgrove/grovestore/blob/main/docs/erasure.md)
 - Every option and type: [API reference](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md)
 - A backend that is not built in: the `grovestore-adapter` skill
 - Git LFS media in a store: the `grovestore-git-lfs` skill

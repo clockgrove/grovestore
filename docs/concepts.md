@@ -151,7 +151,7 @@ console.log((await files.erase(other.id, { keepWrittenWithinMs: 0 })).fileDelete
 console.log(await store.has(other.hash)); // false
 ```
 
-The delay is there so that a concurrent `put` of the same file cannot lose it: the put may have stored the file but not yet its entry, and a delete in that gap would leave an entry without a file. Use `0` only when no write of the same file can be in flight. Calling `erase` again after an interruption finishes the work.
+The delay is there so that a concurrent `put` of the same file cannot lose it: the put may have stored the file but not yet its entry, and a delete in that gap would leave an entry without a file. Use `0` only when no write of the same file can be in flight. Calling `erase` again after an interruption finishes the work. To remove every readable copy, including versions, soft delete and links, see [Erase a file for good](erasure.md).
 
 ### Do not use `latest` to pick a save you need
 
@@ -175,7 +175,11 @@ Length is counted in the encoded form: the lowercase ASCII letters, digits, `.`,
 
 The encoding keeps names that Windows treats as equal or reserved apart: `a` and `a.` are different names, as are `con` and `nul` and every other device name, so a store folder reads back the same on every platform.
 
-On `s3`, `az` and `gs` a key is at most 1024 bytes, and the longest key a save writes is its marker: the store's prefix, `metadata/`, then 109 characters plus the encoded name (110 or more with an expiry past the year 5188). So on those stores a name may be at most 1024 − 109 − the length of `<prefix>/metadata/` characters long: 898 on `s3://bucket/pre/fix`, while with no prefix or one of up to 5 characters the general 900 is the lower limit. `put` refuses a longer name with `invalid_input` before it stores the file. A store with a long prefix lowers the limit by as much, so keep prefixes short.
+On `s3`, `az` and `gs` a key is at most 1024 bytes, and the longest key a save writes is its marker: the store's prefix, `metadata/`, then 109 characters plus the encoded name (110 or more with an expiry past the year 5188). So on those stores a name may be at most 1024 − 109 − the length of `<prefix>/metadata/` characters long: 898 on `s3://bucket/pre/fix`, while with no prefix or one of up to 5 characters the general 900 is the lower limit. A store with a long prefix lowers the limit by as much, so keep prefixes short.
+
+The `file` adapter limits a name by the platform's longest path: 4095 bytes on Linux, 1023 on macOS and 32758 on Windows. From that it subtracts the length of the store folder's `<folder>/metadata/` path and 6 for the hash fan-out (`hashes/ab/cd/`). So a name may be at most the platform's longest path − 116 − the length of `<folder>/metadata` characters long: on macOS that is 898 less the folder path's length, always below 900, and on Linux it is below 900 only for a folder path longer than 3070 bytes. A record is first written as a 41-character temporary file beside its last part, so a name whose last part is shorter than 41 characters may be that much shorter again. `memory` has no limit beyond 900.
+
+`put` refuses a name that does not fit with `invalid_input` and `details.reason` `too_long`, before it stores the file, so a refused name leaves nothing in the store. The message and `details.maxLength` give how long the encoded name may be in that store (on `file`, for a name with that last part); for a part that is too long, `details.maxPartLength` is 240.
 
 ### What each call costs
 
@@ -233,17 +237,104 @@ A `put` whose entry write failed, or a removal that stopped after deleting the e
 
 To run a big sweep in parallel, give each worker a hash range with `from` and `before` (hex prefixes are fine). To resume one that stopped, pass `after`, the hash of the last finding you handled.
 
+## Two stores in step
+
+`syncStores(source, target)` copies the blobs and named files that `target` lacks. A file the target already has by hash is skipped, so a second run plans nothing. Pass `dryRun: true` to see the plan first, and `mirror: true` to also remove what the source lacks. See [Keeping two stores in step](reference.md#keeping-two-stores-in-step).
+
+```ts
+import { openBlobStore, openFiles, syncStores } from "@clockgrove/grovestore";
+
+const source = await openBlobStore("memory:");
+const target = await openBlobStore("memory:");
+await openFiles(source).put("hello", { name: "a.txt" });
+
+const { plan } = await syncStores(source, target, { dryRun: true });
+console.log(plan.copyFiles.length); // 1
+console.log(plan.copyEntries.length); // 1
+
+await syncStores(source, target);
+const again = await syncStores(source, target, { dryRun: true });
+console.log(again.plan.copyFiles.length + again.plan.copyEntries.length); // 0
+```
+
+### Compressed files
+
+`put(source, { compress: true })` gzips the content and keeps the gzip only when it is strictly smaller; otherwise the content is stored as it is, with no `encoding` field (empty content never shrinks). Memory stays flat: a string, bytes or `Blob` is read twice, and a stream waits in a temporary file first, so a stream source fails `unsupported` where there is no file system, as `put` of a stream does.
+
+A compressed entry describes the stored gzip and the original side by side: `hash` and `size` are the gzip blob's, and `encoding` (`"gzip"`), `originalHash` and `originalSize` are the original's. Markers, `withHash`, `sweep` and `erase` work on the stored (gzip) hash. `files.read(entry)` (or an id) returns a stream of the original bytes: it unpacks a gzip entry and fails `hash_mismatch` at the end when the bytes do not match `originalHash` and `originalSize`, and it reads a plain entry through `getStream`.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+
+const text = "grove ".repeat(1000);
+const entry = await files.put(text, { name: "notes/long.txt", compress: true });
+console.log(entry.encoding); // gzip
+console.log(entry.size < entry.originalSize!); // true
+console.log((await new Response(await files.read(entry)).text()) === text); // true
+
+const small = await files.put("hi", { name: "notes/small.txt", compress: true });
+console.log(small.encoding); // undefined
+console.log(await new Response(await files.read(small)).text()); // hi
+```
+
+What a compressed file means elsewhere:
+
+- **Ranges.** `getRangeUnverified(entry.hash, …)` returns bytes of the gzip, not of the original, and there is no range read of the original. Store content you need ranges of without `compress`.
+- **Share links.** `share(entry.hash, …)` links to the gzip bytes as stored. The link sends no `Content-Encoding`, so the reader receives gzip data. Give it a `fileName` ending `.gz` and `contentType: "application/gzip"`, or store without `compress` the files you share.
+- **Other tools that read the bucket.** The object under the gzip's hash holds gzip data (`gunzip` restores it) and its key is the hash of the gzip. Only the entry record under `metadata/` knows the original's hash and size. Plain `get`, `getStream` and `getFile` of `entry.hash` give gzip bytes; use `files.read` for the original.
+
+### ZIP archives
+
+`files.zip(items)` returns a stream of one ZIP. An item is a name (the newest entry of that name, unpacked), `{ name, path? }`, or `{ hash, path? }`, whose `path` in the archive defaults to the hash and which works without records. One blob is open at a time, entries are deflated, ZIP64 is used when needed, and memory grows only with a small directory record per entry. A name with no entry errors the stream `not_found`.
+
+`files.unzip(source, options?)` stores each file of a ZIP and resolves the entries in archive order. It needs random access, so pass a `Blob`; on Node `openAsBlob(path)` from `node:fs` keeps memory flat. Before anything is stored it checks the whole directory and every name, and it counts bytes as they unpack. A refusal is `invalid_input` with `details.reason`:
+
+| `details.reason`   | When                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------- |
+| `climbs`           | a path that is absolute, has a drive letter, a backslash, NUL, or an empty, `.` or `..` part |
+| `too_many_entries` | more entries than `maxEntries` (default 10000), folder entries included                      |
+| `too_large`        | declared or unpacked bytes past `maxBytes` (default 1 GiB, 1073741824)                       |
+| `corrupt`          | a damaged archive, or a file that unpacks to more than its declared size                     |
+| `crc`              | a file whose checksum does not match                                                         |
+
+Encrypted entries and methods other than stored and deflate fail `unsupported`. Directory entries are skipped. Files stored before a failure found while unpacking (`too_large`, `corrupt`, `crc`) stay. Each file is stored from a stream, so `unzip` needs a file system.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const files = openFiles(await openBlobStore("memory:"));
+await files.put("one", { name: "docs/a.txt" });
+await files.put("two", { name: "docs/b.txt" });
+
+const archive = await new Response(files.zip(["docs/a.txt", "docs/b.txt"])).blob();
+
+const back = openFiles(await openBlobStore("memory:"));
+const entries = await back.unzip(archive, { prefix: "restored/" });
+console.log(entries.map((entry) => entry.name).join()); // restored/docs/a.txt,restored/docs/b.txt
+
+try {
+  await back.unzip(archive, { maxEntries: 1 });
+} catch (error) {
+  console.log((error as { details: { reason: string } }).details.reason); // too_many_entries
+}
+```
+
 ## Streaming and memory
 
-| Method               | Takes or gives                                          | Memory                     |
-| -------------------- | ------------------------------------------------------- | -------------------------- |
-| `put`                | a `Uint8Array`, returns its hash                        | the whole blob             |
-| `get`                | a hash, returns a `Uint8Array`                          | the whole blob             |
-| `putFile`            | a file path, returns its hash                           | flat on writable built-ins |
-| `getFile`            | a hash and a target path                                | flat on all built-ins      |
-| `putStream`          | a hash, a web `ReadableStream` and its size             | flat on writable built-ins |
-| `getStream`          | a hash, returns a web `ReadableStream`                  | flat on all built-ins      |
-| `getRangeUnverified` | a hash and a byte range, returns a web `ReadableStream` | flat on all built-ins      |
+| Method               | Takes or gives                                          | Memory                          |
+| -------------------- | ------------------------------------------------------- | ------------------------------- |
+| `put`                | a `Uint8Array`, returns its hash                        | the whole blob                  |
+| `get`                | a hash, returns a `Uint8Array`                          | the whole blob                  |
+| `putFile`            | a file path, returns its hash                           | flat on writable built-ins      |
+| `getFile`            | a hash and a target path                                | flat on all built-ins           |
+| `putStream`          | a hash, a web `ReadableStream` and its size             | flat on writable built-ins      |
+| `getStream`          | a hash, returns a web `ReadableStream`                  | flat on all built-ins           |
+| `getRangeUnverified` | a hash and a byte range, returns a web `ReadableStream` | flat on all built-ins           |
+| `files.read`         | an entry or id, returns the original bytes as a stream  | flat on all built-ins           |
+| `files.zip`          | names or hashes, returns one ZIP as a stream            | flat; one blob open             |
+| `files.unzip`        | a `Blob` holding a ZIP, stores each file                | flat given a file-backed `Blob` |
 
 `file`, `memory`, `az`, `gs` and `s3` stream reads and writes natively, and `https` streams reads. An adapter without its own `putStream` or `getStream` holds a whole blob in memory while the store streams it.
 
@@ -311,6 +402,49 @@ The link signs three conditions. What each service does with them differs:
 `az` and `gs` stores offer no `uploadLink`, and `describe()` reports `upload` as `unsupported`. A SAS signs no request header, so on `az` it cannot bind the body's size or SHA-256, and Azure checks only an MD5 or CRC64 that the client chooses to send. On `gs` a V4 signed URL could bind the size and refuse an overwrite, but Cloud Storage checks only MD5 and CRC32C, never SHA-256, so other bytes could sit under the key and no later upload through a link could replace them. To take uploads on those stores, receive the bytes in your app and call `putStream`, or use an `s3` store.
 
 Confirm the bytes before you use them. When your app learns the browser finished, read the blob with a verified read: `store.get(hash)`, or for a large blob drain `store.getStream(hash)`, which errors `hash_mismatch` at its end. On `hash_mismatch`, call `store.remove(hash)` so the key is free again. Until the read passes, treat the upload as unverified, for example by keeping your record of it pending. On a service that enforces SHA-256 the read still guards against a misconfiguration. `stat(hash)` confirms the blob is present and its size cheaply, but not its bytes. A runnable program: [Let a browser upload a blob](recipes.md#let-a-browser-upload-a-blob).
+
+## Combine stores
+
+Three builders make one store out of stores your app has already opened. Each returns a `StoreAdapter`; pass it to `openBlobStore` in `adapters` and open its scheme. The options are in the [reference](reference.md#combined-stores).
+
+- A fallback store (`createFallbackAdapter`) reads from the first store and moves on to the next when a store lacks the blob, cannot be reached or holds a damaged copy. A write goes to every store, or to the first and then the others.
+- A cache store (`createCacheAdapter`) keeps recent blobs from an origin in a cache store, typically a `file:` folder, within a size limit. The origin holds every blob.
+- A tiered store (`createTieredAdapter`) sends each written blob to one of two stores, by size or by a rule, and reads from either.
+
+Every read is still checked against its hash. A damaged copy in a fallback or cache store is skipped and the next store answers; it is never served. `describe()` joins the stores' identities with `+` and reports each operation as what the stores together can do, and `share` and `upload` as `unsupported`.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { createFallbackAdapter, openBlobStore } from "@clockgrove/grovestore";
+
+const main = await openBlobStore(pathToFileURL("main").href);
+const copy = await openBlobStore(pathToFileURL("copy").href);
+const hash = await copy.put("only in the copy");
+
+const adapter = createFallbackAdapter({ stores: [main, copy] });
+const combined = await openBlobStore("fallback:", { adapters: [adapter] });
+console.log(await main.has(hash)); // false
+console.log(new TextDecoder().decode(await combined.get(hash))); // only in the copy
+console.log((await combined.describe()).operations.share.state); // unsupported
+```
+
+### Listing
+
+A combined store lists its entries from the main store, not from a copy, unless the app sets `olderList: true`. A copy can lag behind the main store, so its list may miss new blobs or still show blobs that were removed. A sweep built on such a list would remove blobs still in use, and a pass that looks for what changed would skip new ones. So when the main store cannot list, a fallback store throws its error. With `olderList: true` the app accepts the next store's list, which may be older.
+
+A cache folder holds only some blobs, so a cache store always lists from its origin. A tiered store keeps each blob in one of its stores, so it lists both stores, merged, with each hash once.
+
+## Serve a store over HTTP
+
+`serveStore` turns a store, or the files of `openFiles`, into a `Request` to `Response` handler that Next.js, Hono, Express and Cloudflare Workers can call. The handler is open to nobody until you say so:
+
+- **Refused by default.** Every operation passes the `authorize` function you write first, and a refusal is 403. It can limit names to a prefix, set a size limit and list the media types an upload may have.
+- **Origins.** A change from another origin is refused unless you list the origin.
+- **Attachments.** A download is an attachment with `nosniff` and a sandboxing policy, so a stored web page cannot run on your origin.
+- **Nothing sensitive in errors.** An error answer carries the error kind and a short reason. A credential, a bucket name and a local path stay in your `onError` log.
+- **The bucket gets large files.** Where the store supports it, a browser sends a large file straight to the bucket, and the server adds the entry only after it has checked the stored size and hash.
+
+A download answers `Range`, `ETag` (the hash) and `If-None-Match`. The recipes run it on each host: [Serve files over HTTP](recipes.md#serve-files-over-http). Every option and status: [serveStore](reference.md#servestore).
 
 ## Rules
 
