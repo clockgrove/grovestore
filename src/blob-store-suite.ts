@@ -53,6 +53,7 @@ export function withStoreFaults(
         ...(backend.uploadMaxExpiresInS === undefined
           ? {}
           : { uploadMaxExpiresInS: backend.uploadMaxExpiresInS }),
+        ...(backend.records === undefined ? {} : { records: backend.records }),
         ...(backend.resumesList === undefined ? {} : { resumesList: backend.resumesList }),
         ...(backend.shareResponseHeaders === undefined
           ? {}
