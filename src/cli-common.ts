@@ -38,6 +38,8 @@ const SECRET_VARIABLES = [
   "AWS_SESSION_TOKEN",
   "AZURE_STORAGE_KEY",
   "AZURE_STORAGE_SAS_TOKEN",
+  "BLOB_READ_WRITE_TOKEN",
+  "VERCEL_OIDC_TOKEN",
 ];
 
 /** Hides the credentials of the environment and a URI's `user:pass@` in text meant for output. */

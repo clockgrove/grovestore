@@ -64,6 +64,7 @@ The agent reads credentials from its environment each time Git LFS starts it. No
 | `s3`            | `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` if set), then the profile in `AWS_PROFILE`, then the platform identity |
 | `az`            | `AZURE_STORAGE_KEY`, then `AZURE_STORAGE_SAS_TOKEN`, then the platform identity                                                                  |
 | `gs`            | the platform identity, which includes a key file named by `GOOGLE_APPLICATION_CREDENTIALS`                                                       |
+| `vercel-blob`   | `BLOB_READ_WRITE_TOKEN`, then the platform identity (Vercel OIDC)                                                                                |
 | `file`, `https` | nothing                                                                                                                                          |
 
 For Cloudflare R2, put the R2 access key in the two `AWS_` variables, and unset an `AWS_SESSION_TOKEN` left from another account. A profile and a platform identity each need one more SDK package: see [Profiles and platform identities](concepts.md#profiles-and-platform-identities).

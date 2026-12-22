@@ -35,6 +35,8 @@ export const environmentCredentials: CredentialSource = {
       if (env.AZURE_STORAGE_KEY) return { kind: "accountKey", accountKey: env.AZURE_STORAGE_KEY };
       if (env.AZURE_STORAGE_SAS_TOKEN) return { kind: "sas", token: env.AZURE_STORAGE_SAS_TOKEN };
     }
+    if (scheme === "vercel-blob" && env.BLOB_READ_WRITE_TOKEN)
+      return { kind: "bearer", token: env.BLOB_READ_WRITE_TOKEN.trim() };
     return { kind: "identity" };
   },
 };

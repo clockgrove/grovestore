@@ -203,7 +203,7 @@ The adapter offers `put`, `get`, `has`, `stat`, `list`, `remove`, `removeIf` and
 
 - A blob may be up to 5 TB. A larger one fails `invalid_input`.
 - A pathname may be up to 950 characters, so the prefix plus `sha256/` and the 64 hex digits must fit.
-- A list page holds at most 1000 blobs and is followed by cursor. The Blob API promises no listing order, so `list` cannot resume from `after`.
+- A list page holds at most 1000 blobs and is followed by cursor. The Blob API promises no listing order, so `list` cannot resume from `after`, and the store keeps no [files with names](concepts.md#files-with-names): `openFiles` calls fail `unsupported`. Keep names in your app's database.
 - Vercel caches blobs in its CDN (default cache max-age one month, at least 60 s). It documents that an overwritten or deleted blob can keep being served from cache for up to 60 seconds. Content-addressed bytes never change, so a cached read is still the right bytes. A removed public blob may stay readable for that long.
 
 ### Public and private stores

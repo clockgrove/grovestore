@@ -18,6 +18,8 @@ The form is `grovestore <command> <store-uri> [arguments] [options]`.
 
 A store URI has the same form as everywhere else ([Stores](../README.md#stores)), such as `file:///srv/media` or `s3://my-bucket/media?region=us-east-1`. Quote a URI that holds `?` or `&` in your shell. `sync` takes two URIs, the source and the target.
 
+The file commands work on stores that keep [files with names](concepts.md#files-with-names): `file`, `s3`, `az` and `gs`. On `vercel-blob` and `https` they fail `unsupported`; `mcp` and the Git LFS commands work on `vercel-blob`.
+
 A cloud store needs its SDK packages, installed the same way as the command. The [adapters page](adapters.md) lists them, and a missing one fails with a message that names it.
 
 The [Git LFS commands](git-lfs.md) are `grovestore lfs ...`.
@@ -107,9 +109,10 @@ The command reads credentials from its environment, the same source as the [Git 
 | `s3`            | `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` if set), then the profile in `AWS_PROFILE`, then the platform identity |
 | `az`            | `AZURE_STORAGE_KEY`, then `AZURE_STORAGE_SAS_TOKEN`, then the platform identity                                                                  |
 | `gs`            | the platform identity, which includes a key file named by `GOOGLE_APPLICATION_CREDENTIALS`                                                       |
+| `vercel-blob`   | `BLOB_READ_WRITE_TOKEN`, then the platform identity (Vercel OIDC)                                                                                |
 | `file`, `https` | nothing                                                                                                                                          |
 
-None is printed. In output and errors, the value of `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AZURE_STORAGE_KEY` or `AZURE_STORAGE_SAS_TOKEN`, and the user and password of a URI, are replaced with `[redacted]`, as written and percent-encoded. A share link that would carry one is refused.
+None is printed. In output and errors, the value of `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AZURE_STORAGE_KEY`, `AZURE_STORAGE_SAS_TOKEN`, `BLOB_READ_WRITE_TOKEN` or `VERCEL_OIDC_TOKEN`, and the user and password of a URI, are replaced with `[redacted]`, as written and percent-encoded. A share link that would carry one is refused.
 
 ## Serve a store to an agent over MCP
 

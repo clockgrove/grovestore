@@ -76,6 +76,7 @@ Git LFS starts the agent, which reads the environment of the `git` command that 
 | `s3`            | `AWS_ACCESS_KEY_ID` with `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`), then the profile in `AWS_PROFILE`, then the AWS default chain |
 | `az`            | `AZURE_STORAGE_KEY`, then `AZURE_STORAGE_SAS_TOKEN`, then the Azure default identity                                                      |
 | `gs`            | Application Default Credentials, which include the key file named by `GOOGLE_APPLICATION_CREDENTIALS`                                     |
+| `vercel-blob` | `BLOB_READ_WRITE_TOKEN`, then the Vercel OIDC identity |
 | `file`, `https` | nothing                                                                                                                                   |
 
 For R2, put the R2 key in the two `AWS_` variables, and unset an `AWS_SESSION_TOKEN` left from another account: it would be sent too. Everything except keys and SAS tokens needs one more package, and the error names it.
