@@ -1044,6 +1044,15 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
           details: { operation },
         });
       }
+      if (stream.locked) {
+        throw new StoreError(
+          "invalid_input",
+          "putStreamUnhashed takes a stream that is not locked",
+          {
+            details: { operation },
+          },
+        );
+      }
       const maxSize = options?.maxSize;
       if (maxSize !== undefined && !(Number.isSafeInteger(maxSize) && maxSize >= 0)) {
         throw new StoreError(
@@ -1120,7 +1129,8 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         );
         return { hash, size: count };
       } catch (error) {
-        await reader?.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+        // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
+        reader?.cancel(signal?.aborted ? signal.reason : error).catch(noop);
         throwIfAborted(signal);
         throw error;
       } finally {

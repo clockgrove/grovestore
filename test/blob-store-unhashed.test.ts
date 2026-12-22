@@ -250,6 +250,48 @@ describe("putStreamUnhashed", () => {
     await emptyOf(root, temp, store);
   });
 
+  it("an aborted call does not wait for a source whose cancel never settles", {
+    timeout: 5000,
+  }, async () => {
+    const root = await fresh();
+    const temp = await fresh();
+    const store = await open(root);
+    const reason = new Error("stop now");
+    const controller = new AbortController();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          setTimeout(() => controller.abort(reason), 10);
+          return new Promise<void>(() => {});
+        },
+        cancel() {
+          cancelled = true;
+          return new Promise<void>(() => {});
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    await assert.rejects(
+      store.putStreamUnhashed(stream, { tempDir: temp, signal: controller.signal }),
+      (error) => error === reason,
+    );
+    assert.equal(cancelled, true);
+    await emptyOf(root, temp, store);
+  });
+
+  it("rejects a locked stream with invalid_input", async () => {
+    const temp = await fresh();
+    const store = await open(await fresh());
+    const stream = chunked(data(10), 5);
+    stream.getReader();
+    await assert.rejects(
+      store.putStreamUnhashed(stream, { tempDir: temp }),
+      kindOf("invalid_input"),
+    );
+    assert.deepEqual(await readdir(temp), []);
+  });
+
   it("an abort during the send leaves nothing under a key and no temporary file", async () => {
     const temp = await fresh();
     let sending: () => void = () => {};
