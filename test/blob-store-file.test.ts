@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { sha256Hex as sha } from "../src/sha256.ts";
-import { chmod, mkdir, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -44,6 +44,52 @@ describe("file blob store", () => {
     assert.equal(await store.remove?.(ha), true);
     assert.equal(await store.remove?.(ha), false);
     assert.equal(await store.has(ha), false);
+  });
+
+  it("repairs a damaged blob when its bytes are stored again", async () => {
+    const dir = await fresh();
+    const store = await open(dir);
+    const bytes = enc("whole");
+    const hash = sha(bytes);
+    const source = join(await fresh(), "source");
+    await writeFile(source, bytes);
+    const writes: (() => Promise<unknown>)[] = [
+      () => store.put(bytes),
+      () => store.putStream(hash, new Blob([bytes]).stream(), { size: bytes.length }),
+      () => store.putFile(source),
+    ];
+    for (const write of writes) {
+      for (const damage of ["", "who", "WHOLE"]) {
+        await mkdir(join(dir, "sha256"), { recursive: true });
+        await writeFile(join(dir, "sha256", hash), damage);
+        await assert.rejects(store.get(hash), kindOf("hash_mismatch"));
+        await write();
+        assert.deepEqual(await store.get(hash), bytes);
+      }
+    }
+    assert.deepEqual(await readdir(join(dir, "sha256")), [hash]);
+  });
+
+  it("keeps an old blob from a sweep once it is stored again", async () => {
+    const dir = await fresh();
+    const store = await open(dir);
+    const bytes = enc("reused");
+    const hash = await store.put(bytes);
+    const old = new Date(Date.now() - 7 * 86_400_000);
+    const cutoff = Date.now() - 86_400_000;
+    const writes = [
+      () => store.put(bytes),
+      () => store.putStream(hash, new Blob([bytes]).stream(), { size: bytes.length }),
+    ];
+    for (const write of writes) {
+      await utimes(join(dir, "sha256", hash), old, old);
+      await write();
+      assert.deepEqual(await store.removeIf?.(hash, { notWrittenAfter: cutoff }), {
+        status: "kept",
+        reason: "newer",
+      });
+    }
+    assert.deepEqual(await store.get(hash), bytes);
   });
 
   it("lists file write identities and removes through an inclusive cutoff", async () => {

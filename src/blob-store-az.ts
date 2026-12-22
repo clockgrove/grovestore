@@ -2,9 +2,11 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
 import type { StoreAdapter, StoreErrorKind, StreamSource } from "./blob-store.ts";
-import { collect, StoreError } from "./blob-store.ts";
+import { collect, drain, StoreError } from "./blob-store.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
+
+const BLOCK_BYTES = 4 * 1024 * 1024;
 
 /**
  * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
@@ -190,12 +192,22 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
             strategy: { highWaterMark: 1 },
           }) as ReadableStream<Uint8Array>;
         });
-      const putStream = (hash: string, source: StreamSource) =>
+      /** Whether the container holds a blob of this size; false when it cannot tell. */
+      const holds = async (hash: string, size: number) => {
+        try {
+          return (await blob(hash).getProperties()).contentLength === size;
+        } catch {
+          return false;
+        }
+      };
+      const putStream = (hash: string, source: StreamSource, { size }: { size: number }) =>
         run("put", async () => {
+          // Above one block, ask first: a held name is refused only after every block was sent.
+          if (size > BLOCK_BYTES && (await holds(hash, size))) return drain(source());
           const body = Readable.fromWeb(source() as NodeWebStream<Uint8Array>);
           try {
             // The SDK stages private blocks and commits the block list only after clean EOF.
-            await blob(hash).uploadStream(body, 4 * 1024 * 1024, 2, {
+            await blob(hash).uploadStream(body, BLOCK_BYTES, 2, {
               conditions: { ifNoneMatch: "*" },
             });
           } catch (error) {
@@ -227,13 +239,14 @@ export function createAzAdapter(httpClient?: IHttpClient): StoreAdapter {
         put: federated
           ? async (hash, bytes) => {
               const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
+              const size = { size: bytes.byteLength };
               try {
-                await putStream(hash, source);
+                await putStream(hash, source, size);
               } catch (error) {
                 if (!(error instanceof StoreError) || error.kind !== "expired") throw error;
                 // Replace the pipeline too: its cached bearer token was rejected before local expiry.
                 client = await identityClient("put");
-                await putStream(hash, source);
+                await putStream(hash, source, size);
               }
             }
           : undefined,

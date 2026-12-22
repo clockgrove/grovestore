@@ -5,6 +5,7 @@ import type { gaxios } from "google-auth-library";
 import {
   bytesStream,
   collect,
+  drain,
   type StoreAdapter,
   type StoreErrorKind,
   StoreError,
@@ -13,6 +14,8 @@ import {
 } from "./blob-store.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
+
+const ASK_FIRST_BYTES = 5 * 1024 * 1024;
 
 /**
  * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
@@ -252,8 +255,19 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           throw fail("get", error);
         }
       }
-      async function upload(hash: string, source: StreamSource) {
+      /** Whether the bucket holds an object of this size; false when it cannot tell. */
+      async function holds(hash: string, size: number) {
         try {
+          const [metadata] = await file(hash, "put").getMetadata();
+          return Number(metadata.size) === size;
+        } catch {
+          return false;
+        }
+      }
+      async function upload(hash: string, source: StreamSource, { size }: { size: number }) {
+        try {
+          // Ask first for a large blob: a held name is refused only after every byte was sent.
+          if (size > ASK_FIRST_BYTES && (await holds(hash, size))) return await drain(source());
           // A single streaming request avoids retaining previous chunk requests for retries.
           const writer = file(hash, "put").createWriteStream({
             resumable: true,
@@ -269,8 +283,9 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
       }
       async function put(hash: string, bytes: Uint8Array) {
         const source = () => bytesStream(bytes);
+        const size = { size: bytes.byteLength };
         try {
-          return await upload(hash, source);
+          return await upload(hash, source, size);
         } catch (error) {
           if (
             error instanceof IdentityFailure ||
@@ -280,7 +295,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
             throw error;
         }
         session = await resolveIdentity("put");
-        await upload(hash, source);
+        await upload(hash, source, size);
       }
       return {
         async describe() {

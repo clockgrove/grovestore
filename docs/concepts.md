@@ -57,6 +57,12 @@ GroveStore hashes every read and compares the result with the hash you asked for
 - `getStream` hands out every chunk but the last, then errors `hash_mismatch` instead of ending. Treat a stream's bytes as good only once it ends cleanly.
 - Writes are checked too. `putStream` takes the hash and size up front and fails `hash_mismatch` if the bytes differ, leaving nothing under the key.
 
+## A hash is not permission
+
+Anyone who can reach a store and knows a hash can read that blob, and `has` tells them whether it is there. Hashes leak through logs, links and URLs, and anyone who has a copy of a file can work out its hash. So check your own record of who owns a blob before you read, share or report it, and never accept a hash from a user as proof of access.
+
+When tenants must not learn about each other, give each one a prefix: `s3://my-bucket/tenants/a` and `s3://my-bucket/tenants/b` are separate stores. The same file is then stored once per tenant.
+
 ## Streaming and memory
 
 | Method      | Takes or gives                              | Memory                     |
@@ -122,18 +128,18 @@ Azure and GCS report the `identity` supplied by the credential source. If omitte
 
 Every failure is a `StoreError` with a `kind`, a `message`, a `details` object and, when there is one, a `cause`. Branch on `kind`, never on `message`.
 
-| Kind                | When                                                                                                                      |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_input`     | a URI the adapter refuses, a hash that is not 64 lowercase hex, or bytes, a stream, a size or a file that cannot be used  |
-| `unknown_scheme`    | no adapter serves the URI's scheme                                                                                        |
-| `not_found`         | the store has no blob with that hash                                                                                      |
-| `hash_mismatch`     | the bytes read or written do not match the hash (or, for a write, the size)                                               |
-| `unauthenticated`   | the store needs a credential that no source gave, or rejected the one it got                                              |
-| `forbidden`         | the store refuses this caller the operation                                                                               |
-| `unsupported`       | the store does not offer the operation, or a needed package is not installed                                              |
-| `unavailable`       | the store could not be used or reached; any non-`StoreError` an adapter throws becomes this, with the original as `cause` |
-| `credential_failed` | a credential source threw, or answered with a kind the adapter cannot use                                                 |
-| `expired`           | a credential or session token has lapsed                                                                                  |
+| Kind                | When                                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `invalid_input`     | a URI the adapter refuses, a hash that is not 64 lowercase hex, or bytes, a stream, a size or a local path that cannot be used |
+| `unknown_scheme`    | no adapter serves the URI's scheme                                                                                             |
+| `not_found`         | the store has no blob with that hash                                                                                           |
+| `hash_mismatch`     | the bytes read or written do not match the hash (or, for a write, the size)                                                    |
+| `unauthenticated`   | the store needs a credential that no source gave, or rejected the one it got                                                   |
+| `forbidden`         | the store refuses this caller the operation                                                                                    |
+| `unsupported`       | the store does not offer the operation, or a needed package is not installed                                                   |
+| `unavailable`       | the store could not be used or reached; any non-`StoreError` an adapter throws becomes this, with the original as `cause`      |
+| `credential_failed` | a credential source threw, or answered with a kind the adapter cannot use                                                      |
+| `expired`           | a credential or session token has lapsed                                                                                       |
 
 ```ts
 import { pathToFileURL } from "node:url";

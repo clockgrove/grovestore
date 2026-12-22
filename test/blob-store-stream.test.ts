@@ -65,6 +65,31 @@ describe("file store streaming", () => {
     assert.deepEqual(await store.get(hash), bytes);
   });
 
+  it("blames the caller's stream or path, not the store", async () => {
+    const root = await fresh();
+    const store = await openFile(root);
+    const bytes = enc("blame");
+    const cause = new Error("client went away");
+    const source = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(cause);
+      },
+    });
+    await assert.rejects(store.putStream(sha(bytes), source, { size: bytes.length }), {
+      kind: "invalid_input",
+      cause,
+    });
+    assert.equal(await store.has(sha(bytes)), false);
+
+    const hash = await store.put(bytes);
+    for (const path of [join(root, "missing", "copy"), root]) {
+      await assert.rejects(
+        store.getFile(hash, path),
+        (e) => e instanceof StoreError && e.kind === "invalid_input" && e.details.path === path,
+      );
+    }
+  });
+
   it("putStream of other bytes fails hash_mismatch with nothing under the key or in the folder", async () => {
     const root = await fresh();
     const store = await openFile(root);

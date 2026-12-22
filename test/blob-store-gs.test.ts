@@ -37,7 +37,7 @@ test("gs passes the store suite through the SDK and a stubbed transport", async 
     [],
   );
   assert.equal(report.passed, true);
-  assert.deepEqual(report.skipped, ["put unsupported", "list", "remove", "share"]);
+  assert.deepEqual(report.skipped, ["put unsupported", "list", "long list", "remove", "share"]);
   assert.ok(stats.signed > 0);
 });
 
@@ -291,4 +291,18 @@ test("gs reports expired if ADC refresh fails after resumable session creation",
   assert.equal(adc.exchanges, 2);
   assert.equal(stats.signed, 1);
   assert.equal(stats.writes, 0);
+});
+
+test("gs does not send a large blob the bucket holds", async (t) => {
+  const { adapter, stats } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const bytes = new Uint8Array(6 * 1024 * 1024).fill(7);
+  const hash = await store.put(bytes);
+  const { received } = stats;
+  assert.equal(await store.put(bytes), hash);
+  assert.equal(stats.received, received);
+  const other = new Blob([new Uint8Array(bytes.length).fill(8)]).stream();
+  await assert.rejects(store.putStream(hash, other, { size: bytes.length }), {
+    kind: "hash_mismatch",
+  });
 });

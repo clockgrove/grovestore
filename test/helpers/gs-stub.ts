@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
-import { appendFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, rename, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -100,7 +100,8 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       body.pipe(res);
     } else {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end("{}");
+      const { size } = await stat(join(dir, hash));
+      res.end(JSON.stringify({ size: String(size) }));
     }
   }
   const server = createServer((req, res) => {

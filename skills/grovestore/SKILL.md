@@ -148,22 +148,26 @@ Never put a secret in the store URI. URIs get logged and saved, and the adapters
 
 Every failure is a `StoreError`. Branch on `error.kind`, never on message text.
 
-| Kind                | Usual cause and response                                                                                                   |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `not_found`         | No such blob. Answer 404 or try another store.                                                                             |
-| `hash_mismatch`     | The bytes are damaged or are not what the hash claims. Reject them. Do not skip the check.                                 |
-| `invalid_input`     | A bug or bad user input: a hash that is not 64 lowercase hex, a wrong size, a bad URI.                                     |
-| `unauthenticated`   | No credential source answered, or the store rejected the credential.                                                       |
-| `expired`           | The credential lapsed. Get a new one and open the store again.                                                             |
-| `credential_failed` | A source threw, or answered with a kind the store does not take. See `error.cause`.                                        |
-| `forbidden`         | The credential may not do this. On `s3`, `details.mayBeAbsent` means the blob may just be missing and the key cannot list. |
-| `unsupported`       | The store lacks the operation, or an SDK package is missing (`details.install`).                                           |
-| `unknown_scheme`    | No adapter for the URI's scheme.                                                                                           |
-| `unavailable`       | A network or service fault. Retrying later is reasonable.                                                                  |
+| Kind                | Usual cause and response                                                                                                                                                           |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_found`         | No such blob. Answer 404 or try another store.                                                                                                                                     |
+| `hash_mismatch`     | The bytes are damaged or are not what the hash claims. Reject them. Do not skip the check. Storing the right bytes again repairs a `file` store; elsewhere, remove the blob first. |
+| `invalid_input`     | A bug or bad user input: a hash that is not 64 lowercase hex, a bad URI, a local path that cannot be written, or an upload stream that broke.                                      |
+| `unauthenticated`   | No credential source answered, or the store rejected the credential.                                                                                                               |
+| `expired`           | The credential lapsed. Get a new one and open the store again.                                                                                                                     |
+| `credential_failed` | A source threw, or answered with a kind the store does not take. See `error.cause`.                                                                                                |
+| `forbidden`         | The credential may not do this. On `s3`, `details.mayBeAbsent` means the blob may just be missing and the key cannot list.                                                         |
+| `unsupported`       | The store lacks the operation, or an SDK package is missing (`details.install`).                                                                                                   |
+| `unknown_scheme`    | No adapter for the URI's scheme.                                                                                                                                                   |
+| `unavailable`       | A network or service fault. Retrying later is reasonable.                                                                                                                          |
 
 A `putStream` body is read once. To retry, open a new stream.
 
 `await store.describe()` reports who the store acts as and whether each operation is `allowed`, `denied`, `unsupported` or `unknown`. Use it to hide actions in a UI. `unknown` means nothing has shown it yet, not that it is refused.
+
+## Check access yourself
+
+A hash is not permission. Anyone who can reach the store and knows a hash can read the blob, so look up your own record of who owns it before you read, share or answer whether it exists. When tenants must not learn about each other, open one store per tenant, each with its own prefix.
 
 ## Delete safely
 
@@ -191,7 +195,7 @@ for await (const { hash } of store.listEntries()) {
 console.log(await store.has(kept)); // true
 ```
 
-Storing bytes the store already holds does not refresh their write time. So an upload can reuse an old orphan just before the sweep deletes it. Use the same lock there, or save the record before the upload is stored.
+On a `file` store, storing bytes it already holds makes their write time current, so the sweep keeps them. On S3 and R2 it does not: an upload can reuse an old orphan just before the sweep deletes it. Use the same lock there.
 
 ## Test code that uses a store
 

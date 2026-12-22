@@ -64,7 +64,7 @@ For small blobs, `await target.put(await source.get(hash))` is the in-memory ver
 
 ## Read through a local cache
 
-Serve reads from a local folder and fall back to a remote store on `not_found`, filling the cache as you go. The hash makes cache entries safe forever: a blob never changes.
+Serve reads from a local folder and fall back to a remote store on `not_found`, filling the cache as you go. A cached blob never goes stale, because its hash names its bytes. If the disk damages one, the read fails `hash_mismatch`; treat that as a miss too, and storing the blob again repairs it.
 
 ```ts
 import { pathToFileURL } from "node:url";
@@ -75,7 +75,7 @@ async function getCached(cache: BlobStore, origin: BlobStore, hash: string): Pro
   try {
     return await cache.get(hash);
   } catch (error) {
-    if (!isStoreError(error) || error.kind !== "not_found") throw error;
+    if (!isStoreError(error) || !["not_found", "hash_mismatch"].includes(error.kind)) throw error;
   }
   const bytes = await origin.get(hash);
   await cache.put(bytes);

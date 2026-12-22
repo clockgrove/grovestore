@@ -256,18 +256,34 @@ for (const profile of PROFILES) {
     assert.equal(stub.objects.get(objectKey(hash))?.etag, etag);
   });
 
+  test(`${profile}: a large blob the bucket holds is not sent again`, async () => {
+    const { stub, store } = await open(profile);
+    const big = data(6 * MIB, 5);
+    const hash = await store.put(big);
+    const sent = stub.calls("UploadPart").length;
+    assert.equal(await store.put(big), hash);
+    await store.putStream(hash, stream(big), { size: big.length });
+    assert.equal(stub.calls("UploadPart").length, sent);
+    const error = await failure(
+      store.putStream(hash, stream(data(6 * MIB, 6)), { size: big.length }),
+    );
+    assert.equal(error.kind, "hash_mismatch");
+  });
+
   test(`${profile}: a 412 on CompleteMultipartUpload is success once HeadObject confirms the size`, async () => {
     const { stub, store } = await open(profile);
     const big = data(6 * MIB, 5);
     const hash = sha(big);
     stub.plant(objectKey(hash), data(6 * MIB, 6));
     const etag = stub.objects.get(objectKey(hash))?.etag;
+    // Another writer stores it after this one asked.
+    stub.script("HeadObject", { status: 404 });
     await store.putStream(hash, stream(big), { size: big.length });
     assert.deepEqual(
       stub.calls("CompleteMultipartUpload").map((r) => r.status),
       [412],
     );
-    assert.equal(stub.calls("HeadObject").length, 1);
+    assert.equal(stub.calls("HeadObject").length, 2);
     assert.equal(stub.objects.get(objectKey(hash))?.etag, etag);
     assert.equal(stub.uploads.size, 0);
     if (profile === "r2") {
@@ -278,12 +294,12 @@ for (const profile of PROFILES) {
     }
   });
 
-  test(`${profile}: a 412 with a different size is unavailable`, async () => {
+  test(`${profile}: a 412 with a different size is a damaged object`, async () => {
     const { stub, store } = await open(profile);
     const bytes = data(500, 7);
     stub.plant(objectKey(sha(bytes)), data(499, 7));
     const error = await failure(store.put(bytes));
-    assert.equal(error.kind, "unavailable");
+    assert.equal(error.kind, "hash_mismatch");
     assert.equal(error.details.size, 500);
     assert.equal(error.details.actualSize, 499);
   });

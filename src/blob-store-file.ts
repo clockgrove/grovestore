@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
 import {
   access,
@@ -21,6 +21,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { fileURLToPath } from "node:url";
 import {
   checkRemoveCondition,
+  drain,
   type WriteIdentity,
   type OperationReport,
   type StoreAdapter,
@@ -94,8 +95,89 @@ async function probe(path: string, mode: number): Promise<"allowed" | "denied"> 
   }
 }
 
+/** Makes a folder's new entries survive a power cut. Windows cannot open a folder to do it, and some
+ * file systems refuse; only a failing disk is an error. */
+async function syncFolder(path: string): Promise<void> {
+  if (process.platform === "win32") return;
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(path, "r");
+    await handle.sync();
+  } catch (error) {
+    if (["EIO", "ENOSPC", "EDQUOT"].includes(codeOf(error) ?? "")) throw error;
+  } finally {
+    await handle?.close();
+  }
+}
+
 function openRoot(root: string): StoreBackend {
   const dir = join(root, "sha256");
+
+  async function makeFolder(): Promise<void> {
+    const first = await mkdir(dir, { recursive: true });
+    if (first === undefined) return;
+    const top = dirname(first);
+    for (let path = dirname(dir); ; path = dirname(path)) {
+      await syncFolder(path);
+      if (path === top || path === dirname(path)) return;
+    }
+  }
+
+  /** Whether the stored file holds the right bytes. If so its write time becomes now, so a sweep of
+   * old blobs keeps it. False means the caller should write the file again. */
+  async function renew(hash: string): Promise<boolean> {
+    const target = join(dir, hash);
+    let handle: FileHandle | undefined;
+    try {
+      handle = await open(target, "r+");
+      const digest = createHash("sha256");
+      for await (const chunk of handle.createReadStream({ autoClose: false })) {
+        digest.update(chunk as Uint8Array);
+      }
+      if (digest.digest("hex") !== hash) return false;
+      const now = new Date();
+      await handle.utimes(now, now);
+      await handle.sync();
+      // A delete since the open leaves this handle on a file that has no name.
+      const [mine, named] = [
+        await handle.stat({ bigint: true }),
+        await stat(target, { bigint: true }),
+      ];
+      return mine.dev === named.dev && mine.ino === named.ino;
+    } catch {
+      return false;
+    } finally {
+      await handle?.close();
+    }
+  }
+
+  /** Runs `write` with a temporary path to fill, or with none when the store already holds the blob. */
+  async function store(hash: string, write: (temp?: string) => Promise<void>): Promise<void> {
+    const target = join(dir, hash);
+    const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
+    try {
+      await makeFolder();
+      if (await renew(hash)) {
+        await write();
+      } else {
+        await write(temp);
+        try {
+          await rename(temp, target);
+        } catch (error) {
+          // Windows refuses to replace a file another process has open, such as the same blob
+          // stored by another writer.
+          if (!["EPERM", "EACCES", "EBUSY"].includes(codeOf(error) ?? "")) throw error;
+          if (!(await renew(hash))) throw error;
+          await rm(temp, { force: true });
+        }
+      }
+      await syncFolder(dir);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => {});
+      throw writeFailure(error, hash, dir);
+    }
+  }
+
   async function* list() {
     let names: string[];
     try {
@@ -166,49 +248,19 @@ function openRoot(root: string): StoreBackend {
       }
     },
     async put(hash, bytes) {
-      const target = join(dir, hash);
-      const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
-      try {
-        await mkdir(dir, { recursive: true });
-        try {
-          if ((await stat(target)).isFile()) return;
-        } catch (error) {
-          if (codeOf(error) !== "ENOENT") throw error;
-        }
-        await writeFile(temp, bytes, { flag: "wx" });
-        await rename(temp, target);
-      } catch (error) {
-        await rm(temp, { force: true }).catch(() => {});
-        throw writeFailure(error, hash, dir);
-      }
+      await store(hash, async (temp) => {
+        if (temp) await writeFile(temp, bytes, { flag: "wx", flush: true });
+      });
     },
     async putStream(hash, source) {
-      const target = join(dir, hash);
-      const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
-      try {
-        await mkdir(dir, { recursive: true });
-        let exists = false;
-        try {
-          exists = (await stat(target)).isFile();
-        } catch (error) {
-          if (codeOf(error) !== "ENOENT") throw error;
-        }
-        if (exists) {
-          // The key is held: read the verified stream to its end so a difference still fails
-          // hash_mismatch, and leave the object untouched.
-          const reader = source().getReader();
-          while (!(await reader.read()).done) {}
-          return;
-        }
+      await store(hash, async (temp) => {
+        // Even a held key reads the verified stream to its end, so a difference still fails hash_mismatch.
+        if (!temp) return drain(source());
         await pipeline(
           Readable.fromWeb(source() as NodeReadableStream<Uint8Array>),
-          createWriteStream(temp, { flags: "wx" }),
+          createWriteStream(temp, { flags: "wx", flush: true }),
         );
-        await rename(temp, target);
-      } catch (error) {
-        await rm(temp, { force: true }).catch(() => {});
-        throw writeFailure(error, hash, dir);
-      }
+      });
     },
     async getStream(hash) {
       let handle: FileHandle;

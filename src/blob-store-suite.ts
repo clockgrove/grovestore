@@ -192,8 +192,39 @@ async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> 
   return new Uint8Array(Buffer.concat(parts));
 }
 
-const same = (a: Uint8Array, b: Uint8Array): boolean =>
-  a.length === b.length && a.every((value, i) => value === b[i]);
+/** Sends `bytes` in pieces, then runs `before` once most of them are sent and the last is still to come. */
+function pausedStream(bytes: Uint8Array, before: () => Promise<void>): ReadableStream<Uint8Array> {
+  const piece = 64 * 1024;
+  let offset = 0;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (offset + piece >= bytes.length) {
+        await before();
+        controller.enqueue(bytes.subarray(offset));
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.subarray(offset, offset + piece));
+      offset += piece;
+    },
+  });
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** More than one page of any listing API in common use, which return at most 1,000 names. */
+const LISTED = 1001;
+
+const same = (a: Uint8Array, b: Uint8Array): boolean => Buffer.compare(a, b) === 0;
+
+async function inParallel<T>(items: T[], run: (item: T) => Promise<unknown>): Promise<void> {
+  const queue = items.values();
+  await Promise.all(
+    Array.from({ length: 16 }, async () => {
+      for (const item of queue) await run(item);
+    }),
+  );
+}
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -245,9 +276,13 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
   const putSupported = async (store: BlobStore): Promise<boolean> =>
     (await store.describe()).operations.put.state !== "unsupported";
 
+  // What the suite wrote, to remove at the end.
+  const written = new Set<string>();
+
   /** Makes the bytes readable under their hash: through put when the store takes writes, else through place. */
   async function seed(store: BlobStore, bytes: Uint8Array): Promise<string> {
     const hash = sha256(bytes);
+    written.add(hash);
     if (await putSupported(store)) {
       assert((await store.put(bytes)) === hash, "put returned a hash other than the sha256 hex");
     } else if (place) {
@@ -266,6 +301,22 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       return entry.identity;
     }
     throw new Error(`listEntries misses ${hash}`);
+  }
+
+  /** Removes what the suite wrote, as far as the store can; its own checks already judged remove. */
+  async function clear(): Promise<void> {
+    try {
+      const store = await open();
+      const { remove, removeIf } = store;
+      if (remove) await inParallel([...written], (hash) => remove(hash));
+      else if (removeIf) {
+        await inParallel([...written], (hash) =>
+          removeIf(hash, { notWrittenAfter: Number.MAX_VALUE }),
+        );
+      }
+    } catch {
+      // The report says what works; leftover blobs do not change it.
+    }
   }
 
   const checks: [string, () => Promise<void>][] = [
@@ -353,6 +404,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         if (!place) throw new Skip("no place was given");
         const store = await open();
         const hash = sha256(dataFor("wrong bytes A", 16));
+        written.add(hash);
         await place(hash, dataFor("wrong bytes B", 16));
         await rejectsWith("hash_mismatch", "get of planted wrong bytes", () => store.get(hash));
       },
@@ -380,6 +432,31 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       },
     ],
     [
+      "long list",
+      async () => {
+        const store = await open();
+        if (!store.list && !store.listEntries) throw new Skip("the store offers no list");
+        if (!(await putSupported(store))) throw new Skip("the store accepts no put");
+        const blobs = Array.from({ length: LISTED }, (_, i) => dataFor(`long list ${i}`, 16));
+        const hashes = blobs.map(sha256);
+        for (const hash of hashes) written.add(hash);
+        await inParallel(blobs, (bytes) => store.put(bytes));
+        const { list, listEntries } = store;
+        if (list) {
+          const seen = new Set<string>();
+          for await (const hash of list()) seen.add(hash);
+          const missed = hashes.filter((hash) => !seen.has(hash)).length;
+          assert(missed === 0, `list misses ${missed} of ${LISTED} blobs`);
+        }
+        if (listEntries) {
+          const seen = new Set<string>();
+          for await (const { hash } of listEntries()) seen.add(hash);
+          const missed = hashes.filter((hash) => !seen.has(hash)).length;
+          assert(missed === 0, `listEntries misses ${missed} of ${LISTED} blobs`);
+        }
+      },
+    ],
+    [
       "remove",
       async () => {
         const store = await open();
@@ -398,10 +475,15 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           notWrittenAfter: identity ? identity.modifiedAt - 1 : -Number.MAX_VALUE,
         });
         assert(early.status === "kept" && early.reason === "newer", "removeIf ignored the cutoff");
-        if (place && identity) {
+        if (identity) {
           // S3 reports whole seconds and a duplicate put can leave the object untouched.
-          await new Promise((resolve) => setTimeout(resolve, 1100));
-          await place(target, bytes);
+          await pause(1100);
+          if (place) {
+            await place(target, bytes);
+          } else {
+            await store.removeIf(target, { notWrittenAfter: Number.MAX_VALUE });
+            await seed(store, bytes);
+          }
           const stale = await store.removeIf(target, { unchangedSince: identity });
           assert(
             stale.status === "kept" && stale.reason === "changed",
@@ -485,6 +567,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         for (const size of [0, 1, 1024 * 1024]) {
           const bytes = dataFor(`put stream ${size}`, size);
           const hash = sha256(bytes);
+          written.add(hash);
           assert(
             (await store.putStream(hash, streamOf(bytes), { size })) === hash,
             `putStream returned a hash other than the sha256 hex for ${size} bytes`,
@@ -504,6 +587,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         if (!(await putSupported(store))) throw new Skip("the store accepts no put");
         const wanted = dataFor("stream mismatch A", 64);
         const hash = sha256(wanted);
+        written.add(hash);
         const other = dataFor("stream mismatch B", 64);
         await rejectsWith("hash_mismatch", "putStream of other bytes", () =>
           store.putStream(hash, streamOf(other), { size: other.length }),
@@ -528,6 +612,43 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       },
     ],
     [
+      "upload in progress",
+      async () => {
+        const store = await open();
+        if (!(await putSupported(store))) throw new Skip("the store accepts no put");
+        // Large enough that adapters which upload in parts send several.
+        const bytes = dataFor("upload in progress", 12 * 1024 * 1024 + 1);
+        const hash = sha256(bytes);
+        written.add(hash);
+        let early: boolean | undefined;
+        const source = pausedStream(bytes, async () => {
+          await pause(50);
+          early = await store.has(hash);
+        });
+        await store.putStream(hash, source, { size: bytes.length });
+        assert(early === false, "the key is visible before the upload is complete");
+        assert((await store.has(hash)) === true, "has is false after a 12 MiB upload");
+        assert(same(await store.get(hash), bytes), "get differs after a 12 MiB upload");
+      },
+    ],
+    [
+      "broken upload",
+      async () => {
+        const store = await open();
+        if (!(await putSupported(store))) throw new Skip("the store accepts no put");
+        const bytes = dataFor("broken upload", 256 * 1024);
+        const hash = sha256(bytes);
+        written.add(hash);
+        const source = pausedStream(bytes, async () => {
+          throw new Error("the source broke");
+        });
+        await rejectsWith("invalid_input", "putStream of a source that breaks", () =>
+          store.putStream(hash, source, { size: bytes.length }),
+        );
+        assert((await store.has(hash)) === false, "the key is visible after a broken upload");
+      },
+    ],
+    [
       "get stream",
       async () => {
         const store = await open();
@@ -549,6 +670,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         assert(outcome === "not_found", `getStream of an absent hash gave ${outcome}`);
         if (place) {
           const hash = sha256(dataFor("get stream A", 32));
+          written.add(hash);
           await place(hash, dataFor("get stream B", 32));
           await rejectsWith("hash_mismatch", "reading planted wrong bytes to the end", async () =>
             readAll(await store.getStream(hash)),
@@ -566,6 +688,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
             const bytes = dataFor("files", 3000);
             const source = join(folder, "source");
             await writeFile(source, bytes);
+            written.add(sha256(bytes));
             const hash = await store.putFile(source);
             assert(hash === sha256(bytes), "putFile returned a hash other than the sha256 hex");
             const copy = join(folder, "copy");
@@ -576,6 +699,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           }
           if (place) {
             const hash = sha256(dataFor("files A", 32));
+            written.add(hash);
             await place(hash, dataFor("files B", 32));
             const target = join(folder, "wrong");
             await rejectsWith("hash_mismatch", "getFile of planted wrong bytes", () =>
@@ -642,6 +766,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
       }
     }
   }
+  await clear();
   return {
     passed: results.every((check) => check.status !== "failed"),
     checks: results,

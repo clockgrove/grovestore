@@ -353,11 +353,51 @@ export async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8
   return out;
 }
 
+/** Reads a stream to its end, so a verified stream still reports bytes that differ. */
+export async function drain(stream: ReadableStream<Uint8Array>): Promise<void> {
+  const reader = stream.getReader();
+  while (!(await reader.read()).done) {}
+}
+
+/** A stream the caller gave broke: retrying the store cannot help. */
+function sourceFailure(error: unknown, details: Record<string, unknown>): StoreError {
+  if (isStoreError(error)) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new StoreError("invalid_input", `The source could not be read: ${message}`, {
+    details,
+    cause: error,
+  });
+}
+
+const PATH_CODES = [
+  "EACCES",
+  "EISDIR",
+  "ELOOP",
+  "ENAMETOOLONG",
+  "ENOENT",
+  "ENOTDIR",
+  "ENOTEMPTY",
+  "EPERM",
+  "EROFS",
+];
+
+/** The blob was read, and its bytes could not be written to the path the caller gave. */
+function targetFailure(error: unknown, hash: string, path: string): StoreError {
+  if (isStoreError(error)) return error;
+  const code = (error as NodeJS.ErrnoException).code;
+  return new StoreError(
+    PATH_CODES.includes(code ?? "") ? "invalid_input" : "unavailable",
+    "The file cannot be written",
+    { details: { operation: "getFile", hash, path, code }, cause: error },
+  );
+}
+
 /** Passes the chunks through while hashing, holding back the last one until the end checks out. */
 function verified(
   source: ReadableStream<Uint8Array>,
   hash: string,
   size?: number,
+  failure: (error: unknown) => StoreError = wrapBackend,
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
   const digest = createHash("sha256");
@@ -370,7 +410,7 @@ function verified(
         try {
           result = await reader.read();
         } catch (error) {
-          controller.error(wrapBackend(error));
+          controller.error(failure(error));
           return;
         }
         if (result.done) {
@@ -532,7 +572,9 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
             });
           }
           used = true;
-          return verified(stream, hash, size);
+          return verified(stream, hash, size, (error) =>
+            sourceFailure(error, { operation: "putStream", hash }),
+          );
         },
         size,
       );
@@ -567,6 +609,7 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
             Readable.toWeb(createReadStream(path)) as ReadableStream<Uint8Array>,
             hash,
             size,
+            (error) => sourceFailure(error, { operation: "putFile", hash, path }),
           ),
         size,
       );
@@ -586,7 +629,7 @@ function wrapBackendAsStore(uri: URL, backend: StoreBackend, learned: Learned = 
         await rename(temp, path);
       } catch (error) {
         await rm(temp, { force: true }).catch(() => {});
-        throw wrapBackend(error);
+        throw targetFailure(error, hash, path);
       }
     },
     async get(hash) {
