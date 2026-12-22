@@ -68,6 +68,8 @@ export interface StoreDescription {
   expiresAt?: Date;
   operations: Record<StoreOperation, OperationReport>;
   versioning?: Versioning;
+  /** True on a store from readonly(). */
+  readonly?: boolean;
 }
 
 /** Taken last by every store method; aborting `signal` rejects the call with its reason. */
@@ -257,8 +259,29 @@ export interface BlobHandle {
 /** A handle of a read-only store: no share or remove. */
 export type ReadonlyBlobHandle = Omit<BlobHandle, "share" | "remove">;
 
+/** A store that only reads: it has no put, putStream, putFile, remove, removeIf, share or uploadLink. */
+export interface ReadonlyBlobStore
+  extends Pick<
+    BlobStore,
+    | "uri"
+    | "describe"
+    | "get"
+    | "has"
+    | "stat"
+    | "getStream"
+    | "getRangeUnverified"
+    | "getFile"
+    | "list"
+    | "listEntries"
+  > {
+  blob(hash: string): ReadonlyBlobHandle;
+  readonly(): ReadonlyBlobStore;
+}
+
 /** What callers use. */
 export interface BlobStore {
+  /** A view of this store that only reads; see ReadonlyBlobStore. */
+  readonly(): ReadonlyBlobStore;
   readonly uri: string;
   describe(options?: CallOptions): Promise<StoreDescription>;
   put(bytes: Uint8Array, options?: PutOptions): Promise<string>;
@@ -1615,6 +1638,40 @@ function wrapBackendAsStore(
       return modifiedAt === undefined
         ? { size: size as number }
         : { size: size as number, modifiedAt };
+    },
+    readonly() {
+      const view: Record<string, unknown> = {
+        uri: shown,
+        async describe(options?: CallOptions) {
+          const full = await store.describe(options);
+          const none: OperationReport = { state: "unsupported", learnedBy: "adapter" };
+          return {
+            ...full,
+            readonly: true,
+            operations: { ...full.operations, put: none, remove: none, share: none, upload: none },
+          };
+        },
+        get: (hash: string, options?: CallOptions) => store.get(hash, options),
+        has: (hash: string, options?: CallOptions) => store.has(hash, options),
+        stat: (hash: string, options?: CallOptions) => store.stat(hash, options),
+        getStream: (hash: string, options?: CallOptions) => store.getStream(hash, options),
+        getFile: (hash: string, path: string, options?: CallOptions) =>
+          store.getFile(hash, path, options),
+        blob(hash: string): ReadonlyBlobHandle {
+          const { share: _share, remove: _remove, ...reads } = store.blob(hash);
+          return Object.freeze(reads);
+        },
+      };
+      const { getRangeUnverified, list, listEntries } = store;
+      if (getRangeUnverified)
+        view.getRangeUnverified = (hash: string, range: ByteRange, options?: CallOptions) =>
+          getRangeUnverified.call(store, hash, range, options);
+      if (list) view.list = (options?: ListOptions) => list.call(store, options);
+      if (listEntries)
+        view.listEntries = (options?: ListOptions) => listEntries.call(store, options);
+      view.readonly = () => frozen;
+      const frozen = Object.freeze(view) as unknown as ReadonlyBlobStore;
+      return frozen;
     },
   };
 

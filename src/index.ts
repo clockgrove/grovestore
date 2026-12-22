@@ -33,6 +33,7 @@ export type {
   PutOptions,
   PutStreamOptions,
   ReadonlyBlobHandle,
+  ReadonlyBlobStore,
   PutSource,
   PutSourceOptions,
   RangeRead,

@@ -34,6 +34,7 @@ export type {
   PutSourceOptions,
   PutStreamOptions,
   ReadonlyBlobHandle,
+  ReadonlyBlobStore,
   RangeRead,
   RemoveCondition,
   RemoveResult,
