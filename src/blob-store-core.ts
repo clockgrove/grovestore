@@ -1190,7 +1190,6 @@ function wrapBackendAsStore(
     spooled?: boolean,
   ): Promise<void> {
     const options = { size, signal, ...(refresh ? { refresh: true } : {}) };
-    let transferred = false;
     if (progress) {
       const open = source;
       source = () => {
@@ -1199,9 +1198,7 @@ function wrapBackendAsStore(
           (bytes) => {
             if (!spooled && !drained.has(wrapper)) progress.update(bytes);
           },
-          () => {
-            if (!drained.has(wrapper)) transferred = true;
-          },
+          () => {},
         );
         return wrapper;
       };
@@ -1222,7 +1219,7 @@ function wrapBackendAsStore(
         ),
       );
     });
-    progress?.finish(size, size, result === "held" || !transferred);
+    progress?.finish(size, size, result === "held");
   }
 
   async function openVerified(

@@ -109,9 +109,9 @@ const answering = (answer: CredentialAnswer): CredentialSource => ({
   resolve: async () => answer,
 });
 
-type Kind = "memory" | "file" | "s3" | "az" | "gs";
-const KINDS: Kind[] = ["memory", "file", "s3", "az", "gs"];
-const HELD: Kind[] = ["file", "s3", "az", "gs"];
+type Kind = "memory" | "file" | "s3" | "r2" | "az" | "gs";
+const KINDS: Kind[] = ["memory", "file", "s3", "r2", "az", "gs"];
+const HELD: Kind[] = ["file", "s3", "r2", "az", "gs"];
 
 async function openStore(kind: Kind, t: TestContext): Promise<BlobStore> {
   switch (kind) {
@@ -122,11 +122,18 @@ async function openStore(kind: Kind, t: TestContext): Promise<BlobStore> {
       t.after(() => cleanup(dir));
       return openBlobStore(pathToFileURL(dir).href);
     }
-    case "s3": {
+    case "s3":
+    case "r2": {
       const registry = new StoreRegistry({ builtIns: false })
-        .registerAdapter(createS3Adapter({ requestHandler: createS3Stub("aws") }))
+        .registerAdapter(
+          createS3Adapter({ requestHandler: createS3Stub(kind === "r2" ? "r2" : "aws") }),
+        )
         .registerCredentialSource(keySource);
-      return registry.open("s3://bucket/pre/fix");
+      return registry.open(
+        kind === "r2"
+          ? "s3://bucket/pre/fix?endpoint=https://acct.r2.cloudflarestorage.com&region=auto"
+          : "s3://bucket/pre/fix",
+      );
     }
     case "az": {
       const stub = await azStub(t);
@@ -233,7 +240,7 @@ for (const kind of KINDS) {
   }
 }
 
-for (const kind of ["s3", "az", "gs"] as const) {
+for (const kind of ["s3", "r2", "az", "gs"] as const) {
   test(`${kind} reports a blob above the multipart threshold from putStream, putFile and put`, async (t) => {
     const store = await openStore(kind, t);
     const size = 24 * MIB + 5;
@@ -374,6 +381,31 @@ test("a getFile that resumes a cut body carries on from the byte it reached", as
   assert.ok(offsets[0] !== undefined && offsets[0] > 0 && offsets[0] <= cutAt);
   check(events, bytes.length);
   assert.deepEqual(new Uint8Array(await readFile(path)), bytes);
+});
+
+test("a putStream that writes without reading the source and resolves nothing is not skipped", async (t) => {
+  const empty = new Uint8Array(0);
+  const adapter: StoreAdapter = {
+    scheme: fileAdapter.scheme,
+    async open(uri, context) {
+      const backend = await fileAdapter.open(uri, context);
+      const { putStream } = backend;
+      assert.ok(putStream);
+      return {
+        ...backend,
+        async putStream(hashOf, _source, options) {
+          await putStream.call(backend, hashOf, () => new Blob([empty]).stream(), options);
+        },
+      };
+    },
+  };
+  const dir = await scratch(t);
+  const store = await openBlobStore(pathToFileURL(join(dir, "store")).href, {
+    adapters: [adapter],
+  });
+  const { events, onProgress } = recorder();
+  await store.putStream(sha(empty), new Blob([empty]).stream(), { size: 0, onProgress });
+  check(events, 0);
 });
 
 for (const kind of ["memory", "file"] as const) {
