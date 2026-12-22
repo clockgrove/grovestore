@@ -125,7 +125,7 @@ The upload arrived after the cutoff, so the blob was kept and its row stayed at 
 
 ## Erase one person's files
 
-Delete every file row of one owner, then remove the blobs no other row uses. Note the start time first and pass it as `notWrittenAfter`, so a blob someone uploads again during the erase stays; saving with `refresh: true` makes the write time current on stores that keep the first one (S3, R2, Azure, Google Cloud). A hash another owner also holds is kept and reported, because deleting it would erase their file.
+Delete every file row of one owner, then remove the blobs no other row uses. Each removal passes `notWrittenAfter` a cutoff a grace period before the check, and saving stores the blob with `refresh: true` before it inserts the row, so a blob someone saves again during the erase stays: its write time is after the cutoff as long as the grace is longer than the time between a save's `put` and its insert. Pick a grace longer than the slowest save; with a shorter one, a save that stores its blob before the cutoff and inserts its row after the check loses the blob. A blob kept for being newer is returned in `later`; call `finish` on those once the grace has passed. A hash another owner also holds is kept and reported, because deleting it would erase their file.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
@@ -136,6 +136,8 @@ const removeIf = store.removeIf?.bind(store);
 if (!removeIf) throw new Error(`${store.uri} cannot remove conditionally`);
 const db = new DatabaseSync(":memory:");
 db.exec("CREATE TABLE files (id INTEGER PRIMARY KEY, owner TEXT, name TEXT, hash TEXT)");
+const graceMs = 50; // in production, longer than the slowest save: a day, say
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function save(owner: string, name: string, text: string): Promise<string> {
   const hash = await store.put(text, { refresh: true });
@@ -143,41 +145,50 @@ async function save(owner: string, name: string, text: string): Promise<string> 
   return hash;
 }
 
+async function finish(hashes: string[]) {
+  const cutoff = Date.now() - graceMs;
+  const removed: string[] = [];
+  const shared: string[] = [];
+  const later: string[] = [];
+  for (const hash of hashes) {
+    if (db.prepare("SELECT 1 FROM files WHERE hash = ?").get(hash)) {
+      shared.push(hash);
+      continue;
+    }
+    const result = await removeIf(hash, { notWrittenAfter: cutoff });
+    if (result.status === "removed") removed.push(hash);
+    else if (result.reason === "newer") later.push(hash);
+  }
+  return { removed, shared, later };
+}
+
 async function erase(owner: string) {
-  const start = Date.now();
   db.exec("BEGIN");
   const hashes = (
     db.prepare("SELECT DISTINCT hash FROM files WHERE owner = ?").all(owner) as { hash: string }[]
   ).map((row) => row.hash);
   db.prepare("DELETE FROM files WHERE owner = ?").run(owner);
   db.exec("COMMIT");
-
-  const removed: string[] = [];
-  const shared: string[] = [];
-  for (const hash of hashes) {
-    if (db.prepare("SELECT 1 FROM files WHERE hash = ?").get(hash)) {
-      shared.push(hash);
-    } else if ((await removeIf(hash, { notWrittenAfter: start })).status === "removed") {
-      removed.push(hash);
-    }
-  }
-  return { removed, shared };
+  return finish(hashes);
 }
 
 const scan = await save("ana", "scan.pdf", "ana's scan");
 const menu = await save("ana", "menu.txt", "the weekly menu");
-await save("ben", "menu.txt", "the weekly menu");
+await wait(graceMs * 2);
 
-const { removed, shared } = await erase("ana");
-console.log(removed.length, shared.length); // 1 1
+const [, first] = await Promise.all([save("ben", "menu.txt", "the weekly menu"), erase("ana")]);
+console.log(first.removed.length, first.shared.length + first.later.length); // 1 1
+await wait(graceMs * 2);
+const second = await finish(first.later);
+console.log(second.removed.length); // 0
 console.log(await store.has(scan), await store.has(menu)); // false true
 ```
 
-A kept hash still belongs to its other owners; erase those rows as well to erase it for everyone. For versions, soft delete, upload and share links and what each store promises, see [erasure](erasure.md).
+Ben saves the menu while Ana's files are erased. Whether his row lands before the check (`shared`) or after it (`later`, then `shared` once `finish` runs), his blob stays, because his save refreshed its write time past the cutoff. A kept hash still belongs to its other owners; erase those rows as well to erase it for everyone. For versions, soft delete, upload and share links and what each store promises, see [erasure](erasure.md).
 
 ## Keep search chunks beside their source
 
-Split each text into paragraphs, store them in a table and search them with `LIKE`. The chunks belong to a hash, so identical texts are chunked once, and a replace or remove deletes a hash's chunks and blob only when no doc uses it any more. Each step that checks a table runs without an `await` inside it, so no other call can change the rows between the check and the write.
+Split each text into paragraphs, store them in a table and search them with `LIKE`. The chunks belong to a hash, so identical texts are chunked once, and a replace or remove deletes a hash's chunks when no doc uses it any more. Each step that checks a table runs without an `await` inside it, so no other call can change the rows between the check and the write. That guards the rows, not the blob: an `index` of the same text may have stored its blob and not yet inserted its doc. So the release removes the blob with `notWrittenAfter` a grace period before its check, and `index` stores with `refresh: true`; a blob stored within the grace stays. Pick a grace longer than the slowest `index`; with a shorter one, an `index` that stores its blob before the cutoff and inserts its doc after the check loses the blob. A blob kept that way whose doc never arrives stays until the [sweep](recipes.md#sweep-blobs-no-record-uses) recipe removes it.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
@@ -191,9 +202,11 @@ db.exec(`
   CREATE TABLE docs (id TEXT PRIMARY KEY, hash TEXT);
   CREATE TABLE chunks (hash TEXT, position INTEGER, text TEXT, PRIMARY KEY (hash, position));
 `);
+const graceMs = 50; // in production, longer than the slowest index: a day, say
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function release(hash: string) {
-  const cutoff = Date.now();
+  const cutoff = Date.now() - graceMs;
   if (db.prepare("SELECT 1 FROM docs WHERE hash = ?").get(hash)) return;
   db.prepare("DELETE FROM chunks WHERE hash = ?").run(hash);
   await removeIf(hash, { notWrittenAfter: cutoff });
@@ -242,12 +255,18 @@ console.log(search("moon"), chunkCount()); // [ 'b' ] 4
 const { hash: tidesHash } = db.prepare("SELECT hash FROM docs WHERE id = 'b'").get() as {
   hash: string;
 };
-await remove("b");
+await wait(graceMs * 2);
+await Promise.all([remove("b"), index("d", tides)]);
+console.log(search("moon"), chunkCount()); // [ 'd' ] 4
+console.log(await store.has(tidesHash)); // true
+
+await wait(graceMs * 2);
+await remove("d");
 console.log(search("moon"), chunkCount()); // [] 2
 console.log(await store.has(tidesHash)); // false
 ```
 
-The second line shows the old text's chunks kept for `b` after `a` moved on; the third shows them gone with their blob once `b` goes too.
+The second line shows the old text's chunks kept for `b` after `a` moved on. The third shows `d` indexing the same text while `b` goes: its chunks and blob stay. The last shows them gone with their blob once `d` goes too.
 
 ## Import a file from a Drive-style service
 
