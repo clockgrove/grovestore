@@ -75,6 +75,7 @@ const sdkCommands = {
   "s3.base": installCommand(s3.base),
   "az.base": installCommand(az.base),
   "gs.base": installCommand(gs.base),
+  "vercel-blob.base": installCommand(SDK_PACKAGES["vercel-blob"].base),
   "s3.profile": installCommand([s3.profile]),
   "s3.identity": installCommand([s3.identity]),
   "az.identity": installCommand([az.identity]),
@@ -246,7 +247,7 @@ test("inline SDK install commands match the optional packages for each adapter a
     for (const line of text.split("\n")) {
       for (const match of line.matchAll(/`(npm install [^`\n]+)`/g)) {
         const context = line.slice(0, match.index);
-        const scheme = context.match(/`(\w+)(?:`|:\/\/)/)?.[1];
+        const scheme = context.match(/`([\w-]+)(?:`|:\/\/)/)?.[1];
         assert.ok(scheme, line);
         const kind = context.match(/kind: "(\w+)"/)?.[1];
         const key = `${scheme}.${kind ?? "base"}`;
