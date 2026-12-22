@@ -26,6 +26,13 @@ corepack pnpm test
 
 The release suite (`.github/workflows/release-suite.yml`) runs the same commands on Linux, macOS and Windows before each release, weekly and by hand. On Linux it also runs `test/blob-store-r2.test.ts` against a live Cloudflare R2 bucket named by `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`; it writes only under its own `grovestore-ci/<run>` prefix and deletes everything there when it ends, pass or fail. Without those variables the file skips.
 
+The core, `file` and `s3` suites also run on Deno and Bun. Each command needs `deno` or `bun` on `PATH` and runs after the install above.
+
+```sh
+corepack pnpm test:deno
+corepack pnpm test:bun
+```
+
 ## Pull requests
 
 - Reference the issue the pull request resolves, for example `Fixes #123`, and keep it to that one outcome.

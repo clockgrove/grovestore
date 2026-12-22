@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { createRequire, registerHooks } from "node:module";
+import * as nodeModule from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { crc32 } from "node:zlib";
@@ -947,7 +947,14 @@ for (const profile of PROFILES) {
   });
 }
 
-test("S3 requests the optional peer only for its selected AWS credential source", async () => {
+// Bun has no module resolve hooks, so it cannot hide a peer that is installed.
+const { createRequire, registerHooks } = nodeModule as Partial<typeof nodeModule> &
+  Pick<typeof nodeModule, "createRequire">;
+
+test("S3 requests the optional peer only for its selected AWS credential source", {
+  skip: registerHooks ? false : "this runtime has no module.registerHooks",
+}, async () => {
+  if (!registerHooks) return;
   for (const [answer, name, version] of [
     [{ kind: "profile", profile: "media" }, "@aws-sdk/credential-provider-ini", "^3.974.2"],
     [{ kind: "identity" }, "@aws-sdk/credential-provider-node", "^3.973.2"],
