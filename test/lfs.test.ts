@@ -405,7 +405,8 @@ test("repair leaves a working clone's settings as setup wrote them, and needs a 
 test("setup under a version manager's folder says how to repair", async () => {
   const { work, uri } = await pushed({ setup: false });
   const clean = { ...env };
-  for (const name of ["NVM_DIR", "NVM_HOME", "FNM_DIR", "VOLTA_HOME"]) delete clean[name];
+  for (const name of ["NVM_DIR", "NVM_HOME", "NVM_SYMLINK", "FNM_DIR", "VOLTA_HOME"])
+    delete clean[name];
   const setup = (extra: NodeJS.ProcessEnv) =>
     new Promise<Result>((done) => {
       execFile(
@@ -415,14 +416,24 @@ test("setup under a version manager's folder says how to repair", async () => {
         (error, stdout, stderr) => done({ code: error ? 1 : 0, stdout, stderr }),
       );
     });
+  // The suite's own Node may sit in a version manager's folder (nvm, fnm, Volta):
+  // expect what versionManagerOf names for the paths this run of setup sees.
+  const running = (extra: NodeJS.ProcessEnv) =>
+    versionManagerOf([process.execPath, cli], { ...clean, ...extra });
   const plain = await setup({});
   assert.equal(plain.code, 0);
-  assert.equal(plain.stderr, "");
+  const plainManager = running({});
+  if (plainManager === undefined) assert.equal(plain.stderr, "");
+  else assert.match(plain.stderr, new RegExp(`${plainManager}'s folder`));
 
-  const noted = await setup({ FNM_DIR: dirname(process.execPath) });
+  const fnm = { FNM_DIR: dirname(process.execPath) };
+  const notedManager = running(fnm);
+  assert.notEqual(notedManager, undefined);
+  if (plainManager === undefined) assert.equal(notedManager, "fnm");
+  const noted = await setup(fnm);
   assert.equal(noted.code, 0);
   assert.equal(noted.stdout, plain.stdout);
-  assert.match(noted.stderr, /fnm's folder/);
+  assert.match(noted.stderr, new RegExp(`${notedManager}'s folder`));
   assert.match(noted.stderr, /grovestore lfs repair/);
 });
 
@@ -436,6 +447,11 @@ test("version manager folders are recognised on POSIX and Windows paths", () => 
     ["C:\\Users\\a\\AppData\\Roaming\\nvm\\v26.1.0\\node.exe", nvmHome, "nvm"],
     ["C:\\Users\\a\\AppData\\Local\\Volta\\tools\\image\\node\\26.1.0\\node.exe", {}, "Volta"],
     ["C:\\Program Files\\nodejs\\node.exe", nvmHome, undefined],
+    [
+      "C:\\Program Files\\nodejs\\node_modules\\@clockgrove\\grovestore\\dist\\cli.js",
+      { ...nvmHome, NVM_SYMLINK: "C:\\Program Files\\nodejs" },
+      "nvm",
+    ],
     ["/usr/local/bin/node", {}, undefined],
     ["/opt/x/bc/node", { FNM_DIR: "/opt/x/b" }, undefined],
     ["/opt/x/b/v1/node", { FNM_DIR: "/opt/x/b" }, "fnm"],

@@ -53,7 +53,7 @@ A store URI has the same form as everywhere else ([Stores](../README.md#stores))
 
 It writes nothing else, and it fails if the clone already names another standalone transfer agent.
 
-A version manager keeps each Node version in its own folder. When Node or `grovestore` sits inside the folder of one version of nvm (nvm-windows too), fnm or Volta, `setup` and `repair` print a note on stderr: removing that version stops Git LFS in this clone. Setup cannot write a path that outlives the version, because with nvm the global package is removed with it. Install `@clockgrove/grovestore` with the Node you keep and run `grovestore lfs repair` in the clone. `repair` takes no arguments. It fails if the clone has no GroveStore settings (run `setup` with the store URI then) or if the saved command line is not one that `setup` wrote. What `setup` writes has not changed, so existing clones keep working.
+A version manager keeps each Node version in its own folder. When Node or `grovestore` sits inside the folder of one version of nvm (nvm-windows too, including its `NVM_SYMLINK` folder), fnm or Volta, `setup` and `repair` print a note on stderr: removing that version stops Git LFS in this clone. Setup cannot write a path that outlives the version, because with nvm the global package is removed with it. Install `@clockgrove/grovestore` with the Node you keep and run `grovestore lfs repair` in the clone. `repair` takes no arguments. It fails if the clone has no GroveStore settings (run `setup` with the store URI then) or if the saved command line is not one that `setup` wrote.
 
 ## Credentials
 

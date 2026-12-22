@@ -136,7 +136,11 @@ export function versionManagerOf(
     return base === "" ? undefined : `${base}/${below}`;
   };
   const managers: [string, (string | undefined)[], string[]][] = [
-    ["nvm", [under("NVM_DIR", "versions/"), under("NVM_HOME")], ["/.nvm/versions/"]],
+    [
+      "nvm",
+      [under("NVM_DIR", "versions/"), under("NVM_HOME"), under("NVM_SYMLINK")],
+      ["/.nvm/versions/"],
+    ],
     ["fnm", [under("FNM_DIR")], ["/fnm_multishells/", "/fnm/node-versions/"]],
     [
       "Volta",
