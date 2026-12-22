@@ -27,3 +27,35 @@ updates:
       github-actions-security:
         applies-to: security-updates
         patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # The cloud SDKs stay at the lowest version the package supports, and users get newer ones through the caret
+    # range. The release suite tests the newest weekly. Only a major or a security update needs a pull request.
+    ignore:
+      - dependency-name: "@aws-sdk/*"
+        update-types: [version-update:semver-minor, version-update:semver-patch]
+      - dependency-name: "@azure/*"
+        update-types: [version-update:semver-minor, version-update:semver-patch]
+      - dependency-name: "@google-cloud/*"
+        update-types: [version-update:semver-minor, version-update:semver-patch]
+      - dependency-name: google-auth-library
+        update-types: [version-update:semver-minor, version-update:semver-patch]
+      # Types follow the Node major the package runs on.
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
+      majors:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [major]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]

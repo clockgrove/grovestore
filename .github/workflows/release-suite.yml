@@ -4,6 +4,7 @@ name: Release suite
 # before each release, weekly so a platform break surfaces within a week, and by hand. Never a required
 # check: per-change CI stays Linux-only and fast. On Linux it also runs the s3 adapter and Git LFS against a live
 # Cloudflare R2 bucket from the R2_* secrets, under a run-unique prefix it removes afterwards.
+# Its own runs, not a release's, also test the newest cloud SDKs the peer ranges allow, which is what users install.
 on:
   schedule:
     - cron: "29 13 * * 1" # weekly, Monday
@@ -66,3 +67,39 @@ jobs:
             if [ -z "${!name}" ]; then echo "::error::$name is not set"; exit 1; fi
           done
           node --test test/blob-store-r2.test.ts
+
+  newest-sdks:
+    name: newest cloud SDKs
+    if: github.workflow == 'Release suite' # skipped when the release workflow calls this one
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          package-manager-cache: false
+
+      - name: Install the newest SDKs in range
+        run: |
+          # `pnpm add` would keep the locked version. pnpm holds back a release less than a day old.
+          jq '.devDependencies += .peerDependencies' package.json > "$RUNNER_TEMP/package.json"
+          mv "$RUNNER_TEMP/package.json" package.json
+          jq -r '.peerDependencies | keys[]' package.json | xargs corepack pnpm update
+          corepack pnpm list --depth 0
+
+      - name: Type-check
+        run: corepack pnpm exec tsc --noEmit
+
+      - name: Test the cloud adapters and Git LFS, with a live R2 bucket
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: node --test test/blob-store-s3.test.ts test/blob-store-az.test.ts test/blob-store-gs.test.ts test/blob-store-r2.test.ts test/lfs.test.ts
