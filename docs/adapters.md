@@ -121,13 +121,14 @@ The endpoint must be `https`. Plain `http` is accepted only for a loopback host 
 
 `az` passes no retry options, so the Azure Storage SDK's default exponential retry policy applies: up to 4 tries per request, waiting longer each time (from 4 s, at most 120 s), on 500, 503 and network errors. 429 and other statuses are not retried. `putStream` and `putFile` upload through `uploadStream`, which buffers each block, so a retried request resends the same bytes. The adapter adds no retry loop.
 
-On `gs` the SDK's own retries stay off, so upload memory stays flat. The adapter retries a request Google Cloud answers with 408, 429 or 5xx, at most 3 tries per call, waiting about 200 ms then 1 s (jittered), and stops at once when the call's `signal` aborts. This covers:
+On `gs` the SDK's own retries stay off, so upload memory stays flat. The adapter retries a request Google Cloud answers with 408, 429 or 5xx, and a connection refused, reset or closed before an answer arrives, at most 3 tries per call, waiting about 200 ms then 1 s (jittered), and stops at once when the call's `signal` aborts. This covers:
 
 - `has`, `stat`, and `get`, `getStream` and `getRangeUnverified` up to the first byte. A failure mid-stream reaches the caller.
 - Each page of `list` and `listEntries`, and the existence check of `share`.
-- Create-only writes. A retry starts a new create-only upload session and reads the bytes again. `put` and `putFile` can, but a `putStream` body cannot be read again, so a failed `putStream` fails with the first error (`unavailable` with `details.status`) and stores nothing. To retry it, open a new stream. If an earlier try had already stored the blob, the retry finds it held and succeeds.
+- Create-only writes. A retry starts a new create-only upload session and reads the bytes again. `put` and `putFile` can, but a `putStream` body cannot be read again, so a failed `putStream` fails with the first error (`unavailable`) and stores nothing. To retry it, open a new stream. If an earlier try had already stored the blob, even when its answer was lost, the retry finds it held and succeeds, with one object stored.
+- The requests that keep the records of named files (`openFiles`): their put, get, list and remove.
 
-`remove` and `removeIf` are not retried, because a refused delete may have been applied. Network errors and the idle timeout are not retried. After the last try the call fails `unavailable` with `details.status`.
+`remove` and `removeIf` are not retried, because a refused delete may have been applied. The idle timeout, failed credentials and other 4xx answers are not retried. After the last try the call fails `unavailable`, with `details.status` when Google Cloud answered. A dropped connection has none.
 
 ### Azure and Google Cloud upload links
 
