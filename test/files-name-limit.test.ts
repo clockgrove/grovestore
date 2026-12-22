@@ -45,6 +45,11 @@ function nameOfLength(length: number): string {
   return name.endsWith("/") ? `${name.slice(0, -1)}c` : name;
 }
 
+/** A name `length` long whose last part is `last` characters of "z". */
+function nameEndingIn(length: number, last: number): string {
+  return `${nameOfLength(length - last - 1)}/${"z".repeat(last)}`;
+}
+
 async function assertRefusedBefore(store: BlobStore, name: string, limit: number) {
   const content = bytes(`content refused for ${name.length}`);
   await assert.rejects(
@@ -191,21 +196,29 @@ test("file: a path the platform cannot hold is refused and leaves nothing behind
   const top = await tempDir("files-name-limit");
   t.after(() => cleanup(top));
   const wanted = 500;
-  const metadataBytes = pathLimit - 47 - MARKER_OVERHEAD - wanted;
+  const metadataBytes = pathLimit - 7 - MARKER_OVERHEAD - wanted;
   let root = top;
   while (byteLength(resolve(root, "metadata")) < metadataBytes) {
     const room = metadataBytes - byteLength(resolve(root, "metadata")) - 1;
     root = join(root, "d".repeat(Math.max(1, Math.min(200, room))));
   }
   await mkdir(root, { recursive: true });
-  const limit = pathLimit - byteLength(resolve(root, "metadata")) - 47 - MARKER_OVERHEAD;
+  // The marker's path, `<folder>/metadata/hashes/ab/cd/…`, is the platform's longest at this limit.
+  const limit = pathLimit - byteLength(resolve(root, "metadata")) - 7 - MARKER_OVERHEAD;
   assert.ok(limit >= 300 && limit <= 800, String(limit));
+  // A record is first written as `.<uuid>.tmp` (41) beside the name's last part.
+  const shortLast = 1;
+  const shortLimit = limit - (41 - shortLast);
 
   const store = await openBlobStore(pathToFileURL(root).href, { adapters: [fileAdapter] });
   const before = await snapshot(root);
-  await assertRefusedBefore(store, nameOfLength(limit + 1), limit);
+  await assertRefusedBefore(store, nameEndingIn(limit + 1, 199), limit);
   // Past the limit by 100, the marker's path would be longer than the platform's longest path.
-  await assertRefusedBefore(store, nameOfLength(limit + 100), limit);
+  await assertRefusedBefore(store, nameEndingIn(limit + 100, 199), limit);
+  // A short last part leaves the temporary file's path too long.
+  await assertRefusedBefore(store, nameEndingIn(shortLimit + 1, shortLast), shortLimit);
   assert.deepEqual(await snapshot(root), before);
-  await assertRoundtrip(store, nameOfLength(limit));
+  await assertRoundtrip(store, nameEndingIn(limit, 199));
+  await assertRoundtrip(store, nameEndingIn(limit, 41));
+  await assertRoundtrip(store, nameEndingIn(shortLimit, shortLast));
 });

@@ -382,12 +382,17 @@ export function openFiles(store: BlobStore): FileStore {
       const { name, contentType, metadata, expiresAt, replaces, signal, ...rest } = options;
       records();
       // A malformed name fails before the options; its length is checked below against this store's limit.
-      if (name !== undefined) checkName(name, null);
+      const checked = name === undefined ? undefined : checkName(name, null);
       checkPutOptions(options);
-      const room = records().maxKeyLength;
-      // Checked before the blob is stored: the marker is the longest key an entry writes.
+      const { maxKeyLength: room, tempPartLength = 0 } = records();
+      // Checked before the blob is stored: the marker is the longest key an entry writes. A store
+      // that writes a temporary sibling first needs room for it when the name's last part is shorter.
       const overhead = markerKey("0".repeat(64), expiresAt, `${"0".repeat(26)}/`).length;
-      const limit = room === undefined ? 900 : Math.max(0, Math.min(900, room - overhead));
+      const lastPart = checked?.slice(checked.lastIndexOf("/") + 1).length ?? 0;
+      const limit =
+        room === undefined
+          ? 900
+          : Math.max(0, Math.min(900, room - overhead - Math.max(0, tempPartLength - lastPart)));
       const encoded = name === undefined ? undefined : checkName(name, limit);
       const old = replaces === undefined ? undefined : parseId(replaces);
       const hash = await store.put(source, { ...rest, signal, refresh: true });
