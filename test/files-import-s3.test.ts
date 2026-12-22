@@ -9,10 +9,12 @@ import { createS3Stub, type S3Stub } from "./helpers/s3-stub.ts";
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const text = (value: string) => new TextEncoder().encode(value);
 
-async function open(): Promise<{ stub: S3Stub; store: BlobStore }> {
+async function open(
+  limits: { copyMaxBytes?: number; copyPartBytes?: number } = {},
+): Promise<{ stub: S3Stub; store: BlobStore }> {
   const stub = createS3Stub("aws");
   const registry = new StoreRegistry({ builtIns: false }).registerAdapter(
-    createS3Adapter({ requestHandler: stub }),
+    createS3Adapter({ requestHandler: stub, ...limits }),
   );
   registry.registerCredentialSource({
     name: "keys",
@@ -128,4 +130,45 @@ test("copy with a stale etag reports changed and writes nothing", async () => {
   assert.equal(stub.objects.has(`grove/sha256/${hash}`), false);
   assert.equal(await originals.copy("in/gone", identity, hash), "changed");
   assert.equal(stub.objects.has(`grove/sha256/${hash}`), false);
+});
+
+test("copy of an object over CopyObject's limit copies it in parts inside the store", async () => {
+  const { stub, store } = await open({ copyMaxBytes: 10, copyPartBytes: 8 });
+  const originals = originalsOf(store);
+  assert.ok(originals);
+  const bytes = text("twenty-five bytes of text");
+  const hash = sha(bytes);
+  stub.plant("in/big.bin", bytes);
+  const { identity } = (await originals.list("in/")).items[0] ?? {};
+  assert.ok(identity);
+  assert.equal(await originals.copy("in/big.bin", identity, hash), "copied");
+  assert.deepEqual(new Uint8Array(stub.objects.get(`grove/sha256/${hash}`)?.bytes ?? []), bytes);
+  const parts = stub.calls("UploadPartCopy");
+  assert.equal(parts.length, 4);
+  assert.deepEqual(
+    parts.map((r) => r.headers["x-amz-copy-source-range"]),
+    ["bytes=0-7", "bytes=8-15", "bytes=16-23", "bytes=24-24"],
+  );
+  for (const r of parts) assert.equal(r.headers["x-amz-copy-source-if-match"], identity.etag);
+  assert.equal(stub.calls("CopyObject").length, 0);
+  assert.equal(stub.calls("PutObject").length, 0);
+  assert.equal(stub.calls("UploadPart").length, 0);
+  assert.equal(stub.uploads.size, 0);
+  assert.deepEqual(await store.get(hash), bytes);
+  assert.ok(stub.objects.has("in/big.bin"));
+});
+
+test("copy in parts of an object changed since its read reports changed and leaves no upload", async () => {
+  const { stub, store } = await open({ copyMaxBytes: 10, copyPartBytes: 8 });
+  const originals = originalsOf(store);
+  assert.ok(originals);
+  stub.plant("in/big.bin", text("twenty-five bytes of text"));
+  const { identity } = (await originals.list("in/")).items[0] ?? {};
+  assert.ok(identity);
+  stub.plant("in/big.bin", text("twenty-five other bytes!!"));
+  const hash = sha(text("twenty-five bytes of text"));
+  assert.equal(await originals.copy("in/big.bin", identity, hash), "changed");
+  assert.equal(stub.objects.has(`grove/sha256/${hash}`), false);
+  assert.equal(stub.uploads.size, 0);
+  assert.equal(stub.calls("AbortMultipartUpload").length, 1);
 });

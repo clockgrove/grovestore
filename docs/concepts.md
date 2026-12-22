@@ -201,7 +201,7 @@ One import costs, per original:
 - a listing request per 1000 keys, shared by those keys;
 - one record read, or two for a key already finished (the import record and its entry);
 - one full read of its bytes, which is the download or egress, to hash them;
-- one copy inside the store, with no upload, billed as a write or copy request: on `s3` a HEAD as well, on `az` the copy and two property writes, on `gs` a metadata read;
+- one copy inside the store, with no upload, billed as a write or copy request: on `s3` a HEAD as well, and over 5 GiB a multipart copy of one request per GiB plus two to start and complete it, on `az` the copy and two property writes, on `gs` a metadata read;
 - three small record writes: the marker, the import record and the entry.
 
 Each file is held twice, the original and the blob under `sha256/`, until you remove the originals, plus the small records. A dry run costs the listing and the record reads only.

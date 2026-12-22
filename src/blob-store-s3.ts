@@ -34,6 +34,9 @@ const HASH = /^[0-9a-f]{64}$/;
 const PART_BYTES = 5 * 1024 * 1024;
 // The most CopyObject takes.
 const COPY_MAX_BYTES = 5 * 1024 ** 3;
+/** The part size of a multipart copy: 5 TiB, the largest object, fits in 5,120 parts. */
+const COPY_PART_BYTES = 1024 ** 3;
+const COPY_MAX_PARTS = 10000;
 const ALLOWED_PARAMS = new Set([
   "endpoint",
   "region",
@@ -290,13 +293,24 @@ async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> 
 }
 
 /** Serves `s3://<bucket>/<prefix>` on AWS's SDK; an `endpoint` option reaches Cloudflare R2. */
-export function createS3Adapter(options: { requestHandler?: unknown } = {}): StoreAdapter {
+export function createS3Adapter(
+  options: {
+    requestHandler?: unknown;
+    /** @internal For tests: the largest original copied by one CopyObject; larger ones copy in parts. */
+    copyMaxBytes?: number;
+    /** @internal For tests: the size of each part of a multipart copy. */
+    copyPartBytes?: number;
+  } = {},
+): StoreAdapter {
   return {
     scheme: "s3",
     async open(uri: URL, context: AdapterContext): Promise<StoreBackend> {
       const config = parseUri(uri);
       const sdk = await loadSdk();
-      return openBackend(config, sdk, context, options.requestHandler);
+      return openBackend(config, sdk, context, options.requestHandler, {
+        maxBytes: options.copyMaxBytes ?? COPY_MAX_BYTES,
+        partBytes: options.copyPartBytes ?? COPY_PART_BYTES,
+      });
     },
   };
 }
@@ -306,6 +320,10 @@ async function openBackend(
   sdk: Sdk,
   context: AdapterContext,
   requestHandler: unknown,
+  copyLimits: { maxBytes: number; partBytes: number } = {
+    maxBytes: COPY_MAX_BYTES,
+    partBytes: COPY_PART_BYTES,
+  },
 ): Promise<StoreBackend> {
   const { bucket, prefix, shown } = config;
   const accepts: CredentialKind[] = ["key", "profile", "identity"];
@@ -1278,6 +1296,80 @@ async function openBackend(
   };
 
   const ownAreas = [listPrefix, metadataPrefix];
+  /**
+   * Copies an object over CopyObject's limit to the blob under `hash` with UploadPartCopy, each part
+   * only while the source still has `ifMatch`'s ETag; a failed part aborts the upload.
+   */
+  async function copyInParts(
+    source: string,
+    ifMatch: { CopySourceIfMatch?: string },
+    hash: string,
+    size: number,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const key = keyOf(hash);
+    const partBytes = Math.max(copyLimits.partBytes, Math.ceil(size / COPY_MAX_PARTS));
+    let id: string | undefined;
+    {
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        id = (
+          await client.send(
+            new sdk.s3.CreateMultipartUploadCommand({
+              Bucket: bucket,
+              Key: key,
+              ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+            }),
+            { abortSignal: settle },
+          )
+        ).UploadId;
+      } finally {
+        dispose();
+      }
+    }
+    if (!id) {
+      throw new StoreError("unavailable", `The store did not answer with an upload id`, {
+        details: { store: shown, operation: "put", identity: current.id },
+      });
+    }
+    try {
+      const done: { PartNumber: number; ETag?: string }[] = [];
+      for (let number = 1, start = 0; start < size; number++, start += partBytes) {
+        signal?.throwIfAborted();
+        const answer = await client.send(
+          new sdk.s3.UploadPartCopyCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            PartNumber: number,
+            CopySource: source,
+            CopySourceRange: `bytes=${start}-${Math.min(start + partBytes, size) - 1}`,
+            ...ifMatch,
+          }),
+          { abortSignal: signal },
+        );
+        const etag = answer.CopyPartResult?.ETag;
+        done.push({ PartNumber: number, ...(etag === undefined ? {} : { ETag: etag }) });
+      }
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        await client.send(
+          new sdk.s3.CompleteMultipartUploadCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            MultipartUpload: { Parts: done },
+          }),
+          { abortSignal: settle },
+        );
+      } finally {
+        dispose();
+      }
+    } catch (error) {
+      await abortUpload(hash, id, signal).catch(() => false);
+      throw error;
+    }
+  }
   const originals: OriginalStore = {
     async list(keyPrefix, { cursor, signal } = {}) {
       signal?.throwIfAborted();
@@ -1330,30 +1422,23 @@ async function openBackend(
       };
     },
     async copy(key, identity, hash, { signal } = {}) {
+      const source = `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`;
+      const ifMatch = identity.etag !== undefined ? { CopySourceIfMatch: identity.etag } : {};
       try {
         const head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
           abortSignal: signal,
         });
-        if ((head.ContentLength ?? 0) > COPY_MAX_BYTES) {
-          throw new StoreError(
-            "unsupported",
-            `The object ${key} in ${shown} is over 5 GiB, so it cannot be copied`,
-            {
-              details: {
-                store: shown,
-                operation: "put",
-                identity: current.id,
-                size: head.ContentLength,
-              },
-            },
-          );
+        const size = head.ContentLength ?? 0;
+        if (size > copyLimits.maxBytes) {
+          await copyInParts(source, ifMatch, hash, size, signal);
+          return "copied";
         }
         await client.send(
           new sdk.s3.CopyObjectCommand({
             Bucket: bucket,
             Key: keyOf(hash),
-            CopySource: `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`,
-            ...(identity.etag !== undefined ? { CopySourceIfMatch: identity.etag } : {}),
+            CopySource: source,
+            ...ifMatch,
             MetadataDirective: "REPLACE",
             ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
           }),
