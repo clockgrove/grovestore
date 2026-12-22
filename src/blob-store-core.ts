@@ -85,7 +85,12 @@ export interface SharedLink {
   limitedBy?: "credential";
 }
 
-export interface PutStreamOptions extends CallOptions {
+export interface PutOptions extends CallOptions {
+  /** When the store already holds the blob, make its write time current so a sweep with removeIf({ notWrittenAfter }) keeps it; off by default (on a versioned bucket it adds a version). */
+  refresh?: boolean;
+}
+
+export interface PutStreamOptions extends PutOptions {
   /** The exact number of bytes the stream carries. */
   size: number;
 }
@@ -170,7 +175,7 @@ export interface RangeRead {
 export interface BlobStore {
   readonly uri: string;
   describe(options?: CallOptions): Promise<StoreDescription>;
-  put(bytes: Uint8Array, options?: CallOptions): Promise<string>;
+  put(bytes: Uint8Array, options?: PutOptions): Promise<string>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
   has(hash: string, options?: CallOptions): Promise<boolean>;
   /** The blob's size and, where the store keeps it, its write time, read without the blob; an absent blob fails not_found. */
@@ -193,7 +198,7 @@ export interface BlobStore {
     options?: CallOptions,
   ): Promise<ReadableStream<Uint8Array>>;
   /** Reads the file, stores it and returns its hash. */
-  putFile(path: string, options?: CallOptions): Promise<string>;
+  putFile(path: string, options?: PutOptions): Promise<string>;
   /** Writes a temporary file beside `path` and moves it into place only after a clean end. */
   getFile(hash: string, path: string, options?: CallOptions): Promise<void>;
   list?(options?: CallOptions): AsyncIterable<string>;
@@ -214,7 +219,7 @@ export interface StoreBackend {
   }>;
   get(hash: string, options?: CallOptions): Promise<Uint8Array>;
   has(hash: string, options?: CallOptions): Promise<boolean>;
-  put?(hash: string, bytes: Uint8Array, options?: CallOptions): Promise<void>;
+  put?(hash: string, bytes: Uint8Array, options?: PutOptions): Promise<void>;
   /** Answers from metadata, never reads the blob; throws not_found for an absent blob.
    * A backend without it gets stat from the registry, which reads the blob. */
   stat?(hash: string, options?: CallOptions): Promise<BlobStat>;
@@ -846,6 +851,7 @@ type Sender = (
   open: StreamSource,
   size: number,
   signal: AbortSignal | undefined,
+  refresh?: boolean,
 ) => Promise<void>;
 
 const senders = new WeakMap<object, Sender>();
@@ -857,10 +863,11 @@ export async function sendReopenable(
   open: StreamSource,
   size: number,
   signal: AbortSignal | undefined,
+  refresh?: boolean,
 ): Promise<void> {
   const sender = senders.get(store);
   if (!sender) throw new TypeError("The store was not opened by a StoreRegistry");
-  await sender(hash, open, size, signal);
+  await sender(hash, open, size, signal, refresh);
 }
 
 export function tooLarge(hash: string, max: number): StoreError {
@@ -893,6 +900,16 @@ function wrapBackendAsStore(
     }
   }
 
+  function checkRefresh(operation: string, options: PutOptions | undefined): boolean {
+    const refresh = options?.refresh;
+    if (refresh !== undefined && typeof refresh !== "boolean") {
+      throw new StoreError("invalid_input", `${operation} takes refresh, true or false`, {
+        details: { operation },
+      });
+    }
+    return refresh === true;
+  }
+
   function requireWrite(): void {
     if (backend.put === undefined && backend.putStream === undefined) {
       throw new StoreError("unsupported", `The ${scheme} store does not accept writes`, {
@@ -906,8 +923,9 @@ function wrapBackendAsStore(
     source: StreamSource,
     size: number,
     signal: AbortSignal | undefined,
+    refresh?: boolean,
   ): Promise<void> {
-    const options = { size, signal };
+    const options = { size, signal, ...(refresh ? { refresh: true } : {}) };
     await settleWrite(signal, async () => {
       if (backend.putStream) {
         const putStream = backend.putStream;
@@ -917,7 +935,12 @@ function wrapBackendAsStore(
       const put = backend.put;
       if (!put) return;
       await learn("put", () =>
-        guarded(async () => put.call(backend, hash, await collect(source()), { signal })),
+        guarded(async () =>
+          put.call(backend, hash, await collect(source()), {
+            signal,
+            ...(refresh ? { refresh: true } : {}),
+          }),
+        ),
       );
     });
   }
@@ -1010,6 +1033,7 @@ function wrapBackendAsStore(
     async put(bytes, options) {
       const signal = options?.signal;
       throwIfAborted(signal);
+      const refresh = checkRefresh("put", options);
       requireWrite();
       if (!(bytes instanceof Uint8Array)) {
         throw new StoreError("invalid_input", "put takes a Uint8Array", {
@@ -1020,7 +1044,11 @@ function wrapBackendAsStore(
       if (backend.put) {
         const put = backend.put;
         await settleWrite(signal, () =>
-          learn("put", () => guarded(() => put.call(backend, hash, bytes, { signal }))),
+          learn("put", () =>
+            guarded(() =>
+              put.call(backend, hash, bytes, { signal, ...(refresh ? { refresh: true } : {}) }),
+            ),
+          ),
         );
       } else {
         await send(
@@ -1031,6 +1059,7 @@ function wrapBackendAsStore(
               : bytesStream(bytes),
           bytes.length,
           signal,
+          refresh,
         );
       }
       return hash;
@@ -1039,6 +1068,7 @@ function wrapBackendAsStore(
       const signal = options?.signal;
       throwIfAborted(signal);
       checkHash(hash);
+      const refresh = checkRefresh("putStream", options);
       const size = options?.size;
       if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
         throw new StoreError("invalid_input", "putStream takes a size, a non-negative integer", {
@@ -1071,6 +1101,7 @@ function wrapBackendAsStore(
         },
         size,
         signal,
+        refresh,
       );
       return hash;
     },
@@ -1079,6 +1110,7 @@ function wrapBackendAsStore(
       const signal = options?.signal;
       throwIfAborted(signal);
       const files = requireFiles("putFile");
+      const refresh = checkRefresh("putFile", options);
       requireWrite();
       let size: number;
       let hash: string;
@@ -1104,6 +1136,7 @@ function wrapBackendAsStore(
           ),
         size,
         signal,
+        refresh,
       );
       return hash;
     },
@@ -1410,8 +1443,8 @@ function wrapBackendAsStore(
       );
     };
   }
-  senders.set(store, (hash, open, size, signal) =>
-    send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal),
+  senders.set(store, (hash, open, size, signal, refresh) =>
+    send(hash, () => verified(open(), hash, size, wrapBackend, signal), size, signal, refresh),
   );
   return store;
 }

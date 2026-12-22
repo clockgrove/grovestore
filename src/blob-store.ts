@@ -36,6 +36,8 @@ export interface PutUnhashedOptions extends CallOptions {
   maxSize?: number;
   /** The folder the bytes wait in until their hash is known; default os.tmpdir(). */
   tempDir?: string;
+  /** As put's refresh: when the store already holds the blob, make its write time current. */
+  refresh?: boolean;
 }
 
 /** What putStreamUnhashed stored. */
@@ -155,6 +157,12 @@ function extendStore(base: core.BlobStore, backend: StoreBackend | undefined): B
         details: { operation, tempDir },
       });
     }
+    const refresh = options?.refresh;
+    if (refresh !== undefined && typeof refresh !== "boolean") {
+      throw new StoreError("invalid_input", "putStreamUnhashed takes refresh, true or false", {
+        details: { operation },
+      });
+    }
     requireWrite();
     const dir = tempDir ?? tmpdir();
     const temp = join(dir, `.${randomUUID()}.tmp`);
@@ -208,6 +216,7 @@ function extendStore(base: core.BlobStore, backend: StoreBackend | undefined): B
         () => Readable.toWeb(createReadStream(temp)) as ReadableStream<Uint8Array>,
         count,
         signal,
+        refresh,
       );
       return { hash, size: count };
     } catch (error) {
