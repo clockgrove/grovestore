@@ -179,10 +179,10 @@ test("a paused resumable upload continues from its stored parts, then a changed 
     const last = await openStore("resume");
     assert.equal(await last.abandonUpload?.(secondToken), true);
     assert.deepEqual(await storedParts(), []);
-    await assert.rejects(
-      last.putFile(path, { resume: secondToken }),
-      (error) => error instanceof StoreError && error.kind === "not_found",
-    );
+    // gs cannot tell an abandoned upload from one with no part sent yet: the resume sends every part again.
+    assert.equal(await last.putFile(path, { resume: secondToken }), sha256Of(second));
+    assert.deepEqual(await last.get(sha256Of(second)), second);
+    assert.deepEqual(await storedParts(), []);
   } finally {
     await cleanup(dir);
   }
