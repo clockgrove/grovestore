@@ -62,7 +62,8 @@ export function decode(encoded: string): string | undefined {
   }
 }
 
-export function checkName(name: unknown): string {
+/** The encoded name, refused when longer than `maxLength`; `null` checks only its form and parts. */
+export function checkName(name: unknown, maxLength: number | null = 900): string {
   if (typeof name !== "string" || name === "")
     throw invalid("A name is a non-empty string", "empty");
   if (!name.isWellFormed() || name.includes("\0"))
@@ -73,9 +74,20 @@ export function checkName(name: unknown): string {
     if (part === "." || part === "..") throw invalid("A name may not climb", "climbs");
   }
   const encoded = parts.map(encodePart);
-  if (encoded.some((part) => part.length > 240) || encoded.join("/").length > 900)
-    throw invalid("The name is too long", "too_long");
-  return encoded.join("/");
+  const joined = encoded.join("/");
+  if (encoded.some((part) => part.length > 240))
+    throw invalid(
+      "The name is too long: each part between slashes may be up to 240 encoded characters",
+      "too_long",
+      { maxPartLength: 240 },
+    );
+  if (maxLength !== null && joined.length > maxLength)
+    throw invalid(
+      `The name is too long: its encoded form may be up to ${maxLength} characters in this store`,
+      "too_long",
+      { maxLength },
+    );
+  return joined;
 }
 
 /**
