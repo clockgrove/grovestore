@@ -117,8 +117,8 @@ console.log((await files.get(first.id)).metadata?.author); // ana
 - A pattern is a glob over the parts of a name: `*` matches any run of characters within one part and `?` one character within one part, neither crossing a `/`; a part that is exactly `**` matches any number of parts, including none, so `runs/**/*.md` finds `runs/a.md` and `runs/1/a.md` while `runs/*.md` does not find `runs/1/a.md`.
 - `latest(name)` is the only call that chooses.
 - `replaces` removes the old entry only once the new one is stored. A crash leaves the old entry, the new one or both, never neither.
-- `remove(id)` removes one entry and `removeName(name)` every entry of a name. Neither deletes the file. `erase(id, { keepWrittenWithinMs? })` removes the entry and deletes the file when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day, as for `sweep`), so a concurrent `put` of the same file cannot lose it; a fresh file is kept (`fileDeleted: false`). Pass `keepWrittenWithinMs: 0` to delete it at once when you know no write of the same file is in flight.
-- An interrupted `remove` can leave a hash marker with no entry. The marker keeps the file from sweeps and from `erase`, and the file still shows in `withHash`.
+- `remove(id)` removes one entry and `removeName(name)` every entry of a name. Neither deletes the file. `erase(id)` also deletes the file, but keeps a recent one (see [Erase a file](#erase-a-file)).
+- Calling `remove`, `erase` or `removeName` again after an interruption finishes the work (see [Layout](#layout), `metadata/removing/`). Only a failed `put` can leave a marker with no entry; it keeps its file from sweeps and from `erase`, and the file still shows in `withHash`, until a `checkMarkers` sweep removes it (see [Expiry and sweeping](#expiry-and-sweeping)).
 
 ```ts
 import { openBlobStore, openFiles } from "@clockgrove/grovestore";
@@ -132,6 +132,26 @@ console.log((await Array.fromAsync(files.find({ prefix: "logs/2025/" }))).length
 console.log((await Array.fromAsync(files.find({ pattern: "logs/*/app.txt" }))).length); // 2
 console.log((await Array.fromAsync(files.find({ pattern: "logs/????/db.txt" }))).length); // 1
 ```
+
+### Erase a file
+
+`erase` keeps a file written in the last day unless you tell it otherwise. It always removes the entry, but deletes the file only when no other entry uses it and the file was not written within `keepWrittenWithinMs` (default 86 400 000, one day). To erase at once, pass `keepWrittenWithinMs: 0`.
+
+```ts
+import { openBlobStore, openFiles } from "@clockgrove/grovestore";
+
+const store = await openBlobStore("memory:");
+const files = openFiles(store);
+
+const entry = await files.put("fresh", { name: "tmp/a.txt" });
+console.log((await files.erase(entry.id)).fileDeleted); // false
+
+const other = await files.put("gone", { name: "tmp/b.txt" });
+console.log((await files.erase(other.id, { keepWrittenWithinMs: 0 })).fileDeleted); // true
+console.log(await store.has(other.hash)); // false
+```
+
+The delay is there so that a concurrent `put` of the same file cannot lose it: the put may have stored the file but not yet its entry, and a delete in that gap would leave an entry without a file. Use `0` only when no write of the same file can be in flight. Calling `erase` again after an interruption finishes the work.
 
 ### Do not use `latest` to pick a save you need
 
