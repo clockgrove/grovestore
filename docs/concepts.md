@@ -47,7 +47,7 @@ try {
 Every store has the same methods. Which of them work depends on the store.
 
 - **Always present:** `describe`, `put`, `get`, `has`, `stat`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
-- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3` and `az` adapters offer `share`; `file` and `https` do not.
+- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3`, `az` and `gs` adapters offer `share`; `file` and `https` do not.
 
 ## Integrity
 
@@ -117,6 +117,8 @@ An `az` store, after it finds the blob (`not_found` when absent), returns a read
 - `sas` cannot sign another link. `share` fails `forbidden` with `details.accepts: ["accountKey", "identity"]`, and `describe()` reports `share` as `denied`.
 
 The permissions each credential needs are in [Azure list, remove and share](adapters.md#azure-list-remove-and-share).
+
+A `gs` store signs a V4 URL in path style (`https://storage.googleapis.com/<bucket>/<object>?X-Goog-…`), after it finds the blob (`not_found` when absent). Only `host` is signed, so a plain GET reads it. With a `serviceAccount` credential it signs locally with the private key, needs no extra IAM permission, and the reader gets what the service account can read (`storage.objects.get`). The longest link is 604800 s, and a credential `expiresAt` that comes sooner shortens it as on `s3`. With an `identity` credential it signs through the IAM Credentials API `signBlob` as the identity's service account, which needs `iam.serviceAccounts.signBlob` on that account (`roles/iam.serviceAccountTokenCreator`) and `iamcredentials.googleapis.com` enabled; a refused `signBlob` fails `forbidden`. The longest link is then 43200 s (12 hours) and is never shortened, so `limitedBy` is absent. A credential that cannot sign, such as user credentials from `gcloud auth application-default login` or workload identity federation without service account impersonation, makes `share` fail `unsupported`. See [Azure Blob and Google Cloud Storage](adapters.md#azure-blob-and-google-cloud-storage).
 
 ## describe(): what this store lets you do
 

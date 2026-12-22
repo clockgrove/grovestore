@@ -80,6 +80,15 @@ An `identity` link can read only what the identity can read, and it is not short
 
 Prefer `identity` in production where the platform has one: there is no secret to store or rotate.
 
+What `gs` `share` needs from each credential:
+
+| Credential        | Signing                                                                                             | Needs                                                                                                                                                                    | Longest link |
+| ----------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
+| `serviceAccount`  | locally with the private key                                                                        | no extra IAM permission; the reader gets what the service account can read (`storage.objects.get`)                                                                         | 604800 s     |
+| `identity`        | IAM Credentials API `signBlob` as the identity's service account (attached, or federation with impersonation) | `iam.serviceAccounts.signBlob` on that account (`roles/iam.serviceAccountTokenCreator`, which an attached account needs on itself) and `iamcredentials.googleapis.com` enabled; a refused `signBlob` fails `forbidden` | 43200 s      |
+
+A `serviceAccount` answer with an `expiresAt` that comes sooner shortens the link (`limitedBy: "credential"`); an `identity` link is never shortened. User credentials from `gcloud auth application-default login`, and workload identity federation without service account impersonation, cannot sign: `share` fails `unsupported`. Use a service account key or an identity that names a service account.
+
 Set `expiresAt` on a temporary `key`. The `s3` store then asks the source again once it lapses. After an `accountKey`, `sas` or `serviceAccount` answer expires, open the store again.
 
 Any answer may carry `operations`, such as `["get", "has"]` for a read-only key. `describe()` then reports the rest as `denied` before a call is made. It informs the app and enforces nothing; the bucket's own policy does that.

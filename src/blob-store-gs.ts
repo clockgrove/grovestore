@@ -9,6 +9,7 @@ import {
   ABORT_SETTLE_MS,
   type CallOptions,
   bytesStream,
+  checkRemoveCondition,
   collect,
   type ByteRange,
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -19,11 +20,13 @@ import {
   StoreError,
   type StoreOperation,
   type StreamSource,
+  type WriteIdentity,
 } from "./blob-store.ts";
 
 import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
 const ASK_FIRST_BYTES = 5 * 1024 * 1024;
+const HASH = /^[0-9a-f]{64}$/;
 
 /**
  * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
@@ -92,7 +95,7 @@ function gsFailure(error: unknown) {
   return { status, reason };
 }
 
-export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
+export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string): StoreAdapter {
   return {
     scheme: "gs",
     async open(uri, context) {
@@ -103,7 +106,7 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
       );
       const answer = await context.credential({
         accepts: ["serviceAccount", "identity"],
-        operations: ["put", "get", "has"],
+        operations: ["put", "get", "has", "list", "remove", "share"],
       });
       if (
         !answer ||
@@ -290,7 +293,19 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         }
         return response;
       }
+      /** The SDK rewraps a signing failure as a SigningError with only the message; each share keeps the raw one here. */
+      const signing = new AsyncLocalStorage<{ error?: unknown }>();
       function route<T extends GoogleAuth>(auth: T): T {
+        const sign = auth.sign.bind(auth);
+        auth.sign = async (data: string, endpoint?: string) => {
+          try {
+            return await sign(data, endpoint);
+          } catch (error) {
+            const slot = signing.getStore();
+            if (slot) slot.error = error;
+            throw error;
+          }
+        };
         const send = auth.request.bind(auth);
         auth.request = (opts: gaxios.GaxiosOptions) => {
           const signal = calls.getStore();
@@ -491,6 +506,40 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
           throw fail("get", error);
         }
       }
+      function writeIdentity(
+        metadata: { updated?: unknown; generation?: unknown },
+        operation: StoreOperation,
+      ): WriteIdentity {
+        const modifiedAt = Date.parse(String(metadata.updated));
+        const generation = String(metadata.generation ?? "");
+        if (!Number.isFinite(modifiedAt) || !/^\d+$/.test(generation)) {
+          throw fail(operation, new Error("The store returned no usable write identity"));
+        }
+        return { modifiedAt, generation };
+      }
+      async function* objects(signal: AbortSignal | undefined) {
+        let pageToken: string | undefined;
+        do {
+          if (signal?.aborted) throw signal.reason;
+          let files: { name: string; metadata: Record<string, unknown> }[];
+          try {
+            checkExpiry("list");
+            const [found, next] = await scoped(signal, () =>
+              session.bucket.getFiles({ prefix, autoPaginate: false, pageToken }),
+            );
+            files = found;
+            pageToken = (next as { pageToken?: string } | null | undefined)?.pageToken;
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("list", error);
+          }
+          for (const item of files) {
+            const hash = item.name.slice(prefix.length);
+            if (item.name.startsWith(prefix) && HASH.test(hash))
+              yield { hash, metadata: item.metadata };
+          }
+        } while (pageToken !== undefined);
+      }
       /** Whether the bucket holds an object of this size; false when it cannot tell. */
       async function holds(hash: string, size: number, signal?: AbortSignal) {
         try {
@@ -590,7 +639,80 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         session = await resolveIdentity("put");
         await upload(hash, source, size);
       }
+      function shareFailure(error: unknown, signError: unknown) {
+        const raw = signError ?? error;
+        if (/client_email|cannot sign/i.test(String((raw as Error)?.message))) {
+          return new StoreError(
+            "unsupported",
+            `share on ${store} as ${identity} needs a credential that can sign: a service account key, or an identity that names a service account allowed to call signBlob`,
+            { details: { store, operation: "share", identity } },
+          );
+        }
+        return fail("share", raw);
+      }
       return {
+        shareMaxExpiresInS: answer.kind === "serviceAccount" ? 604800 : 43200,
+        async share(hash, { expiresInS, signal }) {
+          const target = file(hash, "share");
+          let found: boolean;
+          try {
+            [found] = await scoped(signal, () => target.exists());
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw fail("share", error);
+          }
+          if (!found) {
+            throw new StoreError("not_found", `The blob ${hash} is not in ${store}`, {
+              details: { store, operation: "share", identity, hash },
+            });
+          }
+          const now = Date.now();
+          let granted = expiresInS;
+          let limited = false;
+          if (expiresAt) {
+            const remaining = Math.floor((expiresAt.getTime() - now) / 1000);
+            if (remaining < 1) {
+              throw new StoreError(
+                "expired",
+                `The credential for ${store} as ${identity} has expired`,
+                {
+                  details: { store, operation: "share", identity },
+                },
+              );
+            }
+            if (remaining < expiresInS) {
+              granted = remaining;
+              limited = true;
+            }
+          }
+          // The SDK derives X-Goog-Expires from whole seconds, so start on a whole second.
+          const start = Math.floor(now / 1000) * 1000;
+          const end = start + granted * 1000;
+          let url: string;
+          const slot: { error?: unknown } = {};
+          try {
+            [url] = await scoped(signal, () =>
+              signing.run(slot, () =>
+                target.getSignedUrl({
+                  version: "v4",
+                  action: "read",
+                  expires: end,
+                  accessibleAt: new Date(start),
+                  ...(signingEndpoint ? { signingEndpoint } : {}),
+                }),
+              ),
+            );
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            throw shareFailure(error, slot.error);
+          }
+          return {
+            url,
+            expiresAt: new Date(end),
+            expiresInS: granted,
+            ...(limited ? { limitedBy: "credential" as const } : {}),
+          };
+        },
         async describe(_options?: CallOptions) {
           const expiry = session.client?.credentials.expiry_date;
           return {
@@ -628,6 +750,45 @@ export function createGsAdapter(apiEndpoint?: string): StoreAdapter {
         getRange,
         putStream: upload,
         put: session.client ? put : undefined,
+        async *list({ signal } = {}) {
+          for await (const { hash } of objects(signal)) yield hash;
+        },
+        async *listEntries({ signal } = {}) {
+          for await (const { hash, metadata } of objects(signal)) {
+            yield {
+              hash,
+              identity: writeIdentity(metadata, "list"),
+              size: Number(metadata.size),
+            };
+          }
+        },
+        async remove(hash, { signal } = {}) {
+          try {
+            await scoped(signal, () => file(hash, "remove").delete());
+            return true;
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            if (gsFailure(error).status === 404) return false;
+            throw fail("remove", error);
+          }
+        },
+        async removeIf(hash, condition, { signal } = {}) {
+          try {
+            const target = file(hash, "remove");
+            const [metadata] = await scoped(signal, () => target.getMetadata());
+            const identity = writeIdentity(metadata, "remove");
+            const reason = checkRemoveCondition(identity, condition);
+            if (reason) return { status: "kept", reason };
+            await scoped(signal, () => target.delete({ ifGenerationMatch: identity.generation }));
+            return { status: "removed" };
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            const { status } = gsFailure(error);
+            if (status === 404) return { status: "kept", reason: "missing" };
+            if (status === 412) return { status: "kept", reason: "changed" };
+            throw fail("remove", error);
+          }
+        },
       };
     },
   };

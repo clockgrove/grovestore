@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { once } from "node:events";
@@ -7,7 +7,12 @@ import { writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { type CredentialAnswer, openBlobStore, StoreError } from "../src/blob-store.ts";
+import {
+  type BlobStore,
+  type CredentialAnswer,
+  openBlobStore,
+  StoreError,
+} from "../src/blob-store.ts";
 import { createGsAdapter, gsAdapter } from "../src/blob-store-gs.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { sha256Hex } from "../src/sha256.ts";
@@ -24,6 +29,9 @@ const serviceAccount = {
     .privateKey.export({ format: "pem", type: "pkcs8" })
     .toString(),
 };
+const publicKey = createPublicKey(serviceAccount.privateKey)
+  .export({ format: "pem", type: "spki" })
+  .toString();
 const source = (answer: CredentialAnswer) => ({
   name: "gs",
   async resolve() {
@@ -33,21 +41,15 @@ const source = (answer: CredentialAnswer) => ({
 const credentialSources = [source(serviceAccount)];
 
 test("gs passes the store suite through the SDK and a stubbed transport", async (t) => {
-  const { adapter, place, stats } = await gsStub(t);
+  const { adapter, place, stats, knobs } = await gsStub(t);
+  knobs.publicKeys.set(serviceAccount.clientEmail, publicKey);
   const report = await runStoreSuite({ adapter, uri, place, credentialSources });
   assert.deepEqual(
     report.checks.filter((check) => check.status === "failed"),
     [],
   );
   assert.equal(report.passed, true);
-  assert.deepEqual(report.skipped, [
-    "put unsupported",
-    "list",
-    "long list",
-    "remove",
-    "share",
-    "abort list",
-  ]);
+  assert.deepEqual(report.skipped, ["put unsupported"]);
   assert.ok(stats.signed > 0);
 });
 
@@ -202,8 +204,8 @@ test("gs reports the exact missing identity peer and install command", async (t)
   });
 });
 
-async function openFederated(t: TestContext, identity?: string) {
-  const { adapter, adc, endpoint, stats } = await gsStub(t);
+async function openFederated(t: TestContext, identity?: string, impersonate?: string) {
+  const { adapter, adc, endpoint, stats, knobs, place } = await gsStub(t);
   const dir = await tempDir("gs-adc");
   const file = join(dir, "credentials.json");
   const subject = join(dir, "subject");
@@ -217,6 +219,11 @@ async function openFederated(t: TestContext, identity?: string) {
       subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
       token_url: endpoint + "/token",
       credential_source: { file: subject },
+      ...(impersonate
+        ? {
+            service_account_impersonation_url: `${endpoint}/serviceAccounts/${impersonate}:generateAccessToken`,
+          }
+        : {}),
     }),
   );
   const saved = process.env;
@@ -233,7 +240,7 @@ async function openFederated(t: TestContext, identity?: string) {
     adapters: [adapter],
     credentialSources: [source({ kind: "identity", identity })],
   });
-  return { store, adc, stats };
+  return { store: store as Required<BlobStore>, adc, stats, knobs, place };
 }
 
 test("gs exchanges ADC again after expiry during put and describes only the renewed identity", async (t) => {
@@ -598,4 +605,235 @@ test("gs stat of an absent blob is not_found", async (t) => {
   const { adapter } = await gsStub(t);
   const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
   await assert.rejects(store.stat("0".repeat(64)), { kind: "not_found" });
+});
+
+async function all<T>(items: AsyncIterable<T>) {
+  const found: T[] = [];
+  for await (const item of items) found.push(item);
+  return found;
+}
+
+async function openStub(t: TestContext) {
+  const stub = await gsStub(t);
+  stub.knobs.publicKeys.set(serviceAccount.clientEmail, publicKey);
+  const store = (await openBlobStore(uri, {
+    adapters: [stub.adapter],
+    credentialSources,
+  })) as Required<BlobStore>;
+  return { ...stub, store };
+}
+
+test("gs lists every blob across pages with sizes and generations", async (t) => {
+  const { store, place, stats, knobs } = await openStub(t);
+  knobs.pageSize = 2;
+  const sizes = new Map<string, number>();
+  for (let i = 1; i <= 5; i++) {
+    const bytes = new Uint8Array(i * 3).fill(i);
+    const hash = sha256Hex(bytes);
+    sizes.set(hash, bytes.length);
+    await place(hash, bytes);
+  }
+  const hashes: string[] = [];
+  for await (const hash of store.list()) hashes.push(hash);
+  assert.deepEqual(hashes.sort(), [...sizes.keys()].sort());
+  assert.ok(stats.pages > 1);
+  const entries = [];
+  for await (const entry of store.listEntries()) entries.push(entry);
+  assert.equal(entries.length, 5);
+  const generations = new Set<string | undefined>();
+  for (const { hash, identity, size } of entries) {
+    assert.equal(size, sizes.get(hash));
+    assert.match(identity.generation ?? "", /^\d+$/);
+    assert.equal(identity.etag, undefined);
+    assert.ok(identity.modifiedAt > 0);
+    generations.add(identity.generation);
+  }
+  assert.equal(generations.size, 5);
+});
+
+test("gs removeIf keeps a blob rewritten between the check and the delete", async (t) => {
+  const { store, place, knobs } = await openStub(t);
+  const bytes = Buffer.from("first");
+  const hash = sha256Hex(bytes);
+  await place(hash, bytes);
+  const { identity } = (await all(store.listEntries()))[0]!;
+  knobs.onBeforeDelete = async () => {
+    knobs.onBeforeDelete = undefined;
+    await place(hash, Buffer.from("second"));
+  };
+  assert.deepEqual(await store.removeIf(hash, { unchangedSince: identity }), {
+    status: "kept",
+    reason: "changed",
+  });
+  assert.equal(knobs.deletes[0]?.ifGenerationMatch, identity.generation);
+  assert.ok(await store.has(hash));
+  const { identity: now, size } = (await all(store.listEntries()))[0]!;
+  assert.equal(size, "second".length);
+  assert.notEqual(now.generation, identity.generation);
+});
+
+test("gs removeIf keeps missing and newer blobs and removes unchanged ones", async (t) => {
+  const { store, place } = await openStub(t);
+  assert.deepEqual(await store.removeIf("0".repeat(64), { notWrittenAfter: Date.now() }), {
+    status: "kept",
+    reason: "missing",
+  });
+  const bytes = Buffer.from("held");
+  const hash = sha256Hex(bytes);
+  await place(hash, bytes);
+  const { identity } = (await all(store.listEntries()))[0]!;
+  assert.deepEqual(await store.removeIf(hash, { notWrittenAfter: identity.modifiedAt - 1 }), {
+    status: "kept",
+    reason: "newer",
+  });
+  assert.ok(await store.has(hash));
+  assert.deepEqual(await store.removeIf(hash, { unchangedSince: identity }), {
+    status: "removed",
+  });
+  assert.equal(await store.has(hash), false);
+});
+
+test("gs remove reports whether a blob was there", async (t) => {
+  const { store, place } = await openStub(t);
+  const bytes = Buffer.from("gone soon");
+  const hash = sha256Hex(bytes);
+  await place(hash, bytes);
+  assert.equal(await store.remove(hash), true);
+  assert.equal(await store.has(hash), false);
+  assert.equal(await store.remove(hash), false);
+});
+
+test("gs describe reports list and remove as unknown, then what a call learned", async (t) => {
+  const { store, stats, place } = await openStub(t);
+  const unknown = { state: "unknown", learnedBy: "adapter" };
+  let { operations } = await store.describe();
+  assert.deepEqual(operations.list, unknown);
+  assert.deepEqual(operations.remove, unknown);
+  const bytes = Buffer.from("described");
+  const hash = sha256Hex(bytes);
+  await place(hash, bytes);
+  assert.deepEqual(await all(store.list()), [hash]);
+  assert.equal(await store.remove(hash), true);
+  ({ operations } = await store.describe());
+  const allowed = { state: "allowed", learnedBy: "probe" };
+  assert.deepEqual(operations.list, allowed);
+  assert.deepEqual(operations.remove, allowed);
+  stats.status = 403;
+  await assert.rejects(all(store.list()), { kind: "forbidden" });
+  ({ operations } = await store.describe());
+  assert.deepEqual(operations.list, { state: "denied", learnedBy: "probe" });
+});
+
+const shareBytes = Buffer.from("shared bytes");
+const shareHash = sha256Hex(shareBytes);
+
+test("gs share signs a V4 link locally with a service account key", async (t) => {
+  const { store, place, endpoint, knobs, stats } = await openStub(t);
+  await place(shareHash, shareBytes);
+  const link = await store.share(shareHash, { expiresInS: 600 });
+  assert.equal(link.expiresInS, 600);
+  assert.equal(link.limitedBy, undefined);
+  assert.equal(knobs.signBlobCalls, 0);
+  const url = new URL(link.url);
+  assert.equal(url.origin, endpoint);
+  assert.equal(url.pathname, `/my-bucket/pre/sha256/${shareHash}`);
+  assert.equal(url.searchParams.get("X-Goog-Algorithm"), "GOOG4-RSA-SHA256");
+  assert.equal(url.searchParams.get("X-Goog-Expires"), "600");
+  assert.equal(url.searchParams.get("X-Goog-SignedHeaders"), "host");
+  assert.ok(
+    url.searchParams.get("X-Goog-Credential")?.startsWith(serviceAccount.clientEmail + "/"),
+  );
+  const response = await fetch(link.url);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), shareBytes);
+  assert.equal(stats.shared, 1);
+  const signature = url.searchParams.get("X-Goog-Signature") ?? "";
+  url.searchParams.set("X-Goog-Signature", (signature[0] === "0" ? "1" : "0") + signature.slice(1));
+  assert.equal((await fetch(url)).status, 403);
+});
+
+test("gs share shortens the link to a service account's expiresAt", async (t) => {
+  const { adapter, place } = await gsStub(t);
+  const sources = [source({ ...serviceAccount, expiresAt: new Date(Date.now() + 100_000) })];
+  const store = (await openBlobStore(uri, {
+    adapters: [adapter],
+    credentialSources: sources,
+  })) as Required<BlobStore>;
+  await place(shareHash, shareBytes);
+  const link = await store.share(shareHash, { expiresInS: 3600 });
+  assert.ok(link.expiresInS <= 100 && link.expiresInS >= 98, String(link.expiresInS));
+  assert.equal(link.limitedBy, "credential");
+  assert.equal(new URL(link.url).searchParams.get("X-Goog-Expires"), String(link.expiresInS));
+});
+
+test("gs share signs through IAM signBlob for an identity", async (t) => {
+  const { store, place, knobs } = await openFederated(t, undefined, "signer@example.invalid");
+  await place(shareHash, shareBytes);
+  assert.equal((await store.describe()).operations.share.maxExpiresInS, 43200);
+  await assert.rejects(store.share(shareHash, { expiresInS: 43201 }), { kind: "invalid_input" });
+  const link = await store.share(shareHash, { expiresInS: 900 });
+  assert.equal(knobs.signBlobCalls, 1);
+  assert.equal(link.expiresInS, 900);
+  assert.equal(link.limitedBy, undefined);
+  const response = await fetch(link.url);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), shareBytes);
+});
+
+test("gs share fails unsupported for a credential that cannot sign", async (t) => {
+  const { store, place, knobs } = await openFederated(t);
+  await place(shareHash, shareBytes);
+  await assert.rejects(store.share(shareHash, { expiresInS: 60 }), {
+    kind: "unsupported",
+    details: {
+      store: uri,
+      operation: "share",
+      identity: "Application Default Credentials",
+    },
+  });
+  assert.equal(knobs.signBlobCalls, 0);
+});
+
+test("gs share fails forbidden when signBlob is refused", async (t) => {
+  const { store, place, knobs } = await openFederated(t, undefined, "signer@example.invalid");
+  await place(shareHash, shareBytes);
+  knobs.refuseSignBlob = true;
+  await assert.rejects(store.share(shareHash, { expiresInS: 60 }), {
+    kind: "forbidden",
+    details: { store: uri, operation: "share", identity: "signer@example.invalid", status: 403 },
+  });
+  const { operations } = await store.describe();
+  assert.deepEqual(operations.share, {
+    state: "denied",
+    learnedBy: "probe",
+    maxExpiresInS: 43200,
+  });
+});
+
+test("gs share of an absent blob is not_found", async (t) => {
+  const { store } = await openStub(t);
+  await assert.rejects(store.share(shareHash, { expiresInS: 60 }), {
+    kind: "not_found",
+    details: {
+      store: uri,
+      operation: "share",
+      identity: serviceAccount.clientEmail,
+      hash: shareHash,
+    },
+  });
+});
+
+test("gs describe reports share as unknown, then what a share learned", async (t) => {
+  const { store, place } = await openStub(t);
+  await place(shareHash, shareBytes);
+  const before = (await store.describe()).operations;
+  assert.deepEqual(before.share, {
+    state: "unknown",
+    learnedBy: "adapter",
+    maxExpiresInS: 604800,
+  });
+  await store.share(shareHash, { expiresInS: 60 });
+  const after = (await store.describe()).operations;
+  assert.deepEqual(after.share, { state: "allowed", learnedBy: "probe", maxExpiresInS: 604800 });
+  assert.deepEqual(after, { ...before, share: after.share, ...{} });
 });
