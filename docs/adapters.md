@@ -79,7 +79,7 @@ Both adapters support `put`, `get`, `has` and `stat`, including streaming and fi
 
 Both schemes also accept `{ kind: "identity" }`. See [Profiles and platform identities](concepts.md#profiles-and-platform-identities) for the additional SDK package, identity label and renewal behavior.
 
-`az` has no `list`, `remove` or `share`. `gs` adds them to `put`, `get`, `has` and `stat`:
+Both offer `list`, `remove` and `share` beside `put`, `get`, `has` and `stat`. On `gs` they behave as follows; `az` is in [Azure list, remove and share](#azure-list-remove-and-share).
 
 | Aspect     | `gs` behavior                                                                                                                                                                                                                                                                                                                                                                                             |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -98,8 +98,6 @@ A credential that cannot sign makes `share` fail `unsupported` with `details.ope
 Opening the store loads only its SDKs. A missing SDK fails `unsupported` with `details.packages` and `details.install`. Supply a [credential source](concepts.md#credential-sources) when opening. No answer fails `unauthenticated` and a wrong kind fails `credential_failed`. Both name the accepted kinds.
 
 For `accountKey`, `sas` and `serviceAccount`, `describe()` reports the supplied identity, defaulting to the Azure account name, `sas` or the service account email. It includes `expiresAt` as a Date when known. For SAS this is the earlier of the token's `se` and the source's `expiresAt` when both are given. Reopen with a fresh credential after expiry.
-
-`gs` offers no `list`, `remove` or `share`. `az` offers them as follows.
 
 ### Azure list, remove and share
 

@@ -47,7 +47,7 @@ try {
 Every store has the same methods. Which of them work depends on the store.
 
 - **Always present:** `describe`, `put`, `get`, `has`, `stat`, `putStream`, `getStream`, `putFile` and `getFile`. On a store that takes no writes (`https`), the write methods fail `unsupported`.
-- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3` and `az` adapters offer `share`; `file` and `https` do not.
+- **Present only when the adapter offers them:** `getRangeUnverified`, `list`, `remove` and `share`. Check before you call: `if (store.list) { ... }`. Every built-in adapter offers `getRangeUnverified`; a custom adapter offers it by implementing `getRange`. The `s3`, `az` and `gs` adapters offer `share`; `file` and `https` do not.
 
 ## Integrity
 

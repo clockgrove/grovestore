@@ -123,7 +123,7 @@ GroveStore asks your credential sources in order. The bucket example above suppl
 
 ### List and remove
 
-`list` and `remove` exist on stores that offer them (`file`, `s3` and `az`). Check for the method before you call it:
+`list` and `remove` exist on stores that offer them (`file`, `s3`, `az` and `gs`). Check for the method before you call it:
 
 ```ts
 import { pathToFileURL } from "node:url";
