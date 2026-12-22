@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { Readable } from "node:stream";
 import { crc32 } from "node:zlib";
 
@@ -137,8 +137,12 @@ export class S3Stub {
   #failing = new Map<string, Scripted>();
   #nextUpload = 0;
 
-  constructor(profile: S3Profile) {
+  /** Access key id to secret: a presigned PUT is served only when its signature verifies against these. */
+  readonly keys: Record<string, string>;
+
+  constructor(profile: S3Profile, options: { keys?: Record<string, string> } = {}) {
     this.profile = profile;
+    this.keys = options.keys ?? {};
   }
 
   /** The next call of this operation answers with this error, once. */
@@ -173,8 +177,11 @@ export class S3Stub {
     return this.requests.filter((r) => r.operation === operation);
   }
 
-  /** A `fetch` that serves a presigned GET of a held object; an expired or unsigned link is refused. */
-  fetch: typeof fetch = async (input) => {
+  /**
+   * A `fetch` that serves a presigned GET of a held object and a presigned PUT; an expired or unsigned link is refused.
+   * A PUT is checked for its SigV4 query signature, its x-amz-checksum-sha256 and its if-none-match.
+   */
+  fetch: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const query = url.searchParams;
     const missing = [
@@ -202,14 +209,89 @@ export class S3Stub {
       Date.UTC(year, month - 1, day, hour, minute, second) +
       Number(query.get("X-Amz-Expires")) * 1000;
     if (Date.now() > expires) return this.#xml(403, "AccessDenied", "Request has expired");
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
     const { key } = this.#route(
-      { method: "GET", hostname: url.hostname, path: url.pathname, headers: {} },
+      { method, hostname: url.hostname, path: url.pathname, headers: {} },
       {},
     );
+    if (method === "PUT") {
+      const sent = new Headers(init?.headers);
+      const body = await readBody(init?.body);
+      return this.#presignedPut(url, key, sent, body);
+    }
     const object = this.objects.get(key);
     if (!object) return this.#xml(404, "NoSuchKey", "The specified key does not exist.");
     return new Response(new Uint8Array(object.bytes), { status: 200 });
   };
+
+  #presignedPut(url: URL, key: string, sent: Headers, body: Buffer): Response {
+    const query = url.searchParams;
+    const credential = (query.get("X-Amz-Credential") ?? "").split("/");
+    const [keyId = "", day = "", region = "", service = "", terminator = ""] = credential;
+    const secret = this.keys[keyId];
+    const names = (query.get("X-Amz-SignedHeaders") ?? "").split(";");
+    const value = (name: string) =>
+      name === "host"
+        ? url.host
+        : name === "content-length"
+          ? String(body.length)
+          : (sent.get(name) ?? "").trim().replace(/\s+/g, " ");
+    const encode = (text: string) =>
+      encodeURIComponent(text).replace(
+        /[!'()*]/g,
+        (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+      );
+    const canonicalQuery = [...query.entries()]
+      .filter(([name]) => name !== "X-Amz-Signature")
+      .map(([name, v]) => [encode(name), encode(v)] as const)
+      .sort(([a, x], [b, y]) => (a === b ? (x < y ? -1 : 1) : a < b ? -1 : 1))
+      .map(([name, v]) => `${name}=${v}`)
+      .join("&");
+    const canonical = [
+      "PUT",
+      url.pathname,
+      canonicalQuery,
+      names.map((name) => `${name}:${value(name)}\n`).join(""),
+      names.join(";"),
+      "UNSIGNED-PAYLOAD",
+    ].join("\n");
+    const scope = `${day}/${region}/${service}/${terminator}`;
+    const toSign = [
+      "AWS4-HMAC-SHA256",
+      query.get("X-Amz-Date"),
+      scope,
+      createHash("sha256").update(canonical).digest("hex"),
+    ].join("\n");
+    const hmac = (k: string | Buffer, text: string) =>
+      createHmac("sha256", k).update(text).digest();
+    let signature = "";
+    if (secret !== undefined) {
+      let derived = hmac(`AWS4${secret}`, day);
+      for (const part of [region, service, terminator, toSign]) derived = hmac(derived, part);
+      signature = derived.toString("hex");
+    }
+    if (secret === undefined || signature !== query.get("X-Amz-Signature")) {
+      return this.#xml(403, "SignatureDoesNotMatch", "The request signature does not match");
+    }
+    const declared = sent.get("x-amz-checksum-sha256");
+    if (declared !== null && declared !== createHash("sha256").update(body).digest("base64")) {
+      return this.#xml(400, "BadDigest", "The sha256 checksum does not match the body");
+    }
+    if (sent.get("if-none-match") === "*" && this.objects.has(key)) {
+      return this.#xml(
+        412,
+        "PreconditionFailed",
+        "At least one of the pre-conditions you specified did not hold",
+      );
+    }
+    this.plant(key, body);
+    return new Response(null, {
+      status: 200,
+      headers: { etag: this.objects.get(key)?.etag ?? "" },
+    });
+  }
 
   #xml(status: number, code: string, message: string): Response {
     return new Response(
@@ -584,4 +666,7 @@ export class S3Stub {
   }
 }
 
-export const createS3Stub = (profile: S3Profile): S3Stub => new S3Stub(profile);
+export const createS3Stub = (
+  profile: S3Profile,
+  options?: { keys?: Record<string, string> },
+): S3Stub => new S3Stub(profile, options);
