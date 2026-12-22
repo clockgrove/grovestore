@@ -61,9 +61,10 @@ for (const profile of ["aws", "r2"] as S3Profile[]) {
     for (const op of ["get", "has"] as const) {
       assert.deepEqual(ops[op], { state: "allowed", learnedBy: "credential" });
     }
-    for (const op of ["put", "list", "remove"] as const) {
+    for (const op of ["put", "remove"] as const) {
       assert.deepEqual(ops[op], { state: "denied", learnedBy: "credential" });
     }
+    assert.deepEqual(ops.list, { state: "denied", learnedBy: "credential", resumes: true });
     assert.deepEqual(ops.share, {
       state: "denied",
       learnedBy: "credential",
@@ -86,7 +87,11 @@ for (const profile of ["aws", "r2"] as S3Profile[]) {
     for await (const _ of store.list?.() ?? []) {
       // draining the listing
     }
-    assert.deepEqual((await operationsOf(store)).list, { state: "allowed", learnedBy: "probe" });
+    assert.deepEqual((await operationsOf(store)).list, {
+      state: "allowed",
+      learnedBy: "probe",
+      resumes: true,
+    });
   });
 
   test(`${profile}: a guarded delete refusal supersedes a successful deletion`, async () => {
@@ -117,7 +122,11 @@ for (const profile of ["aws", "r2"] as S3Profile[]) {
       const expected = { state: "unknown", learnedBy: "adapter" };
       assert.deepEqual(
         before[op],
-        op === "share" ? { ...expected, maxExpiresInS: 604800 } : expected,
+        op === "share"
+          ? { ...expected, maxExpiresInS: 604800 }
+          : op === "list"
+            ? { ...expected, resumes: true }
+            : expected,
       );
     }
     assert.equal(await store.has("0".repeat(64)), false);
@@ -185,11 +194,11 @@ test("guarded methods alone implement list and remove and learn their permission
   const condition = { notWrittenAfter: Number.MAX_SAFE_INTEGER };
   assert.deepEqual(await store.removeIf(hash, condition), { status: "removed" });
   const after = await operationsOf(store);
-  for (const op of ["list", "remove"] as const)
-    assert.deepEqual(after[op], { state: "allowed", learnedBy: "probe" });
+  assert.deepEqual(after.list, { state: "allowed", learnedBy: "probe", resumes: true });
+  assert.deepEqual(after.remove, { state: "allowed", learnedBy: "probe" });
   denyList = true;
   await rejectedForbidden(store.removeIf(hash, condition));
   const denied = await operationsOf(store);
-  assert.deepEqual(denied.list, { state: "denied", learnedBy: "probe" });
+  assert.deepEqual(denied.list, { state: "denied", learnedBy: "probe", resumes: true });
   assert.deepEqual(denied.remove, after.remove);
 });
