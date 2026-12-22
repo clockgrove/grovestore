@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -193,7 +193,7 @@ test("file: a path the platform cannot hold is refused and leaves nothing behind
   skip: process.platform === "win32",
 }, async (t) => {
   const pathLimit = process.platform === "darwin" ? 1023 : 4095;
-  const top = await tempDir("files-name-limit");
+  const top = await realpath(await tempDir("files-name-limit"));
   t.after(() => cleanup(top));
   const wanted = 500;
   const metadataBytes = pathLimit - 7 - MARKER_OVERHEAD - wanted;
@@ -221,4 +221,24 @@ test("file: a path the platform cannot hold is refused and leaves nothing behind
   await assertRoundtrip(store, nameEndingIn(limit, 199));
   await assertRoundtrip(store, nameEndingIn(limit, 41));
   await assertRoundtrip(store, nameEndingIn(shortLimit, shortLast));
+});
+
+test("file: a folder reached through a link keeps every name it accepts", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const top = await realpath(await tempDir("files-name-link"));
+  t.after(() => cleanup(top));
+  // The real folder is 420 bytes longer than the link, which only macOS counts.
+  const real = join(top, "r".repeat(209), "r".repeat(209));
+  await mkdir(real, { recursive: true });
+  const link = join(top, "l");
+  await symlink(real, link);
+  const root = join(link, "not-made-yet");
+  const counted = process.platform === "darwin" ? join(real, "not-made-yet") : root;
+  const pathLimit = process.platform === "darwin" ? 1023 : 4095;
+  const room = pathLimit - byteLength(join(counted, "metadata")) - 7 - MARKER_OVERHEAD;
+  const limit = Math.min(NAME_LIMIT, room);
+  const store = await openBlobStore(pathToFileURL(root).href, { adapters: [fileAdapter] });
+  await assertRefusedBefore(store, nameEndingIn(limit + 1, 199), limit);
+  await assertRoundtrip(store, nameEndingIn(limit, 199));
 });
