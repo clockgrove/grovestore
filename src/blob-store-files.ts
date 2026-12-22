@@ -676,6 +676,10 @@ export function openFiles(store: BlobStore): FileStore {
   };
   internals.set(files, {
     store,
+    checkName(name) {
+      records();
+      checkRoom(name, checkName(name, null), undefined);
+    },
     async record(hash, size, options) {
       records();
       const { name, contentType, signal } = options;
@@ -691,6 +695,8 @@ export function openFiles(store: BlobStore): FileStore {
 /** What serveStore needs of a file store: its blob store, and a way to write an entry for a blob already stored and checked. */
 export interface FilesInternals {
   store: BlobStore;
+  /** Throws `invalid_input` when the name is malformed or too long for this store's keys. */
+  checkName(name: string): void;
   record(
     hash: string,
     size: number,

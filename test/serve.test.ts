@@ -664,6 +664,16 @@ describe("direct uploads", () => {
     assert.deepEqual(await names(up.files), []);
   });
 
+  it("refuses a name too long for the store before handing out a link", async () => {
+    const up = await direct();
+    const long = Array.from({ length: 5 }, () => "a".repeat(200)).join("/");
+    const response = await start(up, long, "payload");
+    assert.equal(response.status, 400);
+    assert.deepEqual(await errorOf(response), { kind: "invalid_input", reason: "too_long" });
+    assert.deepEqual(up.calls, ["put"]);
+    assert.deepEqual(await names(up.files), []);
+  });
+
   it("refuses an expired token", async () => {
     const up = await direct({ uploadExpiresInS: 1 });
     const { token } = (await (await start(up, "a", "payload")).json()) as { token: string };

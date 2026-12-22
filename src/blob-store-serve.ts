@@ -509,6 +509,8 @@ export function serveStore(
       throw bad("bad_content_type");
     const grant = await allow({ operation: "put", name, request, size, contentType });
     checkType(grant, contentType);
+    // A name too long for the store's keys is refused before any bytes are sent.
+    if (files) await viaStore(async () => files.checkName(name));
     if (!secret || !store.uploadLink)
       throw new StoreError("unsupported", "Direct uploads are not set up", {
         details: { reason: "no_upload_link" },
