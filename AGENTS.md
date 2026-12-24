@@ -27,3 +27,4 @@ Content-addressed storage for Node.js: one store API over a local folder (`file`
 - Docs code blocks are `ts` programs or `sh` lines of `npm install`. A `console.log(` line ending in `// text` states its output; the docs test checks it.
 - Every issue goes through `pendulum file-issue` with a native type, one priority label and `--labels pendulum:objective,pendulum:draft`; only a very small fix goes without those two. Every pull request closes an issue (`Fixes #N`).
 - Docs state what holds now. A change to the API, the `grovestore` command or an SDK range updates the skills in the same pull request.
+- A change adds no entry to a file that unrelated changes also add to when the item can carry it itself. A list that must exist is sorted and checked against what it lists.
