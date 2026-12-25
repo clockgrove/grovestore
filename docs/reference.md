@@ -706,7 +706,7 @@ On a runtime without local files (the core on Workers), a file upload is held in
 
 ## Browser client
 
-`@clockgrove/grovestore/browser` is the client for the routes `serveStore` answers. It runs in a page, bundles no store and no adapter, and needs no framework. Recipe: [Upload and show files from a browser](recipes.md#upload-and-show-files-from-a-browser). Minified and gzipped, the `browser` entry point bundles to at most 5.5 kB; the `react`, `vue` and `svelte` entry points add about 0.2 kB to that, their framework not counted. `test/browser.test.ts` measures both.
+`@clockgrove/grovestore/browser` is the client for the routes `serveStore` answers. It runs in a page, bundles no store and no adapter, and needs no framework. Recipe: [Upload and show files from a browser](recipes.md#upload-and-show-files-from-a-browser). Minified and gzipped, the `browser` entry point bundles to at most 5.5 kB; the `react`, `vue` and `svelte` entry points add about 0.2 kB to that, their framework not counted. `test/browser.integration.test.ts` measures both.
 
 `createFileClient(options: FileClientOptions): FileClient`:
 

@@ -1,7 +1,8 @@
 name: CI
 
 # The one required check (`ci`): every Git LFS object is present and intact, every file carries
-# licence metadata under REUSE 3.3, and the package passes its lint, type check and tests on Node 26 and Node 24.
+# licence metadata under REUSE 3.3, and the package passes its lint, type check and unit tests on Node 26.
+# The integration tests and the other runtimes run in full-suite.yml.
 # Runs on every pull request and merge-queue entry, once a day on main, and by hand. Not on a push
 # to main: main only moves through the merge queue, whose run tests the commit that lands.
 on:
@@ -50,44 +51,5 @@ jobs:
       - name: Lint and type-check
         run: corepack pnpm check
 
-      - name: Test
+      - name: Unit tests
         run: corepack pnpm test
-
-      # Node 24 is the oldest line `engines` allows: the same suite runs on it too.
-      - name: Set up Node.js 24
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.24.0
-          package-manager-cache: false
-
-      - name: Test on Node 24
-        run: corepack pnpm test
-
-  # The core, `file` and `s3` suites on the other runtimes the docs list as tested. Not a required check.
-  runtimes:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        runtime: [deno, bun]
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.0
-          package-manager-cache: false
-
-      - name: Install the locked dependencies
-        run: corepack pnpm install --frozen-lockfile
-
-      - name: Install Deno and Bun from the npm registry
-        run: npm install --global deno@2.9.9 bun@1.5.0
-
-      - name: Test on ${{ matrix.runtime }}
-        run: corepack pnpm test:${{ matrix.runtime }}

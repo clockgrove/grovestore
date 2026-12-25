@@ -1,4 +1,4 @@
-// The documentation's snippet convention, shared by test/docs-snippets.test.ts and
+// The documentation's snippet convention, shared by test/docs-snippets.integration.test.ts and
 // scripts/verify-tarball.ts: fenced blocks, and the stdout a `ts` block expects. Every line holding
 // `console.log(` and ending in a `// text` comment expects one stdout line matching `text`, in order;
 // in `text`, `<...>` matches any non-empty text and the rest is literal.
