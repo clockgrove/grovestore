@@ -71,13 +71,13 @@ Undo with `grovestore lfs remove`, which deletes only the three settings that se
 
 Git LFS starts the agent, which reads the environment of the `git` command that caused it. Nothing is stored.
 
-| Store           | Looks for, in order                                                                                                                       |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `s3`            | `AWS_ACCESS_KEY_ID` with `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`), then the profile in `AWS_PROFILE`, then the AWS default chain |
-| `az`            | `AZURE_STORAGE_KEY`, then `AZURE_STORAGE_SAS_TOKEN`, then the Azure default identity                                                      |
-| `gs`            | Application Default Credentials, which include the key file named by `GOOGLE_APPLICATION_CREDENTIALS`                                     |
+| Store | Looks for, in order |
+| --- | --- |
+| `s3` | `AWS_ACCESS_KEY_ID` with `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`), then the profile in `AWS_PROFILE`, then the AWS default chain |
+| `az` | `AZURE_STORAGE_KEY`, then `AZURE_STORAGE_SAS_TOKEN`, then the Azure default identity |
+| `gs` | Application Default Credentials, which include the key file named by `GOOGLE_APPLICATION_CREDENTIALS` |
 | `vercel-blob` | `BLOB_READ_WRITE_TOKEN`, then the Vercel OIDC identity |
-| `file`, `https` | nothing                                                                                                                                   |
+| `file`, `https` | nothing |
 
 For R2, put the R2 key in the two `AWS_` variables, and unset an `AWS_SESSION_TOKEN` left from another account: it would be sent too. Everything except keys and SAS tokens needs one more package, and the error names it.
 
@@ -89,13 +89,13 @@ Give the job a read-only key. In GitHub Actions: check out with `actions/checkou
 
 Git LFS prints the store's error kind beside the object's hash.
 
-| Error             | Cause and fix                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `not_found`       | The object was never pushed to this store. In a clone that has it, run setup and `git lfs push --all origin`.                        |
-| `forbidden`       | The key cannot read or write the object. Fix its permissions. An S3 key without list permission also gets this for a missing object. |
-| `unauthenticated` | The variables are not set in the shell, IDE or job that ran Git. Version 1.1.0 calls this `expired` for S3 and R2.                   |
-| `hash_mismatch`   | The stored object is damaged. Remove it from the store and push it again from a good clone. Do not work around the check.            |
-| `unsupported`     | A read-only store on push, or a missing SDK package: install the one named, with `--global`.                                         |
+| Error | Cause and fix |
+| --- | --- |
+| `not_found` | The object was never pushed to this store. In a clone that has it, run setup and `git lfs push --all origin`. |
+| `forbidden` | The key cannot read or write the object. Fix its permissions. An S3 key without list permission also gets this for a missing object. |
+| `unauthenticated` | The variables are not set in the shell, IDE or job that ran Git. Version 1.1.0 calls this `expired` for S3 and R2. |
+| `hash_mismatch` | The stored object is damaged. Remove it from the store and push it again from a good clone. Do not work around the check. |
+| `unsupported` | A read-only store on push, or a missing SDK package: install the one named, with `--global`. |
 
 Cannot start the agent? Setup saved the path of Node and of the command, and a removed Node version or a moved install leaves them pointing nowhere. Install `@clockgrove/grovestore` globally under the Node the user has now, with the store's SDK, then run `grovestore lfs repair` in each affected clone. It rewrites the three settings and keeps the saved store. It fails if the clone has no GroveStore settings (run setup with the URI) or if the saved command line is not one setup wrote. Windows is the same. If setup says another transfer agent is already configured, ask the user before unsetting it.
 

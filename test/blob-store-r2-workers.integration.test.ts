@@ -91,11 +91,11 @@ test("the r2 binding adapter passes the store suite inside workerd", {
 test("the docs' Worker stores and serves a file through an R2 binding", {
   timeout: 180_000,
 }, async () => {
-  const docs = await readFile(new URL("../docs/adapters.md", import.meta.url), "utf8");
+  const docs = await readFile(new URL("../docs/adapters/r2.md", import.meta.url), "utf8");
   const block = [...docs.matchAll(/```ts\n([\s\S]*?)```/g)]
     .map((m) => m[1] ?? "")
     .find((b) => b.includes("createR2Adapter") && b.includes("export default {"));
-  assert.ok(block, "docs/adapters.md has no R2 Worker block");
+  assert.ok(block, "docs/adapters/r2.md has no R2 Worker block");
   const js = stripTypeScriptTypes(block, { mode: "strip" }).replace(
     /(["'])@clockgrove\/grovestore\1/,
     `"./${PACKAGE_DIR}/dist/core.js"`,

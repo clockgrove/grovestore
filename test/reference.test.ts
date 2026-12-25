@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { API } from "typescript/unstable/sync";
 import * as groveStore from "../src/index.ts";
 
-test("the reference lists exactly the runtime and type exports of src/index.ts", async () => {
-  const page = await readFile(new URL("../docs/reference.md", import.meta.url), "utf8");
-  const exports = page.match(/^## Exports\r?\n([\s\S]*?)^## /m)?.[1];
-  assert.ok(exports);
-  const values = [...exports.matchAll(/^\|\s*`([^`]+)`\s*\|/gm)].map((match) => match[1]);
-  const types = exports.match(/^Types: (.+)$/m)?.[1];
-  assert.ok(types);
-  const documentedTypes = [...types.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+test("the reference pages list exactly the runtime and type exports of src/index.ts", async () => {
+  const folder = new URL("../docs/reference/", import.meta.url);
+  const pages = await Promise.all(
+    (await readdir(folder)).map((name) => readFile(new URL(name, folder), "utf8")),
+  );
+  const values = pages.flatMap((page) =>
+    [...page.matchAll(/^\| `(\w+)`\s*\| (?:function|class|constant|adapter)\s*\|/gm)].map(
+      (m) => m[1],
+    ),
+  );
+  const documentedTypes = pages.flatMap((page) =>
+    [...(page.match(/^Types: (.+)$/m)?.[1] ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]),
+  );
   assert.deepEqual(values.sort(), Object.keys(groveStore).sort());
 
   const api = new API();

@@ -10,7 +10,7 @@ GroveStore stores bytes by hash. Names, owners, counts and search indexes belong
 
 ## Keep a name that points to the latest blob
 
-Give a name a current blob, such as one memory text an agent keeps adding to, without two writers overwriting each other. An update stores the new blob first, then moves the name with a compare-and-swap on its `version`. When the swap changes no row, another writer got there first: read the current blob again and retry, up to a fixed number of attempts. The blob a name moved away from stays in the store until the [count](#count-references-and-delete-at-zero) or [sweep](recipes.md#sweep-blobs-no-record-uses) recipe removes it.
+Give a name a current blob, such as one memory text an agent keeps adding to, without two writers overwriting each other. An update stores the new blob first, then moves the name with a compare-and-swap on its `version`. When the swap changes no row, another writer got there first: read the current blob again and retry, up to a fixed number of attempts. The blob a name moved away from stays in the store until the [count](#count-references-and-delete-at-zero) or [sweep](recipes/sweep-blobs-no-record-uses.md) recipe removes it.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
@@ -188,7 +188,7 @@ Ben saves the menu while Ana's files are erased. Whether his row lands before th
 
 ## Keep search chunks beside their source
 
-Split each text into paragraphs, store them in a table and search them with `LIKE`. The chunks belong to a hash, so identical texts are chunked once, and a replace or remove deletes a hash's chunks when no doc uses it any more. Each step that checks a table runs without an `await` inside it, so no other call can change the rows between the check and the write. That guards the rows, not the blob: an `index` of the same text may have stored its blob and not yet inserted its doc. So the release removes the blob with `notWrittenAfter` a grace period before its check, and `index` stores with `refresh: true`; a blob stored within the grace stays. Pick a grace longer than the slowest `index`; with a shorter one, an `index` that stores its blob before the cutoff and inserts its doc after the check loses the blob. A blob kept that way whose doc never arrives stays until the [sweep](recipes.md#sweep-blobs-no-record-uses) recipe removes it.
+Split each text into paragraphs, store them in a table and search them with `LIKE`. The chunks belong to a hash, so identical texts are chunked once, and a replace or remove deletes a hash's chunks when no doc uses it any more. Each step that checks a table runs without an `await` inside it, so no other call can change the rows between the check and the write. That guards the rows, not the blob: an `index` of the same text may have stored its blob and not yet inserted its doc. So the release removes the blob with `notWrittenAfter` a grace period before its check, and `index` stores with `refresh: true`; a blob stored within the grace stays. Pick a grace longer than the slowest `index`; with a shorter one, an `index` that stores its blob before the cutoff and inserts its doc after the check loses the blob. A blob kept that way whose doc never arrives stays until the [sweep](recipes/sweep-blobs-no-record-uses.md) recipe removes it.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
@@ -317,4 +317,4 @@ const row = db.prepare("SELECT hash FROM imports WHERE source_id = 'file-1'").ge
 console.log(new TextDecoder().decode(await store.get(row.hash))); // budget, final
 ```
 
-The earlier revision's blob stays in the store; the [count](#count-references-and-delete-at-zero) or [sweep](recipes.md#sweep-blobs-no-record-uses) recipe removes it once no row names it.
+The earlier revision's blob stays in the store; the [count](#count-references-and-delete-at-zero) or [sweep](recipes/sweep-blobs-no-record-uses.md) recipe removes it once no row names it.

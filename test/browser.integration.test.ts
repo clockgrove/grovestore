@@ -473,11 +473,11 @@ describe("browser entry points in a real browser", { skip }, () => {
       const s = await size(entry, [...external]);
       t.diagnostic(`${entry} minified ${kB(s.min)} kB, gzipped ${kB(s.gzip)} kB`);
     }
-    const docs = await readFile(join(root, "docs/reference.md"), "utf8");
+    const docs = await readFile(join(root, "docs/reference/browser-client.md"), "utf8");
     const limit = /bundles to at most ([\d.]+) kB/.exec(docs)?.[1];
     assert.ok(
       limit,
-      `docs/reference.md does not state the bundled size; measured ${kB(browserSize.gzip)} kB gzipped (${kB(browserSize.min)} kB minified)`,
+      `docs/reference/browser-client.md does not state the bundled size; measured ${kB(browserSize.gzip)} kB gzipped (${kB(browserSize.min)} kB minified)`,
     );
     assert.ok(
       kB(browserSize.gzip) <= Number(limit),

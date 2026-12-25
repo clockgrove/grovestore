@@ -1,0 +1,3 @@
+# React when files change
+
+`readStoreEvents(notification, { store })` turns an S3, R2, Google Cloud or Azure notification (a queue message, an SNS or Pub/Sub body, a Lambda event, a Queues batch) into `StoreEvent`s: `id`, `action` (`stored` or `removed`), `source`, `time` and the `hash` or `name` that changed. `receiveStoreEvents(request, { store, ... })` does the same for a webhook `Request` after checking an SNS signature or a Pub/Sub token, and sets `reply`, `replyHeaders` or `subscribeUrl` for a handshake. Delivery is at least once and unordered, so skip an `id` you have seen. Setup for each provider is in the [recipe](https://github.com/clockgrove/grovestore/blob/main/docs/recipes/react-when-files-change.md).

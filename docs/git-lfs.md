@@ -38,12 +38,12 @@ A store URI has the same form as everywhere else ([Stores](../README.md#stores))
 
 ## Commands
 
-| Command                            | What it does                                                                                 |
-| ---------------------------------- | -------------------------------------------------------------------------------------------- |
-| `grovestore lfs setup <store-uri>` | Points this clone's Git LFS at the store. Run it again to change the store.                  |
-| `grovestore lfs repair`            | Rewrites the three settings for the Node and command that run it, and keeps the saved store. |
-| `grovestore lfs remove`            | Removes the settings `setup` wrote. Git LFS uses the host again.                             |
-| `grovestore lfs agent <store-uri>` | The Git LFS custom transfer agent. Git LFS starts it; you do not run it by yourself.         |
+| Command | What it does |
+| --- | --- |
+| `grovestore lfs setup <store-uri>` | Points this clone's Git LFS at the store. Run it again to change the store. |
+| `grovestore lfs repair` | Rewrites the three settings for the Node and command that run it, and keeps the saved store. |
+| `grovestore lfs remove` | Removes the settings `setup` wrote. Git LFS uses the host again. |
+| `grovestore lfs agent <store-uri>` | The Git LFS custom transfer agent. Git LFS starts it; you do not run it by yourself. |
 
 `setup` writes three settings to the clone's local Git config and prints each one:
 
@@ -59,15 +59,15 @@ A version manager keeps each Node version in its own folder. When Node or `grove
 
 The agent reads credentials from its environment each time Git LFS starts it. None is written to Git config or printed. `setup` refuses a URI with a username, password or token in it.
 
-| Store           | Looks for, in order                                                                                                                              |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `s3`            | `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` if set), then the profile in `AWS_PROFILE`, then the platform identity |
-| `az`            | `AZURE_STORAGE_KEY`, then `AZURE_STORAGE_SAS_TOKEN`, then the platform identity                                                                  |
-| `gs`            | the platform identity, which includes a key file named by `GOOGLE_APPLICATION_CREDENTIALS`                                                       |
-| `vercel-blob`   | `BLOB_READ_WRITE_TOKEN`, then the platform identity (Vercel OIDC)                                                                                |
-| `file`, `https` | nothing                                                                                                                                          |
+| Store | Looks for, in order |
+| --- | --- |
+| `s3` | `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN` if set), then the profile in `AWS_PROFILE`, then the platform identity |
+| `az` | `AZURE_STORAGE_KEY`, then `AZURE_STORAGE_SAS_TOKEN`, then the platform identity |
+| `gs` | the platform identity, which includes a key file named by `GOOGLE_APPLICATION_CREDENTIALS` |
+| `vercel-blob` | `BLOB_READ_WRITE_TOKEN`, then the platform identity (Vercel OIDC) |
+| `file`, `https` | nothing |
 
-For Cloudflare R2, put the R2 access key in the two `AWS_` variables, and unset an `AWS_SESSION_TOKEN` left from another account. A profile and a platform identity each need one more SDK package: see [Profiles and platform identities](concepts.md#profiles-and-platform-identities).
+For Cloudflare R2, put the R2 access key in the two `AWS_` variables, and unset an `AWS_SESSION_TOKEN` left from another account. A profile and a platform identity each need one more SDK package: see [Profiles and platform identities](concepts/profiles-and-platform-identities.md).
 
 ## Use it in CI
 
@@ -90,15 +90,15 @@ File locks are separate: `git lfs lock` still talks to the host.
 
 ## When something fails
 
-Git LFS prints the store's [error kind](reference.md#storeerror) and message beside the object's hash.
+Git LFS prints the store's [error kind](reference/storeerror.md) and message beside the object's hash.
 
-| Kind              | What it means here                                                                          |
-| ----------------- | ------------------------------------------------------------------------------------------- |
-| `not_found`       | The store has no such object. Whoever committed the file has not pushed it to this store.   |
-| `forbidden`       | The credential may not read or write the object. This is never reported as a missing one.   |
-| `unauthenticated` | The store got no usable credential. Check the variables above.                              |
-| `hash_mismatch`   | The stored bytes are not the ones committed. The pull fails and the pointer stays in place. |
-| `unsupported`     | The store takes no writes, or an SDK package is missing; the message says which.            |
+| Kind | What it means here |
+| --- | --- |
+| `not_found` | The store has no such object. Whoever committed the file has not pushed it to this store. |
+| `forbidden` | The credential may not read or write the object. This is never reported as a missing one. |
+| `unauthenticated` | The store got no usable credential. Check the variables above. |
+| `hash_mismatch` | The stored bytes are not the ones committed. The pull fails and the pointer stays in place. |
+| `unsupported` | The store takes no writes, or an SDK package is missing; the message says which. |
 
 If Git LFS cannot start the agent, the Node or the command that `setup` saved is gone, as after a removed Node version or a moved install. Windows is the same. Install `@clockgrove/grovestore` globally under the Node you use now, with the store's SDK, then run `grovestore lfs repair` in each affected clone. `GIT_TRACE=1 git lfs pull` shows the saved command line.
 

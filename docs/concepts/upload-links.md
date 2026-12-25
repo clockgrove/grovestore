@@ -1,0 +1,19 @@
+# Upload links
+
+`uploadLink(hash, { size, expiresInS })` lets another party, such as a browser, upload one blob straight to the bucket, so the bytes do not pass through your server. `size` is a non-negative safe integer and `expiresInS` a positive one; the result is an `UploadLink`: `url`, `method` (always `"PUT"`), `headers`, `expiresAt`, `expiresInS` and, when the link is shorter than asked, `limitedBy`. A bad hash, a bad `size`, or an `expiresInS` that is not a positive integer or exceeds `maxExpiresInS` in `describe().operations.upload` fails `invalid_input`. The link is signed locally and no request is sent, so it does not check that the blob is held. Until a call or a credential answer says more, `upload` is `unknown`; a refusal from the service reports it as `denied`.
+
+Only an `s3` store with the default `conditionalWrites` offers `uploadLink`. The link is a SigV4 presigned `PutObject` URL. The uploader sends exactly `link.headers` (`if-none-match: *` and `x-amz-checksum-sha256`, the base64 of the hash, plus `cache-control` on a store with `cacheControl=immutable`) with the body, and the body's own `Content-Length` must equal `size`; a browser sets that itself. The longest link is 604800 s (7 days). A credential that lapses sooner shortens it with `limitedBy: "credential"`, and one with under 1 s left fails `expired`. With `conditionalWrites=false` the service cannot refuse an overwrite, so the store has no `uploadLink` and `describe()` reports `upload` as `unsupported`. The bucket's CORS rules must allow `PUT` from the page's origin with the headers `if-none-match` and `x-amz-checksum-sha256` (and `cache-control` with `cacheControl=immutable`, and `content-type` if the page sends one).
+
+The link signs three conditions. What each service does with them differs:
+
+| Service | Another size | Overwrite of a held key | Other bytes | Evidence |
+| --- | --- | --- | --- | --- |
+| AWS S3 | refused: 403 `SignatureDoesNotMatch` | refused: 412 `PreconditionFailed` | refused: 400 `BadDigest` | AWS documents conditional writes and checksums |
+| Cloudflare R2 | expected refused | expected refused | expected refused | Cloudflare's documentation; not run by this package's tests |
+| Versity Gateway | refused | refused | refused | this package's tests upload through the link |
+| SeaweedFS | refused | refused | unknown | this package's tests check size and overwrite, not other bytes |
+| Other S3-compatible | unknown | unknown | unknown | a service that ignores `If-None-Match` or the checksum could take an overwrite or other bytes |
+
+`az` and `gs` stores offer no `uploadLink`, and `describe()` reports `upload` as `unsupported`. A SAS signs no request header, so on `az` it cannot bind the body's size or SHA-256, and Azure checks only an MD5 or CRC64 that the client chooses to send. On `gs` a V4 signed URL could bind the size and refuse an overwrite, but Cloud Storage checks only MD5 and CRC32C, never SHA-256, so other bytes could sit under the key and no later upload through a link could replace them. To take uploads on those stores, receive the bytes in your app and call `putStream`, or use an `s3` store.
+
+Confirm the bytes before you use them. When your app learns the browser finished, read the blob with a verified read: `store.get(hash)`, or for a large blob drain `store.getStream(hash)`, which errors `hash_mismatch` at its end. On `hash_mismatch`, call `store.remove(hash)` so the key is free again. Until the read passes, treat the upload as unverified, for example by keeping your record of it pending. On a service that enforces SHA-256 the read still guards against a misconfiguration. `stat(hash)` confirms the blob is present and its size cheaply, but not its bytes. A runnable program: [Let a browser upload a blob](../recipes/let-a-browser-upload-a-blob.md).
