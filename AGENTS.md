@@ -4,9 +4,9 @@ Content-addressed storage for Node.js: one store API over a local folder (`file`
 
 ## Layout
 
-- `src/`: the package. `blob-store.ts` holds the store, registry and types; `blob-store-files.ts` holds `openFiles`, named files over a backend's records; one file per adapter; `blob-store-suite.ts` holds `runStoreSuite` and `withStoreFaults`; `agent-tools.ts` is the SDK-neutral tool core and each `agent-tools-*.ts` is one agent SDK entry point (`ai-sdk`, `openai-agents`, `claude-agent-sdk`); `cli.ts` is the `grovestore` command: the file commands in `cli-files.ts`, `grovestore mcp` in `cli-mcp.ts`, the Git LFS commands over `lfs-agent.ts` and `lfs-setup.ts`.
+- `src/`: the package. `index.ts` and `core.ts` list the subjects in `exports/`, and each file there names its subject's exports. `blob-store.ts` holds the store, registry and types; `blob-store-files.ts` holds `openFiles`, named files over a backend's records; one file per adapter; `blob-store-suite.ts` holds `runStoreSuite` and `withStoreFaults`; `agent-tools.ts` is the SDK-neutral tool core and each `agent-tools-*.ts` is one agent SDK entry point (`ai-sdk`, `openai-agents`, `claude-agent-sdk`); `cli.ts` is the `grovestore` command: the file commands in `cli-files.ts`, `grovestore mcp` in `cli-mcp.ts`, the Git LFS commands over `lfs-agent.ts` and `lfs-setup.ts`.
 - `test/`: Node test runner tests. A test file that starts another program or a real server, reaches a real service or waits on real time is an integration test, named `*.integration.test.ts`; every other file is a unit test. `docs-snippets.integration.test.ts` runs every code block in `README.md`, `docs/` and `skills/`.
-- `docs/`: `concepts.md`, `recipes.md`, `adapters.md`, `erasure.md`, `app-database.md`, `git-lfs.md`, `command-line.md`, `reference.md`.
+- `docs/`: `concepts.md`, `recipes.md`, `adapters.md` and `reference.md` each list the pages of the folder beside them, one page per subject. `erasure.md`, `app-database.md`, `git-lfs.md` and `command-line.md` stand alone.
 - `skills/`: agent skills for apps that use the package, one folder each; `.claude-plugin/` makes the repository a Claude Code plugin that carries them. `evals/` holds the tasks that test them (`claude plugin eval .`).
 - `examples/blob-store/`: a sample app that uses only the published package.
 
@@ -28,4 +28,6 @@ Content-addressed storage for Node.js: one store API over a local folder (`file`
 - Docs code blocks are `ts` programs or `sh` lines of `npm install`. A `console.log(` line ending in `// text` states its output; the docs test checks it.
 - Every issue goes through `pendulum file-issue` with a native type, one priority label and `--labels pendulum:objective,pendulum:draft`; only a very small fix goes without those two. Every pull request closes an issue (`Fixes #N`).
 - Docs state what holds now. A change to the API, the `grovestore` command or an SDK range updates the skills in the same pull request.
+- A feature goes in its subject's own files: `src/exports/`, a page under `docs/reference/`, `docs/concepts/` or `docs/recipes/`, and a file under `skills/grovestore/references/`. A new subject is a new file and one line in the sorted list beside it. `README.md` and `SKILL.md` change only when what every reader needs changes.
+- Markdown tables are not padded into columns: padding makes one wider cell rewrite every row.
 - A change adds no entry to a file that unrelated changes also add to when the item can carry it itself. A list that must exist is sorted and checked against what it lists.

@@ -59,22 +59,22 @@ const failed = report.checks.filter((check) => check.status === "failed");
 console.log(failed.length, report.passed); // 0 true
 ```
 
-| Method                                       | Contract                                                                                                                                                                                                                           |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `describe()`                                 | `identity` and `auth`. Never include a secret. Report `operations` only when you know them.                                                                                                                                        |
-| `get(hash)`                                  | The bytes. Throw `not_found` when absent.                                                                                                                                                                                          |
-| `has(hash)`                                  | `false` only when the blob is absent. Throw on a refusal or an outage, or callers take it for missing.                                                                                                                             |
-| `put(hash, bytes)`                           | Store under `hash`. The same bytes again must succeed and change nothing.                                                                                                                                                          |
-| `putStream(hash, source, { size })`          | Call `source()` for the body. See below.                                                                                                                                                                                           |
-| `getStream(hash)`                            | A web stream. Throw `not_found` before returning it.                                                                                                                                                                               |
-| `getRange?(hash, { offset, length? })`       | Return `{ stream, start }`; `start` is where the stream begins (at most `offset`, `0` for a whole blob). Empty stream at or past the end. `not_found` when absent. The store trims it and does not verify it.                      |
-| `list(options?)`                             | Hashes only. Page through all of them and skip other files. To let callers resume, honour `options.after` (yield only hashes greater than it, ascending) and set `resumesList: true`; the store then reports `operations.list.resumes` and rejects an invalid `after`. Without it `after` fails `unsupported`. |
-| `stat(hash)`                                 | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
+| Method | Contract |
+| --- | --- |
+| `describe()` | `identity` and `auth`. Never include a secret. Report `operations` only when you know them. |
+| `get(hash)` | The bytes. Throw `not_found` when absent. |
+| `has(hash)` | `false` only when the blob is absent. Throw on a refusal or an outage, or callers take it for missing. |
+| `put(hash, bytes)` | Store under `hash`. The same bytes again must succeed and change nothing. |
+| `putStream(hash, source, { size })` | Call `source()` for the body. See below. |
+| `getStream(hash)` | A web stream. Throw `not_found` before returning it. |
+| `getRange?(hash, { offset, length? })` | Return `{ stream, start }`; `start` is where the stream begins (at most `offset`, `0` for a whole blob). Empty stream at or past the end. `not_found` when absent. The store trims it and does not verify it. |
+| `list(options?)` | Hashes only. Page through all of them and skip other files. To let callers resume, honour `options.after` (yield only hashes greater than it, ascending) and set `resumesList: true`; the store then reports `operations.list.resumes` and rejects an invalid `after`. Without it `after` fails `unsupported`. |
+| `stat(hash)` | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
 | `listEntries(options?)`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither. `listEntries` honours `after` like `list`. |
-| `parts?`                                     | Optional. Makes `putFile` resumable and adds `abandonUpload`: `{ minPartBytes, maxPartBytes, maxParts, removesParts, begin, listParts, sendPart, complete, abandon }`. `begin(hash, size)` returns an upload id with no credential in it (it goes in the caller's token). `listParts` returns `{ number, size, sha256?, md5? }` (from 1, lowercase hex; give only a checksum you can verify) and throws `not_found` when it knows the upload is gone, else returns none (every part is sent again). `sendPart` stores `{ number, bytes, sha256, md5 }`, replacing that number. `complete` joins parts 1 to n so the blob shows only then, resolving `"held"` if it was there. `abandon` removes the parts, `false` where it cannot (`removesParts: false`). |
-| `remove(hash)`                               | `true` when removed, `false` when there was none.                                                                                                                                                                                  |
-| `share(hash, { expiresInS })`                | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life. Set `shareResponseHeaders: true` to also get `contentType` and `contentDisposition`; without it a share asking for them fails `unsupported`.                                                                                                                                        |
-| `uploadLink(hash, { size, expiresInS })`                | Optional. A signed `PUT` link `{ url, method: "PUT", headers, expiresAt, expiresInS, limitedBy? }` for exactly `size` bytes; offer it only if the service can refuse another size, an overwrite and other bytes. Set `uploadMaxExpiresInS`. |
+| `parts?` | Optional. Makes `putFile` resumable and adds `abandonUpload`: `{ minPartBytes, maxPartBytes, maxParts, removesParts, begin, listParts, sendPart, complete, abandon }`. `begin(hash, size)` returns an upload id with no credential in it (it goes in the caller's token). `listParts` returns `{ number, size, sha256?, md5? }` (from 1, lowercase hex; give only a checksum you can verify) and throws `not_found` when it knows the upload is gone, else returns none (every part is sent again). `sendPart` stores `{ number, bytes, sha256, md5 }`, replacing that number. `complete` joins parts 1 to n so the blob shows only then, resolving `"held"` if it was there. `abandon` removes the parts, `false` where it cannot (`removesParts: false`). |
+| `remove(hash)` | `true` when removed, `false` when there was none. |
+| `share(hash, { expiresInS })` | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life. Set `shareResponseHeaders: true` to also get `contentType` and `contentDisposition`; without it a share asking for them fails `unsupported`. |
+| `uploadLink(hash, { size, expiresInS })` | Optional. A signed `PUT` link `{ url, method: "PUT", headers, expiresAt, expiresInS, limitedBy? }` for exactly `size` bytes; offer it only if the service can refuse another size, an overwrite and other bytes. Set `uploadMaxExpiresInS`. |
 
 `removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter. A caller's `put` or `putStream` may pass `refresh: true` in `options`: a backend with `removeIf` should then make a held blob's write time current, or document that its puts always do.
 
@@ -103,15 +103,15 @@ Without `putStream` and `getStream` the store holds each whole blob in memory. W
 
 Callers branch on `kind`, so the mapping is part of the interface. Throw `StoreError(kind, message, { details, cause })`. Anything else becomes `unavailable`, which tells callers to retry.
 
-| Backend says                    | Kind              |
-| ------------------------------- | ----------------- |
-| no such object                  | `not_found`       |
-| no login, or a bad one          | `unauthenticated` |
-| a lapsed token                  | `expired`         |
-| logged in but refused           | `forbidden`       |
-| a bad URI                       | `invalid_input`   |
-| a blob over the size limit      | `invalid_input`   |
-| timeout, 5xx, connection failed | `unavailable`     |
+| Backend says | Kind |
+| --- | --- |
+| no such object | `not_found` |
+| no login, or a bad one | `unauthenticated` |
+| a lapsed token | `expired` |
+| logged in but refused | `forbidden` |
+| a bad URI | `invalid_input` |
+| a blob over the size limit | `invalid_input` |
+| timeout, 5xx, connection failed | `unavailable` |
 
 Keep secrets and signed URLs out of `message` and `details`.
 
@@ -132,20 +132,20 @@ Read `report.skipped` as well, since a skipped check proves nothing. The suite s
 
 If a check fails, fix the adapter:
 
-| Failing check               | Usual cause                                                                                             |
-| --------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `absent`                    | `get` returned empty bytes or threw a plain error for a missing blob                                    |
-| `round trip`                | empty blobs mishandled, or a second `put` of the same bytes fails                                       |
-| `stream mismatch`           | bytes were visible under the key before the stream ended                                                |
-| `remove`                    | `remove` is not `false` the second time, or `place` left the blob's identity as it was                  |
-| `wrong bytes`, `get stream` | `get` and `getStream` read a cached copy instead of what `place` wrote                                  |
-| `range`                     | `getRange` slices, past-end, empty and absent cases, or placed wrong bytes are not returned as they are |
-| `list`                      | names other than hashes                                                                                 |
-| `long list`                 | only the first page of names is read                                                                    |
-| `resume list`               | with `resumesList` set: a list that is not ascending, or an `after` that is ignored or not exclusive (skipped without it) |
-| `upload in progress`        | bytes are written straight to the key, or large blobs are cut off or dropped                            |
-| `broken upload`             | a failed write is not undone, or the source's `StoreError` is replaced                                  |
-| `describe`                  | a method exists that `operations` reports as `unsupported`, or the reverse                              |
+| Failing check | Usual cause |
+| --- | --- |
+| `absent` | `get` returned empty bytes or threw a plain error for a missing blob |
+| `round trip` | empty blobs mishandled, or a second `put` of the same bytes fails |
+| `stream mismatch` | bytes were visible under the key before the stream ended |
+| `remove` | `remove` is not `false` the second time, or `place` left the blob's identity as it was |
+| `wrong bytes`, `get stream` | `get` and `getStream` read a cached copy instead of what `place` wrote |
+| `range` | `getRange` slices, past-end, empty and absent cases, or placed wrong bytes are not returned as they are |
+| `list` | names other than hashes |
+| `long list` | only the first page of names is read |
+| `resume list` | with `resumesList` set: a list that is not ascending, or an `after` that is ignored or not exclusive (skipped without it) |
+| `upload in progress` | bytes are written straight to the key, or large blobs are cut off or dropped |
+| `broken upload` | a failed write is not undone, or the source's `StoreError` is replaced |
+| `describe` | a method exists that `operations` reports as `unsupported`, or the reverse |
 
 ## Register it
 
@@ -153,4 +153,4 @@ An adapter meant for Cloudflare Workers or another runtime with no file system m
 
 Pass it per store with `openBlobStore(uri, { adapters: [myAdapter] })`, or once with `new StoreRegistry().registerAdapter(myAdapter)`. An adapter with a built-in's scheme replaces it.
 
-The full type shapes are in the installed `dist/blob-store-core.d.ts` (the Node `BlobStore` and `StoreRegistry` are in `dist/blob-store.d.ts`) and the [adapters page](https://github.com/clockgrove/grovestore/blob/main/docs/adapters.md#write-your-own-adapter).
+The full type shapes are in the installed `dist/blob-store-core.d.ts` (the Node `BlobStore` and `StoreRegistry` are in `dist/blob-store.d.ts`) and the [adapters page](https://github.com/clockgrove/grovestore/blob/main/docs/adapters/write-your-own.md).

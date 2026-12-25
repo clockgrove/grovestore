@@ -14,13 +14,13 @@
 
 ## URIs and packages
 
-| Store         | URI                                                                                    |
-| ------------- | -------------------------------------------------------------------------------------- |
-| AWS S3        | `s3://my-bucket/media?region=us-east-1`                                                |
+| Store | URI |
+| --- | --- |
+| AWS S3 | `s3://my-bucket/media?region=us-east-1` |
 | Cloudflare R2 | `s3://my-bucket/media?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto` |
-| Azure Blob    | `az://account/container/media`                                                         |
-| Google Cloud  | `gs://my-bucket/media`                                                                 |
-| Vercel Blob   | `vercel-blob://<store id>/media?access=private`                                        |
+| Azure Blob | `az://account/container/media` |
+| Google Cloud | `gs://my-bucket/media` |
+| Vercel Blob | `vercel-blob://<store id>/media?access=private` |
 
 For `az`, `?endpoint=<url>` sets the account's Blob service URL, default `https://<account>.blob.core.windows.net`; the account stays the URI host. Azure Government: `az://account/container/media?endpoint=https://account.blob.core.usgovcloudapi.net`. Azure China: `az://account/container/media?endpoint=https://account.blob.core.chinacloudapi.cn`. Custom domain: `az://account/container/media?endpoint=https://files.example.com`. Azurite, with the account in the path and its well-known `devstoreaccount1` `accountKey`: `az://devstoreaccount1/container/media?endpoint=http://127.0.0.1:10000/devstoreaccount1`. The endpoint must be `https`; `http` is accepted only for a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`), else `invalid_input`. `share` links use the endpoint. `az` also takes `cacheControl`. For `identity` in a sovereign cloud, set `AZURE_AUTHORITY_HOST`.
 
@@ -81,16 +81,16 @@ Return `undefined` when a variable is missing. An answer with empty strings turn
 
 ## Which answer to give
 
-| Scheme | Situation                                  | Answer                                                                                        |
-| ------ | ------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `s3`   | an access key (always for R2)              | `{ kind: "key", id, secret, sessionToken?, expiresAt? }`                                      |
-| `s3`   | a developer signed in to a named profile   | `{ kind: "profile", profile }`, after `npm install @aws-sdk/credential-provider-ini@^3.974.2` |
-| `s3`   | running on AWS, or the SDK's default chain | `{ kind: "identity" }`, after `npm install @aws-sdk/credential-provider-node@^3.973.2`        |
-| `az`   | a storage account key                      | `{ kind: "accountKey", accountKey }`                                                          |
-| `az`   | a SAS token                                | `{ kind: "sas", token }`                                                                      |
-| `az`   | a managed identity or `az login`           | `{ kind: "identity" }`, after `npm install @azure/identity@^4.14.1`                           |
-| `gs`   | a service account key                      | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }`                              |
-| `gs`   | Application Default Credentials            | `{ kind: "identity" }`, after `npm install google-auth-library@^11.4.1`                       |
+| Scheme | Situation | Answer |
+| --- | --- | --- |
+| `s3` | an access key (always for R2) | `{ kind: "key", id, secret, sessionToken?, expiresAt? }` |
+| `s3` | a developer signed in to a named profile | `{ kind: "profile", profile }`, after `npm install @aws-sdk/credential-provider-ini@^3.974.2` |
+| `s3` | running on AWS, or the SDK's default chain | `{ kind: "identity" }`, after `npm install @aws-sdk/credential-provider-node@^3.973.2` |
+| `az` | a storage account key | `{ kind: "accountKey", accountKey }` |
+| `az` | a SAS token | `{ kind: "sas", token }` |
+| `az` | a managed identity or `az login` | `{ kind: "identity" }`, after `npm install @azure/identity@^4.14.1` |
+| `gs` | a service account key | `{ kind: "serviceAccount", projectId, clientEmail, privateKey }` |
+| `gs` | Application Default Credentials | `{ kind: "identity" }`, after `npm install google-auth-library@^11.4.1` |
 | `vercel-blob` | a read-write token | `{ kind: "bearer", token: process.env.BLOB_READ_WRITE_TOKEN }`; its store id must match the URI, else `credential_failed` |
 | `vercel-blob` | running on Vercel (OIDC) | `{ kind: "identity" }`; the SDK uses `VERCEL_OIDC_TOKEN` with the URI's store id; a `BLOB_READ_WRITE_TOKEN` of another store in the environment fails `credential_failed` |
 
@@ -98,11 +98,11 @@ For `vercel-blob`, return `undefined` when the variable is missing.
 
 ### Azure permissions
 
-| Credential   | `list`                                    | `remove`                                      | `share`                                                                                        |
-| ------------ | ----------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `accountKey` | allowed                                   | allowed                                       | signed locally; shortened to the answer's `expiresAt`                                          |
-| `sas`        | needs `l` in `sp`                         | needs `d` in `sp`                             | `forbidden`, `details.accepts: ["accountKey", "identity"]`                                     |
-| `identity`   | Storage Blob Data Reader                  | Storage Blob Data Contributor                 | needs `generateUserDelegationKey` (Storage Blob Delegator, or Data Reader, Contributor, Owner) |
+| Credential | `list` | `remove` | `share` |
+| --- | --- | --- | --- |
+| `accountKey` | allowed | allowed | signed locally; shortened to the answer's `expiresAt` |
+| `sas` | needs `l` in `sp` | needs `d` in `sp` | `forbidden`, `details.accepts: ["accountKey", "identity"]` |
+| `identity` | Storage Blob Data Reader | Storage Blob Data Contributor | needs `generateUserDelegationKey` (Storage Blob Delegator, or Data Reader, Contributor, Owner) |
 
 An `identity` link can read only what the identity can read, and it is not shortened when the token lapses. Reading needs `r` in a SAS and writing `c` or `w`.
 
@@ -114,10 +114,10 @@ Prefer `identity` in production where the platform has one: there is no secret t
 
 What `gs` `share` needs from each credential:
 
-| Credential        | Signing                                                                                             | Needs                                                                                                                                                                    | Longest link |
-| ----------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
-| `serviceAccount`  | locally with the private key                                                                        | no extra IAM permission; the reader gets what the service account can read (`storage.objects.get`)                                                                         | 604800 s     |
-| `identity`        | IAM Credentials API `signBlob` as the identity's service account (attached, or federation with impersonation) | `iam.serviceAccounts.signBlob` on that account (`roles/iam.serviceAccountTokenCreator`, which an attached account needs on itself) and `iamcredentials.googleapis.com` enabled; a refused `signBlob` fails `forbidden` | 43200 s      |
+| Credential | Signing | Needs | Longest link |
+| --- | --- | --- | --- |
+| `serviceAccount` | locally with the private key | no extra IAM permission; the reader gets what the service account can read (`storage.objects.get`) | 604800 s |
+| `identity` | IAM Credentials API `signBlob` as the identity's service account (attached, or federation with impersonation) | `iam.serviceAccounts.signBlob` on that account (`roles/iam.serviceAccountTokenCreator`, which an attached account needs on itself) and `iamcredentials.googleapis.com` enabled; a refused `signBlob` fails `forbidden` | 43200 s |
 
 A `serviceAccount` answer with an `expiresAt` that comes sooner shortens the link (`limitedBy: "credential"`); an `identity` link is never shortened. User credentials from `gcloud auth application-default login`, and workload identity federation without service account impersonation, cannot sign: `share` fails `unsupported`. Use a service account key or an identity that names a service account.
 
@@ -129,7 +129,7 @@ On `s3`, `az` and `gs` a request that sends and receives no bytes for 30 s fails
 
 ## Resumable uploads
 
-`putFile` with `onResumeToken` or `resume` keeps its parts between calls ([the flow](../SKILL.md#carry-a-large-upload-on-after-a-crash)).
+`putFile` with `onResumeToken` or `resume` keeps its parts between calls ([the flow](cancel-and-resume.md#carry-a-large-upload-on-after-a-crash)).
 
 - `s3` (AWS S3 and R2): a multipart upload; parts are at least 5 MiB and at most 10,000, checked by SHA-256 checksum (the part's MD5 ETag on R2). `abandonUpload` aborts the upload and resolves `true`. Add a bucket lifecycle rule `AbortIncompleteMultipartUpload` so forgotten uploads are cleared.
 - `az`: parts are uncommitted blocks, with the part's SHA-256 in the block id. `abandonUpload` resolves `false`: Azure drops uncommitted blocks after a week, and `describe()` reports `removesParts: false`.
@@ -166,7 +166,7 @@ Open a store once at startup and reuse it, rather than once per request.
 
 ## Notifications
 
-Each provider can announce a write or removal in a bucket. See [React when files change](https://github.com/clockgrove/grovestore/blob/main/docs/recipes.md#react-when-files-change) for the setup on S3, R2, Google Cloud and Azure and for `readStoreEvents` and `receiveStoreEvents`.
+Each provider can announce a write or removal in a bucket. See [React when files change](https://github.com/clockgrove/grovestore/blob/main/docs/recipes/react-when-files-change.md) for the setup on S3, R2, Google Cloud and Azure and for `readStoreEvents` and `receiveStoreEvents`.
 
 ## Check a new setup
 

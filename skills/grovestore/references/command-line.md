@@ -1,0 +1,3 @@
+# Command line and MCP
+
+The `grovestore` command works on a store's named files from a shell: `put`, `get`, `ls`, `find`, `stat`, `cp`, `mv`, `rm`, `share`, `sync`, `import` and `sweep`, each as `grovestore <command> <store-uri> ...`. Output is tab-separated, or JSON Lines with `--json`. `put` and `get` stream through standard input and output with `-`. `rm`, `mv`, `sync --mirror` and `sweep` only show what they would do and exit 5 until `--yes`. A name several files share lists each id and exits 4. `grovestore mcp <store-uri>` serves the agent tools over MCP, read-only unless given `--allow-put`, `--allow-share` or `--allow-remove`. See [the command line](https://github.com/clockgrove/grovestore/blob/main/docs/command-line.md).

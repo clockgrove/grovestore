@@ -1,6 +1,6 @@
 # Agent tools
 
-Give an agent SDK ready-made tools over an open store. Each SDK is an optional peer dependency (with `zod`); the default install has none. The exact install lines are in the [API reference](https://github.com/clockgrove/grovestore/blob/main/docs/reference.md#agent-tools).
+Give an agent SDK ready-made tools over an open store. Each SDK is an optional peer dependency (with `zod`); the default install has none. The exact install lines are in the [API reference](https://github.com/clockgrove/grovestore/blob/main/docs/reference/agent-tools.md).
 
 ## The three calls
 

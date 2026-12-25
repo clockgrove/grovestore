@@ -1,147 +1,16 @@
 /** GroveStore's core for runtimes with no file system (Cloudflare Workers and the like): stores, the registry, typed errors and the https and s3 adapters. putFile and getFile fail unsupported here. */
-export {
-  DEFAULT_IDLE_TIMEOUT_MS,
-  isStoreError,
-  openBlobStore,
-  parseHash,
-  STORE_ERROR_KINDS,
-  STORE_OPERATIONS,
-  StoreError,
-  StoreRegistry,
-} from "./blob-store-core.ts";
-export {
-  DEFAULT_BULK_CONCURRENCY,
-  getFiles,
-  hasMany,
-  putFiles,
-  removeMany,
-  runMany,
-} from "./blob-store-bulk.ts";
-export type {
-  BulkInputs,
-  BulkOptions,
-  BulkResult,
-  BulkWorkOptions,
-  FileTarget,
-  HashInput,
-  PutFilesOptions,
-  RemoveManyOptions,
-  RemoveTarget,
-} from "./blob-store-bulk.ts";
-export { httpsAdapter } from "./blob-store-https.ts";
-export { memoryAdapter } from "./blob-store-memory.ts";
-export { createCacheAdapter } from "./blob-store-cache.ts";
-export type { CacheStoreOptions } from "./blob-store-cache.ts";
-export { createFallbackAdapter } from "./blob-store-combine.ts";
-export type { FallbackStoreOptions } from "./blob-store-combine.ts";
-export { createTieredAdapter } from "./blob-store-tiered.ts";
-export type { TierChoice, TieredStoreOptions } from "./blob-store-tiered.ts";
-export { createR2Adapter } from "./blob-store-r2.ts";
-export type { R2BucketBinding } from "./blob-store-r2.ts";
-export { createS3Adapter, s3Adapter } from "./blob-store-s3.ts";
-export { isRuleError, RuleError, withRules } from "./blob-store-rules.ts";
-export type {
-  CheckedContent,
-  ContentCheck,
-  RuleName,
-  RulePutOptions,
-  RulesStore,
-  StoreRules,
-} from "./blob-store-rules.ts";
-export { detectType } from "./blob-store-sniff.ts";
-export { openFiles } from "./blob-store-files.ts";
-export { serveStore } from "./blob-store-serve.ts";
-export type {
-  Authorize,
-  ServeCall,
-  ServeGrant,
-  ServeOperation,
-  ServeOptions,
-} from "./blob-store-serve.ts";
-export { readStoreEvents } from "./blob-store-events.ts";
-export type {
-  StoreEvent,
-  StoreEventAction,
-  StoreEventOptions,
-  StoreEventSource,
-} from "./blob-store-events.ts";
-export { receiveStoreEvents } from "./blob-store-events-webhook.ts";
-export type { StoreWebhookOptions, StoreWebhookResult } from "./blob-store-events-webhook.ts";
-export { syncStores } from "./blob-store-sync.ts";
-export type { SyncOptions, SyncPlan, SyncResult } from "./blob-store-sync.ts";
-export type {
-  EraseOptions,
-  EraseResult,
-  FileEntry,
-  FilePutOptions,
-  ImportFinding,
-  ImportOptions,
-  FileQuery,
-  FileRef,
-  FileStore,
-  SweepFinding,
-  SweepOptions,
-  UnzipOptions,
-  ZipItem,
-  ZipOptions,
-} from "./blob-store-files.ts";
-export type {
-  AdapterContext,
-  AuthKind,
-  BlobHandle,
-  BlobStat,
-  BlobStore,
-  ByteRange,
-  CallOptions,
-  CredentialAnswer,
-  CredentialKind,
-  CredentialRequest,
-  CredentialSource,
-  LearnedBy,
-  ListOptions,
-  OpenBlobStoreOptions,
-  OperationReport,
-  OperationState,
-  Original,
-  OriginalListOptions,
-  OriginalPage,
-  OriginalRead,
-  OriginalStore,
-  PutOptions,
-  PutFileOptions,
-  PartUpload,
-  OutgoingPart,
-  StoredPart,
-  ProgressCallback,
-  PutSource,
-  PutSourceOptions,
-  PutStreamOptions,
-  ReadonlyBlobHandle,
-  ReadonlyBlobStore,
-  RangeRead,
-  ReadOptions,
-  RemoveCondition,
-  RemoveResult,
-  SharedLink,
-  ShareOptions,
-  ShareDisposition,
-  BackendShareOptions,
-  StoreAdapter,
-  StoreCallEnd,
-  StoreCallEvent,
-  StoreCallOperation,
-  StoreCallStart,
-  StoreBackend,
-  StoreDescription,
-  StoreEntry,
-  StoreErrorKind,
-  StoreObserver,
-  StoreOperation,
-  StoreRegistryOptions,
-  StreamSource,
-  TransferProgress,
-  UploadLink,
-  UploadLinkOptions,
-  Versioning,
-  WriteIdentity,
-} from "./blob-store-core.ts";
+// One line per subject, sorted. An export goes in its subject's file.
+export * from "./exports/bulk.ts";
+export * from "./exports/cache.ts";
+export * from "./exports/events.ts";
+export * from "./exports/fallback.ts";
+export * from "./exports/files.ts";
+export * from "./exports/https.ts";
+export * from "./exports/memory.ts";
+export * from "./exports/r2.ts";
+export * from "./exports/rules.ts";
+export * from "./exports/s3.ts";
+export * from "./exports/serve.ts";
+export * from "./exports/store.ts";
+export * from "./exports/sync.ts";
+export * from "./exports/tiered.ts";

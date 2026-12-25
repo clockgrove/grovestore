@@ -163,7 +163,7 @@
       }
     },
     {
-      "includes": ["skills/**/*.md"],
+      "includes": ["**/*.md"],
       "markdown": { "formatter": { "enabled": false } }
     }
   ]
