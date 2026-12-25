@@ -22,30 +22,32 @@ corepack pnpm check
 corepack pnpm test
 ```
 
-`check` runs Biome and the type checker. `test` runs every test, including the one that runs each code block in `README.md` and `docs/` and checks its output against the `// ...` comments on its `console.log` lines.
+`check` runs Biome and the type checker. `test` runs the unit tests, and so does every pull request. The integration tests (`test/*.integration.test.ts`) start other programs or servers, reach real services or wait on real time. `corepack pnpm test:integration` runs them, and `corepack pnpm test:all` runs both sets. Both sets run on Linux daily (`.github/workflows/full-suite.yml`) and before each release.
 
-The release suite (`.github/workflows/release-suite.yml`) runs the same commands on Linux, macOS and Windows before each release, weekly and by hand. On Linux it also runs the live tests below.
+A change to `README.md`, `docs/` or `skills/` also needs `node --test test/docs-snippets.integration.test.ts`, which runs each code block in `README.md` and `docs/` and checks its output against the `// ...` comments on its `console.log` lines.
+
+The release suite (`.github/workflows/release-suite.yml`) runs `check` and every test on Linux, macOS and Windows before each release, weekly and by hand. On Linux it also runs the live tests below.
 
 ### Live tests
 
 Four test files run against a real service. Each skips every test, and names the missing variables, when any of its variables is absent. Each run writes only under its own `grovestore-ci/<run>` prefix and deletes everything there when it ends, pass or fail. The AWS test also aborts unfinished multipart uploads.
 
-| File                            | Service                           | Variables                                                                            | Smallest permissions                                                                                                                                                                                                                                                               |
-| ------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test/blob-store-r2.test.ts`    | Cloudflare R2 through `s3`        | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`             | An R2 API token with Object Read & Write scoped to that bucket.                                                                                                                                                                                                                    |
-| `test/blob-store-aws.test.ts`   | AWS S3 through `s3`               | `AWS_S3_BUCKET`, `AWS_S3_REGION`, `AWS_S3_ACCESS_KEY_ID`, `AWS_S3_SECRET_ACCESS_KEY` | An IAM user's access key whose policy allows, on that bucket only, `s3:ListBucket` and `s3:ListBucketMultipartUploads` on `arn:aws:s3:::<bucket>`, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::<bucket>/grovestore-ci/*`. |
-| `test/blob-store-azure.test.ts` | Azure Blob through `az`           | `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_CONTAINER`, `AZURE_STORAGE_KEY`              | The account's base64 access key.                                                                                                                                                                                                                                                   |
-| `test/blob-store-gcs.test.ts`   | Google Cloud Storage through `gs` | `GCS_BUCKET`, `GCS_SERVICE_ACCOUNT_KEY`                                              | A service account with `storage.objects.create`, `storage.objects.get`, `storage.objects.list` and `storage.objects.delete` on that bucket only, through a custom role or `roles/storage.objectUser` granted on the bucket.                                                        |
+| File                                        | Service                           | Variables                                                                            | Smallest permissions                                                                                                                                                                                                                                                               |
+| ------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test/blob-store-r2.integration.test.ts`    | Cloudflare R2 through `s3`        | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`             | An R2 API token with Object Read & Write scoped to that bucket.                                                                                                                                                                                                                    |
+| `test/blob-store-aws.integration.test.ts`   | AWS S3 through `s3`               | `AWS_S3_BUCKET`, `AWS_S3_REGION`, `AWS_S3_ACCESS_KEY_ID`, `AWS_S3_SECRET_ACCESS_KEY` | An IAM user's access key whose policy allows, on that bucket only, `s3:ListBucket` and `s3:ListBucketMultipartUploads` on `arn:aws:s3:::<bucket>`, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::<bucket>/grovestore-ci/*`. |
+| `test/blob-store-azure.integration.test.ts` | Azure Blob through `az`           | `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_CONTAINER`, `AZURE_STORAGE_KEY`              | The account's base64 access key.                                                                                                                                                                                                                                                   |
+| `test/blob-store-gcs.integration.test.ts`   | Google Cloud Storage through `gs` | `GCS_BUCKET`, `GCS_SERVICE_ACCOUNT_KEY`                                              | A service account with `storage.objects.create`, `storage.objects.get`, `storage.objects.list` and `storage.objects.delete` on that bucket only, through a custom role or `roles/storage.objectUser` granted on the bucket.                                                        |
 
 The `AWS_S3_` prefix keeps ambient `AWS_*` credentials from turning the AWS test on. The Azure test signs share links, which a SAS cannot do, so it needs an account key. An account key controls the whole storage account, so use a storage account that holds only the test container. `GCS_SERVICE_ACCOUNT_KEY` holds the contents of the service account's JSON key file. The test signs share links locally with that key, so the account needs no IAM signing permission.
 
 To run one, set its variables, then run its file:
 
 ```sh
-node --test test/blob-store-r2.test.ts
-node --test test/blob-store-aws.test.ts
-node --test test/blob-store-azure.test.ts
-node --test test/blob-store-gcs.test.ts
+node --test test/blob-store-r2.integration.test.ts
+node --test test/blob-store-aws.integration.test.ts
+node --test test/blob-store-azure.integration.test.ts
+node --test test/blob-store-gcs.integration.test.ts
 ```
 
 The release suite passes each variable as a repository secret of the same name on Linux. It fails when an R2 secret is missing. It warns and skips when an AWS, Azure or Google Cloud secret is missing.

@@ -178,8 +178,8 @@ What the tests prove, and where they have run:
 | Fresh file and a put in flight                             | none            | `memory`, `file`, S3, R2 over S3, Workers binding (Miniflare), Azure, Google Cloud Storage, Vercel Blob |
 | Unused upload link stores the bytes again until it expires | none            | S3                                                                                                      |
 
-- The local tests are in `test/erasure.test.ts` and run on every build.
-- The same plain-erase check is in the live files for each service (`test/blob-store-r2.test.ts`, `test/blob-store-aws.test.ts`, `test/blob-store-azure.test.ts`, `test/blob-store-gcs.test.ts`, `test/blob-store-vercel-live.test.ts`). They skip where no credentials are set and run in the release suite. So far only R2 and Vercel Blob have run them against the real service; AWS S3, Azure and Google Cloud Storage have run only against stand-ins.
+- The local tests are in `test/erasure.integration.test.ts` and run daily and before each release.
+- The same plain-erase check is in the live files for each service (`test/blob-store-r2.integration.test.ts`, `test/blob-store-aws.integration.test.ts`, `test/blob-store-azure.integration.test.ts`, `test/blob-store-gcs.integration.test.ts`, `test/blob-store-vercel-live.integration.test.ts`). They skip where no credentials are set and run in the release suite. So far only R2 and Vercel Blob have run them against the real service; AWS S3, Azure and Google Cloud Storage have run only against stand-ins.
 - Unproven: old versions, soft delete, object lock and retention, and CDN and browser copies. No test runs them; they are described from the providers' documentation.
 
 ## Provider settings

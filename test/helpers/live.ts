@@ -11,7 +11,7 @@ import {
 import { type BlobStore, StoreError } from "../../src/blob-store.ts";
 import { openFiles } from "../../src/blob-store-files.ts";
 
-// What the live tests (test/blob-store-{r2,aws,azure,gcs}.test.ts) share: the skip reason, the
+// What the live tests (test/blob-store-{r2,aws,azure,gcs}.integration.test.ts) share: the skip reason, the
 // run's own prefix, the shared-link flows and the S3 cleanup under that prefix.
 
 /** The skip reason naming each absent variable, or false when all are set. */

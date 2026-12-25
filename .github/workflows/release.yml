@@ -4,7 +4,7 @@ name: Release
 # version to release. pack refuses a version that is not a stable release, is not package.json's or is already on
 # the registry, packs once, dry-runs the publish and attests the tarball; verify installs it into a
 # fresh project and runs the README's file:// quick start on Linux, macOS and Windows
-# (scripts/verify-tarball.ts); release-suite runs the whole suite there. publish runs only after the
+# (scripts/verify-tarball.ts); release-suite runs every test there. publish runs only after the
 # owner approves it in the npm-release environment, through npm trusted publishing with provenance (no
 # npm token), under the latest dist-tag.
 on:

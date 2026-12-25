@@ -1,11 +1,11 @@
 name: Release suite
 
-# What a change's `ci` check leaves out: lint, type check and tests on Linux, macOS and Windows. Runs
-# before each release, weekly so a platform break surfaces within a week, and by hand. Never a required
-# check: per-change CI stays Linux-only and fast. On Linux it also runs the s3 adapter and Git LFS against a live
+# What a change's `ci` check leaves out: every test on Linux, on each supported runtime (full-suite.yml), and lint,
+# type check and every test on macOS and Windows. Runs before each release, weekly so a platform break surfaces
+# within a week, and by hand. Never a required check. On Linux it also runs the s3 adapter against a live
 # Cloudflare R2 bucket from the R2_* secrets, under a run-unique prefix it removes afterwards. It also runs the live
-# AWS S3, Azure Blob and Google Cloud Storage tests from their secrets (AWS_S3_*, AZURE_STORAGE_*, GCS_*), each under
-# a run-unique prefix removed afterwards, warning and skipping when one is absent.
+# AWS S3, Azure Blob, Google Cloud Storage and Vercel Blob tests from their secrets (AWS_S3_*, AZURE_STORAGE_*, GCS_*,
+# VERCEL_BLOB_TOKEN), each under a run-unique prefix removed afterwards, warning and skipping when one is absent.
 # Its own runs, not a release's, also test the newest cloud SDKs the peer ranges allow, which is what users install.
 on:
   schedule:
@@ -24,6 +24,10 @@ env:
   COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" # Corepack fetches package.json's pnpm without asking
 
 jobs:
+  full-suite:
+    name: full suite
+    uses: ./.github/workflows/full-suite.yml
+
   platforms:
     name: check and test (${{ matrix.os }})
     strategy:
@@ -54,7 +58,8 @@ jobs:
         run: corepack pnpm check
 
       - name: Test
-        run: corepack pnpm test
+        if: runner.os != 'Linux' # full-suite runs every test on Linux
+        run: corepack pnpm test:all
 
       - name: Test the s3 adapter and Git LFS against a live R2 bucket
         if: runner.os == 'Linux'
@@ -68,7 +73,7 @@ jobs:
           for name in R2_ACCOUNT_ID R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
             if [ -z "${!name}" ]; then echo "::error::$name is not set"; exit 1; fi
           done
-          node --test test/blob-store-r2.test.ts
+          node --test test/blob-store-r2.integration.test.ts
 
       - name: Test the s3, az, gs and vercel-blob adapters against live AWS S3, Azure Blob, Google Cloud Storage and Vercel Blob
         if: runner.os == 'Linux'
@@ -88,7 +93,7 @@ jobs:
           for name in AWS_S3_BUCKET AWS_S3_REGION AWS_S3_ACCESS_KEY_ID AWS_S3_SECRET_ACCESS_KEY AZURE_STORAGE_ACCOUNT AZURE_STORAGE_CONTAINER AZURE_STORAGE_KEY GCS_BUCKET GCS_SERVICE_ACCOUNT_KEY VERCEL_BLOB_TOKEN; do
             if [ -z "${!name}" ]; then echo "::warning::$name is not set; its live test skips"; fi
           done
-          node --test test/blob-store-aws.test.ts test/blob-store-azure.test.ts test/blob-store-gcs.test.ts test/blob-store-vercel-live.test.ts
+          node --test test/blob-store-aws.integration.test.ts test/blob-store-azure.integration.test.ts test/blob-store-gcs.integration.test.ts test/blob-store-vercel-live.integration.test.ts
 
   newest-sdks:
     name: newest cloud SDKs
@@ -134,4 +139,4 @@ jobs:
           GCS_BUCKET: ${{ secrets.GCS_BUCKET }}
           GCS_SERVICE_ACCOUNT_KEY: ${{ secrets.GCS_SERVICE_ACCOUNT_KEY }}
           VERCEL_BLOB_TOKEN: ${{ secrets.VERCEL_BLOB_TOKEN }}
-        run: node --test test/blob-store-s3.test.ts test/blob-store-az.test.ts test/blob-store-gs.test.ts test/blob-store-r2.test.ts test/blob-store-aws.test.ts test/blob-store-azure.test.ts test/blob-store-gcs.test.ts test/blob-store-vercel.test.ts test/blob-store-vercel-live.test.ts test/lfs.test.ts
+        run: node --test test/blob-store-s3.test.ts test/blob-store-az.test.ts test/blob-store-gs.test.ts test/blob-store-r2.integration.test.ts test/blob-store-aws.integration.test.ts test/blob-store-azure.integration.test.ts test/blob-store-gcs.integration.test.ts test/blob-store-vercel.test.ts test/blob-store-vercel-live.integration.test.ts test/lfs.integration.test.ts
