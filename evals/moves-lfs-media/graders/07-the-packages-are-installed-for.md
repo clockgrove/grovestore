@@ -1,8 +1,8 @@
 ---
 
 type: llm
-focus: trace
+focus: { source: file, path: MIGRATION.md }
 weight: 1
 ---
 
-The packages are installed for Node 26 or later, including the AWS SDK packages
+The packages are installed for Node 24 or later, including the AWS SDK packages

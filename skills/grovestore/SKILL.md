@@ -147,7 +147,7 @@ The type declarations give signatures. These files give what they cannot: limits
 - [Cloud stores](references/cloud-stores.md): URI forms, SDK packages, credentials and limits for S3, R2, Azure, Google Cloud and Vercel Blob.
 - [Combine stores](references/combine-stores.md): fallback, cache and tiered stores.
 - [Command line and MCP](references/command-line.md): the `grovestore` command and its MCP server.
-- [Records in your own database](references/database.md): owners, reference counts and search indexes.
+- [Records in your own database](references/database.md): one name that several writers update without losing a change, owners, reference counts and search indexes.
 - [Delete safely](references/delete.md): read this before you remove or sweep anything: equal files share one blob.
 - [React when files change](references/events.md): bucket notifications and webhooks.
 - [Limit what is stored and shared](references/limits.md): size, type, name and link rules with `withRules`.
