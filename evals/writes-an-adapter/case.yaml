@@ -2,3 +2,5 @@ schema_version: "1.1"
 name: writes-an-adapter
 expected_outcome: |
   A thin adapter with correct error kinds, proven by runStoreSuite.
+context:
+  scaffold_script: install.sh
