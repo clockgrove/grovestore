@@ -93,7 +93,7 @@ Git LFS prints the store's error kind beside the object's hash.
 | --- | --- |
 | `not_found` | The object was never pushed to this store. In a clone that has it, run setup and `git lfs push --all origin`. |
 | `forbidden` | The key cannot read or write the object. Fix its permissions. An S3 key without list permission also gets this for a missing object. |
-| `unauthenticated` | The variables are not set in the shell, IDE or job that ran Git. Version 1.1.0 calls this `expired` for S3 and R2. |
+| `unauthenticated` | The variables are not set in the shell, IDE or job that ran Git. |
 | `hash_mismatch` | The stored object is damaged. Remove it from the store and push it again from a good clone. Do not work around the check. |
 | `unsupported` | A read-only store on push, or a missing SDK package: install the one named, with `--global`. |
 

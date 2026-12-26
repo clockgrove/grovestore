@@ -19,6 +19,7 @@ const prose = async (path: string) =>
 const indexes = [
   ...["adapters", "concepts", "recipes", "reference"].map((name) => [`docs/${name}.md`, name]),
   ["skills/grovestore/SKILL.md", "references"],
+  ["skills/grovestore-adapter/SKILL.md", "references"],
 ] as const;
 for (const [index, folder] of indexes) {
   test(`${index} lists every file of ${folder}/ once, sorted`, async () => {

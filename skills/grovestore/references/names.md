@@ -1,13 +1,91 @@
 # Files with names
 
-Use plain hashes when your own records hold the hash. Use `openFiles(store)` when a file needs a name, content type, metadata or expiry kept with it: `put` returns an entry with its own `id` and `hash`, and saving a name again adds an entry, never replaces one. `get` takes an id; `byName`, `find({ prefix })`, `find({ pattern })` and `withHash` return every match as an async iterable that fetches pages as you read, so `for await` and `break` when you have enough; `Array.fromAsync` collects all.
+Use plain hashes when your own records hold the hash. Use `openFiles(store)` when a file needs a name, content type, metadata or expiry kept with it.
 
-A name is at most 900 encoded characters, and fewer where the store's keys or paths are short: on `s3`, `az` and `gs`, 1024 less 109 and the length of `<prefix>/metadata/`, so a long prefix lowers it; on `file`, the platform's longest path (4095 bytes on Linux, 1023 on macOS) less 116 and the length of `<folder>/metadata`, with links followed on macOS when that is longer, and up to 40 less again when the name's last part is shorter than 41 characters. `put` refuses a longer name before it stores the file, with `invalid_input`, `details.reason` `too_long` and `details.maxLength`, the limit for that name in that store; a part over 240 encoded characters gives `details.maxPartLength` (240) instead. Keep prefixes short and folders shallow when names are long.
+Backends without `records` fail with `unsupported`. These include `https`, a public `vercel-blob` store and third-party adapters lacking `records`.
 
-`put(source, { compress: true })` stores a gzip when it is strictly smaller (`entry.encoding === "gzip"`, `hash` and `size` are the gzip's, `originalHash` and `originalSize` the original's); read the original with `files.read(entry)`, a stream that fails `hash_mismatch` at the end on a mismatch. `getRangeUnverified`, `share`, `get` and other tools on `entry.hash` see gzip bytes, so store without `compress` what you range-read or share. `files.zip(items)` streams names (`"a/b.txt"`, `{ name, path? }`) or `{ hash, path? }` as one ZIP; `files.unzip(blob, { prefix, maxEntries, maxBytes, compress })` stores each file and returns the entries, refusing a path that climbs with `invalid_input` (`details.reason`). Pass a `Blob` (`openAsBlob(path)` on Node); `unzip` and `compress` of a stream need a file system.
+## Save and find entries
 
-`latest(name)` is the only call that chooses. Do not use it when several writers save under one name or when you need a particular save: it goes by write time to the millisecond across machines' clocks. Keep the `id` that `put` returned, or iterate `byName` and read each by id.
+`put` returns an entry with its own `id` and `hash`. Saving a name again adds an entry and never replaces one. Use `get` with the id for a particular save.
 
-`erase(id)` keeps a file written in the last day unless told otherwise; `erase(id, { keepWrittenWithinMs: 0 })` erases at once. It deletes the file only when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day). Calling `remove`, `erase` or `removeName` again finishes an interrupted removal. A failed `put`, or a removal that stopped after deleting the entry and is not called again, can leave a marker with no entry (and, for a removal, its `metadata/removing/` record), which keeps the file from sweeps and `erase` until `sweep({ checkMarkers: true })` removes it (`delete: true`); that costs one entry read per marker older than `keepWrittenWithinMs`, so leave it off by default. `sweep` reports by default and deletes only with `delete: true`. A file stored with plain `store.put` has no entry, so a delete sweep removes it unless its hash is in `keep`. Backends without records (`https`, a public `vercel-blob` store, third-party adapters lacking `records`) fail `unsupported`. When a person's file must be erased for good, follow [Erase a file for good](https://github.com/clockgrove/grovestore/blob/main/docs/erasure.md): it covers versions, soft delete, locks, upload and share links, shared bytes and fresh files. Costs and limits: [Files with names](https://github.com/clockgrove/grovestore/blob/main/docs/concepts/files-with-names.md).
+`byName`, `find({ prefix })`, `find({ pattern })` and `withHash` return every match as an async iterable. Pages load as you read. Use `for await` and `break` when you have enough, or `Array.fromAsync` to collect all matches.
 
-To move files already in a bucket or folder under names, `files.importOriginals({ prefix })` (`file`, `s3`, `az`, `gs`; else `unsupported`, as it is over a `withRules` store: import on the store inside) reads each object once to hash it, copies it inside the store without uploading, and makes an entry named after its key, leaving the original alone. Keys count from the bucket root; the store's own areas are skipped. It yields findings (`planned` with `dryRun: true`, `imported`, `skipped` when an earlier run finished it, `changed` when the original changed meanwhile, `failed` with its `error`) and never stops for one bad key; run again to retry `changed` and `failed`. Check each entry (read `store.blob(entry.hash)`) before deleting an original yourself, and warn that once the originals are gone the files are no longer at their old keys: they live under `sha256/<hash>` and are read by name through `openFiles`. Recipe: [Bring in a bucket's files by name](https://github.com/clockgrove/grovestore/blob/main/docs/recipes/bring-in-a-buckets-files-by-name.md).
+### When to use `latest(name)`
+
+Only `latest(name)` chooses among saves. It goes by write time to the millisecond across machines' clocks.
+
+Avoid it when several writers save under one name or you need a particular save. Keep the `id` that `put` returned, or iterate `byName` and read each by id.
+
+## Name length limits
+
+A name is at most 900 encoded characters. Shorter key or path limits can lower that ceiling. Keep prefixes short and folders shallow when names are long.
+
+- On `s3`, `az` and `gs`, subtract 109 and the length of `<prefix>/metadata/` from 1024.
+- On `file`, start with the platform's longest path (4095 bytes on Linux, 1023 on macOS). Subtract 116 and the length of `<folder>/metadata`. On macOS, follow links if that gives a longer path.
+- On `file`, subtract up to 40 more when the name's last part is shorter than 41 characters.
+
+### Diagnose `too_long`
+
+`put` refuses a longer name before it stores the file. It throws `invalid_input` with `details.reason` set to `too_long`.
+
+- `details.maxLength` gives the limit for that name in that store.
+- A part over 240 encoded characters gives `details.maxPartLength` (240) instead.
+
+## Compression and verified reads
+
+`put(source, { compress: true })` stores a gzip only when it is strictly smaller. Compressing a stream needs a file system.
+
+When `entry.encoding === "gzip"`, `hash` and `size` describe the gzip. `originalHash` and `originalSize` describe the original.
+
+Read the original with `files.read(entry)`. The stream fails with `hash_mismatch` at the end on a mismatch.
+
+`getRangeUnverified`, `share`, `get` and other tools on `entry.hash` see gzip bytes. Store without `compress` what you range-read or share.
+
+## ZIP archives
+
+- `files.zip(items)` streams names (`"a/b.txt"`, `{ name, path? }`) or `{ hash, path? }` as one ZIP.
+- `files.unzip(blob, { prefix, maxEntries, maxBytes, compress })` stores each file and returns the entries. It refuses a path that climbs with `invalid_input` (`details.reason`). Pass a `Blob` (`openAsBlob(path)` on Node). `unzip` needs a file system.
+
+## Erase a file
+
+`erase(id)` deletes the file only when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day). Use `erase(id, { keepWrittenWithinMs: 0 })` to erase at once when no other entry uses it.
+
+For permanent erasure of a person's file, follow [Erase a file for good](https://github.com/clockgrove/grovestore/blob/main/docs/erasure.md). It covers versions, soft delete, locks, upload and share links, shared bytes and fresh files.
+
+### Finish an interrupted removal
+
+Call `remove`, `erase` or `removeName` again to finish an interrupted removal.
+
+A failed `put` can leave a marker with no entry. A removal that stops after deleting the entry and is never retried can leave both a marker and its `metadata/removing/` record. The marker protects the file from sweeps and `erase`.
+
+### Sweep unused files and stale markers
+
+`sweep` reports by default and deletes only with `delete: true`. A file stored with plain `store.put` has no entry, so a delete sweep removes it unless its hash is in `keep`.
+
+Use `sweep({ checkMarkers: true })` to find markers with no entry. Add `delete: true` to remove them. Leave this check off by default because it costs one entry read per marker older than `keepWrittenWithinMs`.
+
+For costs and limits, see [Files with names](https://github.com/clockgrove/grovestore/blob/main/docs/concepts/files-with-names.md).
+
+## Import originals from a bucket or folder
+
+Use `files.importOriginals({ prefix })` on `file`, `s3`, `az` or `gs`. Other backends and a `withRules` store fail with `unsupported`. For `withRules`, import on the store inside.
+
+Keys count from the bucket root. The import skips the store's own areas. It reads each object once to hash it, copies it inside the store without uploading and makes an entry named after its key. It leaves the original alone.
+
+### Read findings and retry
+
+One bad key does not stop the import. It yields a finding for each key it processes.
+
+- `planned` with `dryRun: true`
+- `imported` on success
+- `skipped` when an earlier run finished it
+- `changed` when the original changed meanwhile
+- `failed` with its `error`
+
+Run again to retry `changed` and `failed`.
+
+### Before deleting originals
+
+Check each entry by reading `store.blob(entry.hash)` before deleting an original yourself. Warn that once the originals are gone the files are no longer at their old keys. They live under `sha256/<hash>` and are read by name through `openFiles`.
+
+See [Bring in a bucket's files by name](https://github.com/clockgrove/grovestore/blob/main/docs/recipes/bring-in-a-buckets-files-by-name.md).
