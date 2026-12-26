@@ -2,6 +2,8 @@
 
 Delete the record first, then check that no other record uses the hash, then call `remove`. An upload of the same bytes whose record is not saved yet is invisible to that check. Where that can happen, hold one lock around "store the bytes and save the record" and the same lock around the delete, or leave deletion to a cleanup job.
 
+For named files, `files.erase(id, { keepWrittenWithinMs: 0 })` skips the age check even if the store clock runs ahead. It checks listed markers directly and keeps rewrites the store can detect. Stop concurrent writes of the same bytes before using zero.
+
 In a cleanup job that sweeps unreferenced blobs, an upload can land between the listing and the delete. Use `removeMany` with a `notWrittenAfter` condition, which keeps a blob written after the cutoff:
 
 ```ts

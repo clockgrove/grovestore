@@ -9,7 +9,7 @@ import {
   type PutSource,
   type PutSourceOptions,
   type ReadOptions,
-  type RecordStore,
+  type RemoveCondition,
   recordsOf,
   StoreError,
   type StoreEntry,
@@ -68,7 +68,7 @@ export interface FilePutOptions extends Omit<PutSourceOptions, "refresh"> {
 export type FileQuery = { prefix: string } | { pattern: string };
 
 export interface EraseOptions extends CallOptions {
-  /** A blob written within this many milliseconds is kept; default 86_400_000. 0 deletes it at once. */
+  /** A blob written within this many milliseconds is kept; default 86_400_000. 0 skips the age check but still guards against a changed write. */
   keepWrittenWithinMs?: number;
 }
 
@@ -312,7 +312,7 @@ const READ_CONCURRENCY = 8;
 
 /** Opens named files over a store whose backend keeps records. */
 export function openFiles(store: BlobStore): FileStore {
-  const records = (): RecordStore => {
+  const records = () => {
     const found = recordsOf(store);
     if (!found)
       throw new StoreError("unsupported", "This store keeps no records", {
@@ -382,12 +382,38 @@ export function openFiles(store: BlobStore): FileStore {
   interface Removal {
     hash: string;
     journal: string;
+    condition?: RemoveCondition;
+  }
+
+  async function immediateCondition(
+    hash: string,
+    options?: CallOptions,
+  ): Promise<RemoveCondition | undefined> {
+    const rec = records();
+    try {
+      if (rec.writeIdentity) {
+        const identity = await rec.writeIdentity(hash, options);
+        return identity && { unchangedSince: identity };
+      }
+      if (store.listEntries) {
+        for await (const entry of store.listEntries({ signal: options?.signal })) {
+          if (entry.hash === hash) return { unchangedSince: entry.identity };
+        }
+        return undefined;
+      }
+      const { modifiedAt } = await store.stat(hash, options);
+      return { notWrittenAfter: modifiedAt ?? Number.MAX_VALUE };
+    } catch (error) {
+      if (error instanceof StoreError && error.kind === "not_found") return undefined;
+      throw error;
+    }
   }
 
   /** Removes the entry and its marker after journaling them; the caller removes the journal last. A journal left by an interrupted removal lets a repeat finish it. */
   async function removeEntry(
     parsed: ParsedId,
     options?: CallOptions,
+    immediate = false,
   ): Promise<Removal | undefined> {
     const key = entryKey(parsed);
     const journal = `removing/${key}`;
@@ -396,10 +422,6 @@ export function openFiles(store: BlobStore): FileStore {
     let expiresAt: Date | undefined;
     if (entry) {
       ({ hash, expiresAt } = entry);
-      const body = encoder.encode(
-        JSON.stringify({ id: entry.id, hash, expiresAt: expiresAt?.toISOString() }),
-      );
-      await records().put(journal, body, options);
     } else {
       const bytes = await records().get(journal, options);
       if (bytes === undefined) return undefined;
@@ -412,9 +434,18 @@ export function openFiles(store: BlobStore): FileStore {
       hash = raw.hash;
       expiresAt = raw.expiresAt === undefined ? undefined : new Date(raw.expiresAt);
     }
+    // Capture the write before even the journal put can race a rewrite.
+    const condition =
+      immediate && store.removeIf ? await immediateCondition(hash, options) : undefined;
+    if (entry) {
+      const body = encoder.encode(
+        JSON.stringify({ id: entry.id, hash, expiresAt: expiresAt?.toISOString() }),
+      );
+      await records().put(journal, body, options);
+    }
     await records().remove(key, options);
     await records().remove(markerKey(hash, expiresAt, parsed.id), options);
-    return { hash, journal };
+    return { hash, journal, condition };
   }
 
   async function* markersOf(
@@ -848,18 +879,21 @@ export function openFiles(store: BlobStore): FileStore {
       if (!Number.isFinite(keepMs) || keepMs < 0)
         throw invalid("keepWrittenWithinMs is a non-negative number", "invalid");
       const cutoff = Date.now() - keepMs;
-      const removal = await removeEntry(parsed, options);
+      const removal = await removeEntry(parsed, options, keepMs === 0);
       if (!removal) return { removed: false, fileDeleted: false };
       let fileDeleted = false;
       let shared = false;
-      for await (const _ of keysUnder(`hashes/${removal.hash}/`, options)) {
+      for await (const key of keysUnder(`hashes/${removal.hash}/`, options)) {
+        // A listing can still include an already removed marker.
+        if (keepMs === 0 && (await records().get(key, options)) === undefined) continue;
         shared = true;
         break;
       }
       if (!shared) {
         options?.signal?.throwIfAborted();
-        if (store.removeIf) {
-          const result = await store.removeIf(removal.hash, { notWrittenAfter: cutoff }, options);
+        const condition = keepMs === 0 ? removal.condition : { notWrittenAfter: cutoff };
+        if (store.removeIf && condition) {
+          const result = await store.removeIf(removal.hash, condition, options);
           fileDeleted = result.status === "removed";
         }
       }

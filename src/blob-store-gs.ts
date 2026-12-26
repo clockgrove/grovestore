@@ -1314,6 +1314,16 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             throw fail("remove", error);
           }
         },
+        async writeIdentity(hash, { signal } = {}) {
+          try {
+            const [metadata] = await scoped(signal, () => file(hash, "has").getMetadata());
+            return writeIdentity(metadata, "has");
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            if (gsFailure(error).status === 404) return undefined;
+            throw fail("has", error);
+          }
+        },
         async removeIf(hash, condition, { signal } = {}) {
           try {
             const target = file(hash, "remove");

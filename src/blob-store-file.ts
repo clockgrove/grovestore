@@ -857,6 +857,7 @@ function openRoot(root: string, options?: { staleTempMs?: number }): StoreBacken
         if (seen) yield { hash, identity: seen.identity, size: seen.size };
       }
     },
+    writeIdentity: (hash, options) => observe(hash, options?.signal),
     async removeIf(hash, condition, options) {
       const current = await observe(hash, options?.signal);
       if (!current) return { status: "kept", reason: "missing" };

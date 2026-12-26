@@ -739,6 +739,10 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             });
             return succeeded;
           }),
+        writeIdentity: (hash, { signal } = {}) =>
+          run("stat", signal, async () =>
+            writeIdentity(await blob(hash).getProperties({ abortSignal: signal }), "stat"),
+          ),
         removeIf: (hash, condition, { signal } = {}) =>
           run("remove", signal, async (): Promise<RemoveResult> => {
             let identity: ReturnType<typeof writeIdentity>;

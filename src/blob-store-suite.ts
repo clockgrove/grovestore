@@ -79,6 +79,7 @@ export function withStoreFaults(
         getStream,
         getRange,
         stat,
+        writeIdentity,
         list,
         listEntries,
         remove,
@@ -86,6 +87,12 @@ export function withStoreFaults(
         share,
         uploadLink,
       } = backend;
+      if (writeIdentity) {
+        wrapped.writeIdentity = async (hash, options) => {
+          check({ operation: "has", hash });
+          return writeIdentity.call(backend, hash, options);
+        };
+      }
       if (stat) {
         wrapped.stat = async (hash, options) => {
           check({ operation: "has", hash });

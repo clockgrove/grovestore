@@ -529,6 +529,11 @@ export const vercelBlobAdapter: StoreAdapter = {
           await sdk.del(pathname(hash), { ...auth, abortSignal: signal });
           return true;
         }),
+      writeIdentity: (hash, { signal } = {}) =>
+        run("stat", signal, async () => {
+          const head = await headOf(hash, signal);
+          return head && writeIdentity(head, "stat");
+        }),
       removeIf: (hash, condition, { signal } = {}) =>
         run("remove", signal, async (): Promise<RemoveResult> => {
           const head = await headOf(hash, signal);

@@ -48,7 +48,7 @@ Read the original with `files.read(entry)`. The stream fails with `hash_mismatch
 
 ## Erase a file
 
-`erase(id)` deletes the file only when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day). Use `erase(id, { keepWrittenWithinMs: 0 })` to erase at once when no other entry uses it.
+`erase(id)` deletes the file only when no other entry uses it and it was not written within `keepWrittenWithinMs` (default one day). With `erase(id, { keepWrittenWithinMs: 0 })`, even a future write time does not delay deletion. A live marker or a rewrite detected by `removeIf` still keeps the file. Stop writes of the same bytes first.
 
 For permanent erasure of a person's file, follow [Erase a file for good](https://github.com/clockgrove/grovestore/blob/main/docs/erasure.md). It covers versions, soft delete, locks, upload and share links, shared bytes and fresh files.
 
