@@ -56,6 +56,7 @@ import type {
   RemoveCondition,
   RemoveResult,
   StoreEntry,
+  WriteIdentity,
   BackendShareOptions,
   SharedLink,
   StoreOperation,
@@ -102,6 +103,7 @@ interface StoreBackend {
   stat?(hash: string, options?: CallOptions): Promise<BlobStat>; // from metadata; throw a not_found StoreError when absent
   listEntries?(options?: ListOptions): AsyncIterable<StoreEntry>;
   resumesList?: boolean; // set when list and listEntries honour `after` and yield ascending hashes
+  writeIdentity?(hash: string, options?: CallOptions): Promise<WriteIdentity | undefined>; // identity for removeIf, undefined if absent
   removeIf?(hash: string, condition: RemoveCondition, options?: CallOptions): Promise<RemoveResult>;
   remove?(hash: string, options?: CallOptions): Promise<boolean>;
   shareMaxExpiresInS?: number; // the longest link `share` can make; the store refuses more

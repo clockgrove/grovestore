@@ -9,7 +9,7 @@ Requests per call, where a page is up to 1000 keys:
 | `withHash` | 1 listing per page |
 | `byName`, `find` | 1 listing per page, plus 1 read per match |
 | `remove` | 5: one read, one write, three deletes |
-| `erase` | 5 as `remove`, plus 1 listing and 1 conditional delete (kept if written within `keepWrittenWithinMs`) |
+| `erase` | 5 as `remove`, plus a marker listing per page and a conditional delete if unshared. At zero add a write identity lookup and a read per listed marker up to the first live one |
 | `put` | the blob put and 2 writes (and `remove`'s 5 with `replaces`) |
 | `sweep` | listings only: about (blobs + markers) / 1000 list requests, plus one delete per removal |
 
