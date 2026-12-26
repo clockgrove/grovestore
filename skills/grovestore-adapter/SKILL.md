@@ -71,14 +71,16 @@ console.log(failed.length, report.passed); // 0 true
 | `list(options?)` | Hashes only. Page through all of them and skip other files. To let callers resume, honour `options.after` (yield only hashes greater than it, ascending) and set `resumesList: true`; the store then reports `operations.list.resumes` and rejects an invalid `after`. Without it `after` fails `unsupported`. |
 | `stat(hash)` | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
 | `listEntries(options?)`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither. `listEntries` honours `after` like `list`. |
-| `parts?` | Optional. Makes `putFile` resumable and adds `abandonUpload`: `{ minPartBytes, maxPartBytes, maxParts, removesParts, begin, listParts, sendPart, complete, abandon }`. `begin(hash, size)` returns an upload id with no credential in it (it goes in the caller's token). `listParts` returns `{ number, size, sha256?, md5? }` (from 1, lowercase hex; give only a checksum you can verify) and throws `not_found` when it knows the upload is gone, else returns none (every part is sent again). `sendPart` stores `{ number, bytes, sha256, md5 }`, replacing that number. `complete` joins parts 1 to n so the blob shows only then, resolving `"held"` if it was there. `abandon` removes the parts, `false` where it cannot (`removesParts: false`). |
+| `parts?` | Optional. Makes `putFile` resumable and adds `abandonUpload`. |
 | `remove(hash)` | `true` when removed, `false` when there was none. |
 | `share(hash, { expiresInS })` | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life. Set `shareResponseHeaders: true` to also get `contentType` and `contentDisposition`; without it a share asking for them fails `unsupported`. |
 | `uploadLink(hash, { size, expiresInS })` | Optional. A signed `PUT` link `{ url, method: "PUT", headers, expiresAt, expiresInS, limitedBy? }` for exactly `size` bytes; offer it only if the service can refuse another size, an overwrite and other bytes. Set `uploadMaxExpiresInS`. |
 
-`removeIf` takes one of two conditions. `{ notWrittenAfter }` keeps a blob with a later `modifiedAt` and returns `{ status: "kept", reason: "newer" }`. `{ unchangedSince }` keeps it as `"changed"` unless `modifiedAt`, `etag` and `generation` all equal the blob's current identity. An absent blob is `"missing"`. Make the check and the delete one atomic step where the backend can. Give each write a `generation` or `etag` if two writes can share a timestamp. The package does not export its own comparison, so write it in the adapter. A caller's `put` or `putStream` may pass `refresh: true` in `options`: a backend with `removeIf` should then make a held blob's write time current, or document that its puts always do.
+### Backend implementation details
 
-Every method also gets a trailing `options` with the caller's `signal` (`putStream` gets `{ size, signal }`, `share` gets `{ expiresInS, signal }`, plus `contentType` and `contentDisposition` with `shareResponseHeaders`, and `uploadLink` gets `{ size, expiresInS, signal }`). Ignoring it is safe: the store rejects an aborted call with the signal's reason itself and errors the stream `source()` hands you, so a conforming backend never commits an aborted write, and adapters written for 1.1 work unchanged. Read `options.signal` to stop work early, such as passing it to a client.
+- [Trailing options and cancellation](references/options.md) — read when passing the caller's `signal` to a client or handling an aborted write.
+- [Resumable uploads](references/parts.md) — read when implementing `parts` for `putFile` and `abandonUpload`.
+- [Conditional deletion](references/remove-if.md) — read when adding `listEntries` and `removeIf` or refreshing a held blob.
 
 The store validates hashes, computes them on `put`, verifies every read and strips credentials from URIs. Do not repeat that work.
 
@@ -124,13 +126,36 @@ Keep secrets and signed URLs out of `message` and `details`.
 
 ## 5. Prove it
 
-`runStoreSuite` also checks `stat` sizes, `not_found` for an absent blob, and any `size` that `listEntries` gives.
+### Set up the store
 
-Run `runStoreSuite` in the project's own tests, as above, against an empty store it may write to. It needs no test framework. Assert `report.passed`, and print the failed checks' `name` and `error` when it is false.
+Run `runStoreSuite` in the project's own tests, as above, against an empty store it may write to. It needs no test framework. Pass `credentialSources` or `fetch` when the adapter needs them.
 
-Read `report.skipped` as well, since a skipped check proves nothing. The suite stores about 1,000 small blobs and one of 12 MiB, and removes them at the end if the store can remove. Pass `place`, which writes raw bytes under a hash past the store; without it the suite cannot plant wrong bytes to see them caught, and cannot seed a read-only store. With `removeIf`, `place` must overwrite an existing blob and change its write time, `etag` or `generation` even when the bytes are the same: the suite expects `removeIf` to answer `changed` after it. Pass `credentialSources` or `fetch` when the adapter needs them. The suite also checks cancellation: an aborted signal rejects with its reason, an aborted `putStream` leaves nothing under the key, an aborted `getStream` or list ends with the reason, and an aborted `getFile` leaves the target untouched.
+The suite stores about 1,000 small blobs and one of 12 MiB. It removes them at the end if the store can remove.
 
-If a check fails, fix the adapter:
+### Seed blobs with `place`
+
+Pass `place` to write raw bytes under a hash directly to the backend. Without it the suite cannot plant wrong bytes to see them caught or seed a read-only store.
+
+With `removeIf`, `place` must overwrite an existing blob and change its write time, `etag` or `generation` even when the bytes are the same. The suite expects `removeIf` to answer `changed` after that write.
+
+### Read the report
+
+Assert `report.passed`. When it is false, print each failed check's `name` and `error`.
+
+Read `report.skipped` as well. A skipped check proves nothing.
+
+### Sizes and missing blobs
+
+The suite checks `stat` sizes, any `size` that `listEntries` gives and `not_found` for an absent blob.
+
+### Cancellation checks
+
+- An aborted call rejects with the signal's reason.
+- An aborted `putStream` leaves nothing under the key.
+- An aborted `getStream` or list ends with the signal's reason.
+- An aborted `getFile` leaves the target untouched.
+
+### Fix a failing adapter
 
 | Failing check | Usual cause |
 | --- | --- |
