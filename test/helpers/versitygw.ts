@@ -179,7 +179,7 @@ export async function startVersityGateway(): Promise<VersityGateway> {
     await cleanup(root, sidecar, versions, exe);
   };
 
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + 60_000;
   for (;;) {
     if (exited) {
       await cleanup(root, sidecar, versions, exe);
@@ -191,7 +191,7 @@ export async function startVersityGateway(): Promise<VersityGateway> {
     } catch {
       if (Date.now() > deadline) {
         await stop();
-        throw new Error(`versitygw did not answer within 15 s\n${output}`);
+        throw new Error(`versitygw did not answer within 60 s\n${output}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }

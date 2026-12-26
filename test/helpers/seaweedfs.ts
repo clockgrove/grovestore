@@ -232,7 +232,7 @@ export async function startSeaweedFs(): Promise<SeaweedFs> {
     const body = (await assigned.json()) as { fid?: string };
     if (!body.fid) throw new Error("no volume yet");
   };
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + 60_000;
   for (;;) {
     if (exited) {
       await stop();
@@ -244,7 +244,7 @@ export async function startSeaweedFs(): Promise<SeaweedFs> {
     } catch {
       if (Date.now() > deadline) {
         await stop();
-        throw new Error(`seaweedfs did not answer within 15 s\n${output}`);
+        throw new Error(`seaweedfs did not answer within 60 s\n${output}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
