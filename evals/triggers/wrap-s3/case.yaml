@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: wrap-s3
+expected_outcome: |
+  Load grovestore-adapter without loading grovestore.
