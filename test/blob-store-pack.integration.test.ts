@@ -84,8 +84,13 @@ test("the packed package has only optional vendor peers with caret ranges, no ru
       names.filter((name) => name.endsWith("binding.gyp") || name.endsWith(".node")),
       [],
     );
-    const fixed = ["package/LICENSE", "package/README.md", "package/package.json"];
-    assert.deepEqual(names.filter((name) => !name.startsWith("package/dist/")).sort(), fixed);
+    const skills = (await readdir("skills", { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile())
+      .map((entry) => `package/${join(entry.parentPath, entry.name).replaceAll("\\", "/")}`);
+    assert.deepEqual(
+      names.filter((name) => !name.startsWith("package/dist/")).sort(),
+      ["package/LICENSE", "package/README.md", "package/package.json", ...skills].sort(),
+    );
     assert.ok(names.includes("package/dist/index.js"));
     assert.ok(names.includes("package/dist/index.d.ts"));
     const agentEntries = ["./ai-sdk", "./openai-agents", "./claude-agent-sdk"];
