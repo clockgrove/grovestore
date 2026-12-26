@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  CreateBucketCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { azAdapter } from "../src/blob-store-az.ts";
 import { s3Adapter } from "../src/blob-store-s3.ts";
 import { type BlobStore, openFiles, StoreRegistry } from "../src/core.ts";
 import { startAzurite } from "./helpers/azurite.ts";
-import { startVersityGateway } from "./helpers/versitygw.ts";
+import { seaweedfsUnavailable, startSeaweedFs } from "./helpers/seaweedfs.ts";
 
 const names = [
   "my file.txt",
@@ -50,6 +55,9 @@ async function checkFiles(
 }
 
 test("Azure and S3 preserve literal file names through import and download and decode store prefixes once", async (t) => {
+  const unavailable = seaweedfsUnavailable();
+  if (unavailable) return t.skip(unavailable);
+
   const azure = await startAzurite();
   t.after(() => azure.stop());
   const az = new StoreRegistry({ builtIns: false })
@@ -58,20 +66,20 @@ test("Azure and S3 preserve literal file names through import and download and d
       name: "azurite-key",
       resolve: async () => ({ kind: "accountKey", accountKey: azure.accountKey }),
     });
-  const gateway = await startVersityGateway();
-  t.after(() => gateway.stop());
+  const server = await startSeaweedFs();
+  t.after(() => server.stop());
   const client = new S3Client({
-    endpoint: gateway.endpoint,
+    endpoint: server.endpoint,
     region: "us-east-1",
     forcePathStyle: true,
-    credentials: { accessKeyId: gateway.accessKey, secretAccessKey: gateway.secretKey },
+    credentials: { accessKeyId: server.accessKey, secretAccessKey: server.secretKey },
   });
   t.after(() => client.destroy());
   const s3 = new StoreRegistry({ builtIns: false })
     .registerAdapter(s3Adapter)
     .registerCredentialSource({
-      name: "versitygw-key",
-      resolve: async () => ({ kind: "key", id: gateway.accessKey, secret: gateway.secretKey }),
+      name: "seaweedfs-key",
+      resolve: async () => ({ kind: "key", id: server.accessKey, secret: server.secretKey }),
     });
 
   for (const [bucket, encoded, prefix] of [
@@ -90,12 +98,12 @@ test("Azure and S3 preserve literal file names through import and download and d
       (await container.getBlockBlobClient(key).downloadToBuffer()).toString(),
     );
 
-    await gateway.bucket(bucket);
+    await client.send(new CreateBucketCommand({ Bucket: bucket }));
     for (const name of names) {
       await client.send(new PutObjectCommand({ Bucket: bucket, Key: name, Body: name }));
     }
     const s3Store = await s3.open(
-      `s3://${bucket}/${encoded}?endpoint=${encodeURIComponent(gateway.endpoint)}&region=us-east-1&forcePathStyle=true`,
+      `s3://${bucket}/${encoded}?endpoint=${encodeURIComponent(server.endpoint)}&region=us-east-1&forcePathStyle=true`,
     );
     await checkFiles(s3Store, prefix, async (key) => {
       const result = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
