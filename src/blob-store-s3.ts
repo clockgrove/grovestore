@@ -1547,6 +1547,7 @@ async function openBackend(
         yield { hash, identity: writeIdentity(item, "list"), size: item.Size };
       }
     },
+    writeIdentity: (hash, options) => currentIdentity(hash, options?.signal),
     async removeIf(hash, condition, { signal } = {}) {
       const identity = await currentIdentity(hash, signal);
       if (!identity) return { status: "kept", reason: "missing" };

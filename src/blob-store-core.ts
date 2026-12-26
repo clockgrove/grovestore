@@ -485,6 +485,8 @@ export interface StoreBackend {
   resumesList?: boolean;
   /** Resumable uploads; without it putFile refuses onResumeToken and resume with unsupported. */
   parts?: PartUpload;
+  /** Read the identity removeIf compares, or undefined for a missing blob. Used by immediate named-file erasure. */
+  writeIdentity?(hash: string, options?: CallOptions): Promise<WriteIdentity | undefined>;
   /** Present when the adapter can keep records; openFiles needs it. */
   records?: RecordStore;
   /** Present when the adapter can read and copy objects beside its own; openFiles' importOriginals needs it. */
@@ -1484,7 +1486,8 @@ type Sender = (
 ) => Promise<void>;
 
 const senders = new WeakMap<object, Sender>();
-const recordStores = new WeakMap<object, RecordStore>();
+type FileRecords = RecordStore & Pick<StoreBackend, "writeIdentity">;
+const recordStores = new WeakMap<object, FileRecords>();
 const originalStores = new WeakMap<object, OriginalStore>();
 
 /** Internal, not exported by the package: the originals a store's backend can read and copy, when it can. */
@@ -1501,7 +1504,7 @@ function checkOriginalKey(key: unknown, what: string, allowEmpty: boolean): void
 }
 
 /** Internal, not exported by the package: the records a store's backend keeps, when it keeps any. */
-export function recordsOf(store: object): RecordStore | undefined {
+export function recordsOf(store: object): FileRecords | undefined {
   return recordStores.get(store);
 }
 
@@ -2736,7 +2739,16 @@ function wrapBackendAsStore(
   }
   const records = backend.records;
   if (records) {
+    const lookup = backend.writeIdentity;
     recordStores.set(store, {
+      writeIdentity:
+        lookup &&
+        (async (hash, options) => {
+          const signal = options?.signal;
+          throwIfAborted(signal);
+          checkHash(hash);
+          return raceAbort(signal, () => guarded(() => lookup.call(backend, hash, { signal })));
+        }),
       ...(records.maxKeyLength === undefined ? {} : { maxKeyLength: records.maxKeyLength }),
       ...(records.tempPartLength === undefined ? {} : { tempPartLength: records.tempPartLength }),
       async put(key, bytes, options) {

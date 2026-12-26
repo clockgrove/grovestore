@@ -103,6 +103,7 @@ describe("files requests", () => {
     ]);
     assert.deepEqual(small.erase, [
       "records.get",
+      "writeIdentity",
       "records.put",
       "records.remove",
       "records.remove",

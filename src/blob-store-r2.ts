@@ -375,6 +375,10 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
     },
     listEntries: entries,
     remove,
+    async writeIdentity(hash, options) {
+      const object = await present(hash, "stat", options?.signal);
+      return object ? identityOf(object) : undefined;
+    },
     async removeIf(hash, condition: RemoveCondition, options): Promise<RemoveResult> {
       const signal = options?.signal;
       const key = keyOf(hash);

@@ -231,6 +231,11 @@ function openMemory(): StoreBackend {
         if (blob) yield { hash, identity: { ...blob.identity }, size: blob.bytes.length };
       }
     },
+    async writeIdentity(hash, options) {
+      options?.signal?.throwIfAborted();
+      const blob = blobs.get(hash);
+      return blob && { ...blob.identity };
+    },
     async removeIf(hash, condition, options) {
       options?.signal?.throwIfAborted();
       const blob = blobs.get(hash);
