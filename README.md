@@ -322,7 +322,7 @@ Three skills teach coding agents to use GroveStore well:
 - [`grovestore-adapter`](skills/grovestore-adapter/SKILL.md): write a backend and prove it with the conformance suite.
 - [`grovestore-git-lfs`](skills/grovestore-git-lfs/SKILL.md): move a repository's Git LFS media to your own store.
 
-In Claude Code, run `/plugin install grovestore --marketplace clockgrove/grovestore`. For any agent that reads the [Agent Skills](https://agentskills.io) format, copy the folders from `skills/` to where it looks for skills.
+In Claude Code, run `/plugin install grovestore --marketplace clockgrove/grovestore`. The package also carries the skills for the version you installed, in `node_modules/@clockgrove/grovestore/skills`. For any agent that reads the [Agent Skills](https://agentskills.io) format, copy the folders from there to where it looks for skills.
 
 ## Status
 
