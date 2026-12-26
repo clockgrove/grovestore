@@ -2,6 +2,10 @@
 
 Implement `listEntries` and `removeIf` together. Make the check and the delete one atomic step where the backend can. Write the comparison in the adapter because the package does not export its own.
 
+## Look up one write
+
+The optional `writeIdentity(hash, options?)` method returns the same `WriteIdentity` that `removeIf` compares, or `undefined` if the blob is absent. With `keepWrittenWithinMs: 0`, `erase` uses this identity as `unchangedSince` to protect a later write. Without the method, `erase` searches `listEntries` for the hash.
+
 ## Check the condition
 
 An absent blob is `"missing"`. For a present blob, `removeIf(hash, condition)` takes one of two conditions.

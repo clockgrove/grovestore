@@ -70,7 +70,7 @@ console.log(failed.length, report.passed); // 0 true
 | `getRange?(hash, { offset, length? })` | Return `{ stream, start }`; `start` is where the stream begins (at most `offset`, `0` for a whole blob). Empty stream at or past the end. `not_found` when absent. The store trims it and does not verify it. |
 | `list(options?)` | Hashes only. Page through all of them and skip other files. To let callers resume, honour `options.after` (yield only hashes greater than it, ascending) and set `resumesList: true`; the store then reports `operations.list.resumes` and rejects an invalid `after`. Without it `after` fails `unsupported`. |
 | `stat(hash)` | Optional. `{ size, modifiedAt? }` from metadata, without reading the blob; `not_found` when absent. Without it the store reads the whole blob to count its bytes and gives no `modifiedAt`. `size` must be a non-negative integer. |
-| `listEntries(options?)`, `removeIf(hash, condition)` | Hashes with write times, and a delete guarded by one. Add both or neither. `listEntries` honours `after` like `list`. |
+| `listEntries(options?)`, `removeIf(hash, condition)`, optional `writeIdentity(hash, options?)` | Implement `listEntries` and `removeIf` together. `listEntries` honours `after` like `list`. `writeIdentity` returns the identity `removeIf` compares, or `undefined` for an absent blob. |
 | `parts?` | Optional. Makes `putFile` resumable and adds `abandonUpload`. |
 | `remove(hash)` | `true` when removed, `false` when there was none. |
 | `share(hash, { expiresInS })` | A time-limited link; `not_found` when absent. Set `shareMaxExpiresInS` to the longest life. Set `shareResponseHeaders: true` to also get `contentType` and `contentDisposition`; without it a share asking for them fails `unsupported`. |
@@ -80,7 +80,7 @@ console.log(failed.length, report.passed); // 0 true
 
 - [Trailing options and cancellation](references/options.md) — read when passing the caller's `signal` to a client or handling an aborted write.
 - [Resumable uploads](references/parts.md) — read when implementing `parts` for `putFile` and `abandonUpload`.
-- [Conditional deletion](references/remove-if.md) — read when adding `listEntries` and `removeIf` or refreshing a held blob.
+- [Conditional deletion](references/remove-if.md) — read when adding `listEntries`, `removeIf` or `writeIdentity`, or refreshing a held blob.
 
 The store validates hashes, computes them on `put`, verifies every read and strips credentials from URIs. Do not repeat that work.
 
