@@ -1,7 +1,7 @@
 ---
 
 type: llm
-focus: trace
+focus: { source: file, path: package.json }
 weight: 1
 ---
 

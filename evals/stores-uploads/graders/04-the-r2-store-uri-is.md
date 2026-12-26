@@ -1,7 +1,7 @@
 ---
 
 type: llm
-focus: trace
+focus: { source: file, path: src/files.ts }
 weight: 1
 ---
 
