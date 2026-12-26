@@ -26,14 +26,67 @@ env:
   COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" # Corepack fetches package.json's pnpm without asking
 
 jobs:
+  # If main's workflows change during testing or approval, GitHub may refuse to tag the
+  # older commit with GITHUB_TOKEN. Reserve it first so a refusal always precedes npm.
+  # Keep the tag across failures for reruns. Only an unpublished workflow reservation can
+  # move on a later dispatch, and the lease protects a concurrent change to the ref.
+  reserve-tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      oid: ${{ steps.reserve.outputs.oid }}
+    steps:
+      - name: Check out the dispatch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Reserve the unpublished version
+        id: reserve
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a stable version"; exit 1; }
+          jq -e --arg version "$VERSION" '.version == $version' package.json >/dev/null
+          name=$(jq -r '.name | sub("/"; "%2f")' package.json)
+          curl -fsS "https://registry.npmjs.org/$name" |
+            jq -e --arg version "$VERSION" '.versions | type == "object" and (has($version) | not)' >/dev/null
+
+          tag="v$VERSION"
+          ref="refs/tags/$tag"
+          marker="Reserved by release.yml for $tag"
+          remote=$(git ls-remote --refs origin "$ref")
+          old=${remote%%[[:space:]]*}
+          if [[ -n "$old" ]]; then
+            git fetch --no-tags --depth=1 origin "+$ref:$ref"
+            test "$(git rev-parse "$ref")" = "$old"
+            if [[ $(git rev-parse "$ref^{commit}") == "$GITHUB_SHA" ]]; then
+              echo "oid=$old" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            [[ $(git cat-file -t "$old") == tag && $(git tag -l --format='%(subject)' "$tag") == "$marker" ]] ||
+              { echo "Refusing to move an unrelated tag"; exit 1; }
+            status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+            [[ "$status" == 404 ]] || { echo "Cannot confirm absence of a release ($status)"; exit 1; }
+          fi
+          git -c "user.name=github-actions[bot]" \
+            -c "user.email=41898282+github-actions[bot]@users.noreply.github.com" \
+            tag -f -a "$tag" "$GITHUB_SHA" -m "$marker"
+          git push --force-with-lease="$ref:$old" origin "$ref:$ref"
+          echo "oid=$(git rev-parse "$ref")" >> "$GITHUB_OUTPUT"
+
   # The whole suite on Linux, macOS and Windows, which a change does not run (release-suite.yml).
   release-suite:
-    if: github.ref == 'refs/heads/main'
+    needs: reserve-tag
     uses: ./.github/workflows/release-suite.yml
     secrets: inherit # the R2_* secrets for the live R2 test
 
   pack:
-    if: github.ref == 'refs/heads/main'
+    needs: reserve-tag
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -151,7 +204,7 @@ jobs:
         run: node scripts/verify-tarball.ts "$PWD/out/$TARBALL"
 
   publish:
-    needs: [pack, verify, release-suite]
+    needs: [reserve-tag, pack, verify, release-suite]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment: npm-release
@@ -172,6 +225,15 @@ jobs:
           name: grovestore-tarball
           path: out
 
+      - name: Verify the reservation after approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ inputs.version }}
+          EXPECTED: ${{ needs.reserve-tag.outputs.oid }}
+        run: |
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+          test "$actual" = "$EXPECTED"
+
       # Trusted publishing: the package on npmjs.com trusts this repository's release.yml in the
       # npm-release environment, so npm takes the run's OIDC token (npm 11.5.1 or later) and adds
       # provenance. No npm token is stored.
@@ -190,10 +252,10 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
-      contents: write # creates the release and, for a release run by hand, its tag
+      contents: write # creates the release for the reserved tag
     steps:
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ inputs.version }}
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "${TAG#v}" --generate-notes --latest
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "${TAG#v}" --generate-notes --latest
