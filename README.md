@@ -1,3 +1,5 @@
+<img src="https://media.githubusercontent.com/media/clockgrove/grovestore/main/docs/img/icon.png" alt="GroveStore logo: a squirrel hugging an acorn" width="120">
+
 # GroveStore
 
 [![npm](https://img.shields.io/npm/v/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
