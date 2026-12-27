@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test } from "node:test";
-import { API } from "typescript/unstable/sync";
+import { API } from "typescript/sync";
 import * as groveStore from "../src/index.ts";
 
 test("the reference pages list exactly the runtime and type exports of src/index.ts", async () => {
@@ -23,7 +23,7 @@ test("the reference pages list exactly the runtime and type exports of src/index
   const api = new API();
   try {
     const config = resolve(import.meta.dirname, "../tsconfig.json");
-    const project = api.updateSnapshot({ openProjects: [config] }).getProject(config);
+    const project = api.createSnapshot({ openProjects: [config] }).getConfiguredProject(config);
     assert.ok(project);
     const entry = project.program.getSourceFile(resolve(import.meta.dirname, "../src/index.ts"));
     assert.ok(entry);
