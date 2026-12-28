@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,9 +11,9 @@ import {
   StoreRegistry,
 } from "../src/blob-store.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
+import { expectedHash as sha } from "./helpers/store-fixture.ts";
 
 const enc = new TextEncoder();
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
 const stream = (bytes: Uint8Array, failAfter?: number, error: unknown = new Error("cut")) => {

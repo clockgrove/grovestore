@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -17,6 +16,11 @@ import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { assertFlatMemory, measureRoundTrip, SIZES } from "./helpers/memory.ts";
 import { startVersityGateway, type VersityGateway } from "./helpers/versitygw.ts";
+import {
+  expectedHash as sha256Of,
+  uploadBytes as resumeData,
+  pausedToken,
+} from "./helpers/store-fixture.ts";
 
 let gateway: VersityGateway;
 let client: S3Client;
@@ -178,14 +182,6 @@ test("versitygw enforces the ETag when a write lands between LIST and DELETE", a
   assert.deepEqual(await store.get(hash), bytes);
 });
 
-function resumeData(length: number, seed: number): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
-
-const sha256Of = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
 test("a paused resumable upload continues in a new store with only the missing parts, over the wire", async () => {
   const MIB = 1024 * 1024;
   const Bucket = "resume";
@@ -219,17 +215,7 @@ test("a paused resumable upload continues in a new store with only the missing p
       sent.length = 0;
       pauseAfter = 1;
       controller = new AbortController();
-      let token = "";
-      await assert.rejects(
-        (await open()).putFile(path, {
-          partSize: 5 * MIB,
-          signal: controller.signal,
-          onResumeToken: (value) => {
-            token = value;
-          },
-        }),
-        /paused/,
-      );
+      const token = await pausedToken(await open(), path, 5 * MIB, controller.signal);
       pauseAfter = 0;
       assert.deepEqual(sent, [1]);
       JSON.parse(token);

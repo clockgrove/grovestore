@@ -1,26 +1,19 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { after, before, test } from "node:test";
 import { type BlobStore, type CredentialSource, StoreRegistry } from "../src/blob-store.ts";
 import { createS3Adapter, s3Adapter } from "../src/blob-store-s3.ts";
 import { createS3Stub, type S3Profile } from "./helpers/s3-stub.ts";
 import { startVersityGateway, type VersityGateway } from "./helpers/versitygw.ts";
+import { expectedHash as sha, uploadBytes as data } from "./helpers/store-fixture.ts";
 
 const KEY_ID = "AKIASTUBKEYID0123456";
 const SECRET = "stub/Secret+Key/0123456789";
 const PROFILES: S3Profile[] = ["aws", "r2"];
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const keySource = (id: string, secret: string, expiresAt?: Date): CredentialSource => ({
   name: "keys",
   resolve: async () => ({ kind: "key", id, secret, ...(expiresAt ? { expiresAt } : {}) }),
 });
-
-function data(length: number, seed: number): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
 
 async function uploadLinkFlow(
   t: { diagnostic(message: string): void },

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { Miniflare } from "miniflare";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { PACKAGE_DIR, packedWorkersGraph } from "./helpers/workers.ts";
+import { expectedHash as sha } from "./helpers/store-fixture.ts";
 
 const workerSource = `
 import { StoreError, isStoreError, openBlobStore } from "./${PACKAGE_DIR}/dist/core.js";
@@ -151,7 +151,6 @@ test("the Workers entry loads without Node's file modules and serves a custom ad
 
     const bytes = Buffer.from("hello workers");
     const streamed = Buffer.from("streamed bytes");
-    const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
     const { s3: _s3, ...rest } = result;
     assert.deepEqual(rest, {
       hash: sha(bytes),

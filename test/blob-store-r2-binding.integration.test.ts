@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { after, before, mock, test } from "node:test";
 import { Miniflare } from "miniflare";
 import { type CredentialSource, StoreRegistry } from "../src/blob-store.ts";
@@ -8,6 +7,7 @@ import { createR2Adapter, type R2BucketBinding } from "../src/blob-store-r2.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { createS3Stub } from "./helpers/s3-stub.ts";
+import { expectedHash as sha } from "./helpers/store-fixture.ts";
 
 let mf: Miniflare;
 let bucket: R2BucketBinding;
@@ -42,7 +42,6 @@ after(async () => {
   await mf.dispose();
 });
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const text = (s: string) => new TextEncoder().encode(s);
 const streamOf = (bytes: Uint8Array) => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();

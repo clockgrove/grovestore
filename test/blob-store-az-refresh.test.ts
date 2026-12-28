@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { CredentialAnswer } from "../src/blob-store.ts";
 import { openBlobStore } from "../src/blob-store.ts";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import { azStub } from "./helpers/az-stub.ts";
+import { expectedHash as hashOf } from "./helpers/store-fixture.ts";
 
 const key: CredentialAnswer = {
   kind: "accountKey",
@@ -23,7 +23,6 @@ const open = (stub: Awaited<ReturnType<typeof azStub>>) =>
       },
     ],
   });
-const hashOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const extra = () => ({
   metadata: { owner: "bob" },
   contentType: "text/plain",
