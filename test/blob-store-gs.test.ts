@@ -2,7 +2,7 @@ import { googleAccount, googleSource as source } from "./helpers/store-fixture.t
 import assert from "node:assert/strict";
 import { createHash, createPublicKey } from "node:crypto";
 import { createServer } from "node:http";
-import { connect } from "node:net";
+import { tunnel } from "./helpers/gs-proxy.ts";
 import { once } from "node:events";
 import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
@@ -381,42 +381,6 @@ test("gs succeeds when the abort lands after the final request committed", async
   assert.equal(stats.deleted, 0);
   assert.equal(await store.has(sha256Hex(bytes)), true);
 });
-
-async function tunnel(t: TestContext) {
-  const seen: string[] = [];
-  const proxy = createServer();
-  proxy.on("connect", (req, socket, head) => {
-    seen.push(req.url ?? "");
-    const [host, port] = (req.url ?? "").split(":");
-    const upstream = connect(Number(port), host, () => {
-      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      upstream.write(head);
-      upstream.pipe(socket);
-      socket.pipe(upstream);
-    });
-    upstream.on("error", () => socket.destroy());
-    socket.on("error", () => upstream.destroy());
-  });
-  proxy.listen(0, "127.0.0.1");
-  await once(proxy, "listening");
-  t.after(async () => {
-    proxy.close();
-    proxy.closeAllConnections();
-    await once(proxy, "close");
-  });
-  const address = proxy.address();
-  if (!address || typeof address === "string") throw new Error("Missing address");
-  const saved = { ...process.env };
-  for (const name of Object.keys(process.env)) if (/proxy/i.test(name)) delete process.env[name];
-  process.env.HTTP_PROXY = "http://127.0.0.1:" + address.port;
-  t.after(() => {
-    for (const name of Object.keys(process.env)) if (/proxy/i.test(name)) delete process.env[name];
-    for (const [name, value] of Object.entries(saved)) {
-      if (/proxy/i.test(name) && value !== undefined) process.env[name] = value;
-    }
-  });
-  return seen;
-}
 
 test("gs sends SDK requests through the proxy agent, not through a custom fetch", async (t) => {
   const { adapter, stats } = await gsStub(t);
