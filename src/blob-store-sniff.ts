@@ -195,9 +195,9 @@ export const DETECTABLE_TYPES: ReadonlySet<string> = new Set([
   "font/otf",
 ]);
 
-/** A media type in lowercase without parameters or whitespace. */
+/** A media type in lowercase without parameters or surrounding whitespace. */
 export function normalType(type: string): string {
-  return (type.split(";")[0] ?? "").replace(/\s+/g, "").toLowerCase();
+  return (type.split(";")[0] ?? "").trim().toLowerCase();
 }
 
 const ALIASES: Record<string, string> = {
