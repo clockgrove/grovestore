@@ -12,11 +12,11 @@ import {
   entryFrom,
   entryWriteOptions,
   publishEntry,
-  NAME_KEY,
   openFiles,
   parseMarker,
   TID,
 } from "./blob-store-files.ts";
+import { NAME_KEY } from "./blob-store-files-names.ts";
 
 export interface SyncOptions extends CallOptions {
   /** Remove target entries and files the source lacks; default false. */

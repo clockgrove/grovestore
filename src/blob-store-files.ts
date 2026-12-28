@@ -39,6 +39,7 @@ import {
   invalid,
   listingPrefixes,
   MAX_NAME_LENGTH,
+  NAME_KEY,
 } from "./blob-store-files-names.ts";
 
 /** A stored file as its record tells it. */
@@ -179,7 +180,6 @@ function positive(value: unknown, what: string): void {
 }
 
 export const TID = /^[0-9a-z]{9}-[0-9a-z]{16}$/;
-export const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
 const HEX_BOUND = /^[0-9a-f]{0,64}$/;
 const DAY_MS = 86_400_000;
 const encoder = new TextEncoder();

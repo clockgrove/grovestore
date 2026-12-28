@@ -1,6 +1,8 @@
 import { StoreError } from "./blob-store-error.ts";
 
 export const MAX_NAME_LENGTH = 900;
+/** The key of a named entry: its encoded name, then its id. */
+export const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
 
 const encoder = new TextEncoder();
 // Each part is literal name data, so a leading U+FEFF belongs to the name.
@@ -78,6 +80,8 @@ export function checkName(name: unknown, maxLength: number | null = MAX_NAME_LEN
 }
 
 export function nameParts(name: string): string[] {
+  if (!name.isWellFormed() || name.includes("\0"))
+    throw invalid("A name holds a character that cannot be stored", "invalid");
   const parts = name.split("/");
   for (const part of parts) {
     if (part === "") throw invalid("A name has an empty part", "empty");
@@ -89,8 +93,6 @@ export function nameParts(name: string): string[] {
 function checkedEncoding(name: unknown, maxLength: number | null): string {
   if (typeof name !== "string" || name === "")
     throw invalid("A name is a non-empty string", "empty");
-  if (!name.isWellFormed() || name.includes("\0"))
-    throw invalid("A name holds a character that cannot be stored", "invalid");
   const parts = nameParts(name);
   const encoded = parts.map(encodePart);
   const joined = encoded.join("/");

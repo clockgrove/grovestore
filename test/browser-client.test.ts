@@ -105,6 +105,22 @@ describe("file client", () => {
     }
   });
 
+  it("refuses a name that cannot be stored before it sends a request", async () => {
+    const { client, calls } = await setup();
+    for (const name of ["a\ud800.txt", "a\0b"]) {
+      for (const run of [
+        () => client.upload(file(), { name }),
+        () => client.download(name),
+        () => client.remove(name),
+      ]) {
+        const error = await failure(run());
+        assert.equal(error.kind, "invalid_input");
+        assert.deepEqual(error.details, { reason: "invalid" });
+        assert.deepEqual(calls, []);
+      }
+    }
+  });
+
   it("preserves literal dots and percent escapes in accepted names", async () => {
     const { client } = await setup();
     const name = ".draft/.../%2e%2e/report..txt";
