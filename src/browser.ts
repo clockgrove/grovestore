@@ -1,4 +1,5 @@
 import { StoreError, STORE_ERROR_KINDS, type StoreErrorKind } from "./blob-store-error.ts";
+import { nameParts } from "./blob-store-files-names.ts";
 import {
   createSha256,
   DEFAULT_CHUNK_SIZE,
@@ -300,7 +301,7 @@ function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-const encodeName = (name: string) => name.split("/").map(encodeURIComponent).join("/");
+const encodeName = (name: string) => nameParts(name).map(encodeURIComponent).join("/");
 
 /** A client for the routes `serveStore` answers, with progress, hash checks and typed errors. */
 export function createFileClient(options: FileClientOptions): FileClient {
@@ -400,10 +401,10 @@ export function createFileClient(options: FileClientOptions): FileClient {
     const name = opts.name ?? (file as File).name;
     if (typeof name !== "string" || name === "")
       throw new StoreError("invalid_input", "An upload needs a name");
+    const url = `${base}/${encodeName(name)}`;
     const contentType = opts.contentType ?? (file.type === "" ? undefined : file.type);
     const size = file.size;
     const digest = await hash(file, { signal, onProgress });
-    const url = `${base}/${encodeName(name)}`;
     const finish = (entry: RemoteFileEntry, skipped: boolean): UploadResult => {
       if (entry.hash !== digest && entry.encoding === undefined)
         throw new StoreError("hash_mismatch", "The server recorded different bytes", {
