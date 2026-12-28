@@ -5,26 +5,31 @@ import { pathToFileURL } from "node:url";
 import { type BlobStore, openBlobStore, openFiles, withRules } from "../src/index.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
-async function readStream(state: string) {
+function source(state: string) {
   if (state === "consumed Request body") {
     const request = new Request("https://example.com", { method: "POST", body: "AAABBB" });
-    await request.text();
     assert.ok(request.body);
     return request.body;
   }
 
-  const stream = new ReadableStream<Uint8Array>({
+  return new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(new TextEncoder().encode("AAA"));
       controller.enqueue(new TextEncoder().encode("BBB"));
       controller.close();
     },
   });
+}
+
+async function readStream(state: string) {
+  const stream = source(state);
   const reader = stream.getReader();
-  await reader.read();
-  if (state === "fully read stream") {
+  if (state === "half-read stream") {
     await reader.read();
-    assert.equal((await reader.read()).done, true);
+  } else {
+    while (!(await reader.read()).done) {
+      // Drain the stream, then release the lock so only the prior read disqualifies it.
+    }
   }
   reader.releaseLock();
   return stream;
