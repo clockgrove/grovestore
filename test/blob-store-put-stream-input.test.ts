@@ -18,14 +18,14 @@ async function fileStore(t: TestContext, rules: boolean) {
 
 for (const rules of [false, true]) {
   const label = rules ? "with content rules" : "without content rules";
-  test(`putStream rejects invalid arguments before reading ${label}`, async (t) => {
-    const store = await fileStore(t, rules);
-    for (const [key, size] of [
-      [hash.toUpperCase(), 1],
-      [hash.slice(1), 1],
-      ["g".repeat(64), 1],
-      [hash, "1"],
-    ] as const) {
+  for (const [argument, key, size] of [
+    ["uppercase hash", hash.toUpperCase(), 1],
+    ["short hash", hash.slice(1), 1],
+    ["non-hex hash", "g".repeat(64), 1],
+    ["string size", hash, "1"],
+  ] as const) {
+    test(`putStream rejects invalid arguments before reading ${label} (${argument})`, async (t) => {
+      const store = await fileStore(t, rules);
       let pulls = 0;
       const stream = new ReadableStream<Uint8Array>(
         {
@@ -39,7 +39,11 @@ for (const rules of [false, true]) {
       );
       await assert.rejects(store.putStream(key, stream, { size: size as number }), invalid);
       assert.equal(pulls, 0);
-    }
+    });
+  }
+
+  test(`putStream rejects invalid arguments ${label} (bytes instead of a stream)`, async (t) => {
+    const store = await fileStore(t, rules);
     await assert.rejects(store.putStream(hash, bytes as never, { size: 1 }), invalid);
     assert.equal(await store.has(hash), false);
   });
