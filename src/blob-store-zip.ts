@@ -1,4 +1,5 @@
 import { StoreError } from "./blob-store-core.ts";
+import { iteratorOf } from "./blob-store-inputs.ts";
 
 const invalid = (message: string, reason: string, extra: Record<string, unknown> = {}) =>
   new StoreError("invalid_input", message, { details: { reason, ...extra } });
@@ -121,17 +122,6 @@ const dosStamp = (date: Date): { time: number; day: number } => {
 };
 
 type Source = Iterable<ZipSourceEntry> | AsyncIterable<ZipSourceEntry>;
-
-function iteratorOf(entries: Source): AsyncIterator<ZipSourceEntry> | Iterator<ZipSourceEntry> {
-  if ((typeof entries !== "object" && typeof entries !== "function") || entries === null)
-    throw new StoreError("invalid_input", "entries must be an iterable or async iterable object");
-  const source = entries as Partial<AsyncIterable<ZipSourceEntry> & Iterable<ZipSourceEntry>>;
-  const asyncIterator = source[Symbol.asyncIterator];
-  if (typeof asyncIterator === "function") return asyncIterator.call(source);
-  const iterator = source[Symbol.iterator];
-  if (typeof iterator === "function") return iterator.call(source);
-  throw new StoreError("invalid_input", "entries must be an iterable or async iterable object");
-}
 
 interface CentralRecord {
   bytes: Uint8Array;

@@ -7,6 +7,7 @@ import {
   type RemoveResult,
   StoreError,
 } from "./blob-store-core.ts";
+import { iteratorOf } from "./blob-store-inputs.ts";
 
 /** How many calls a bulk call runs at once when no `concurrency` is given. */
 export const DEFAULT_BULK_CONCURRENCY = 8;
@@ -30,18 +31,6 @@ export interface BulkWorkOptions {
 }
 
 type Outcome<I, V> = BulkResult<I, V>;
-
-function iteratorOf<T>(inputs: BulkInputs<T>): AsyncIterator<T> | Iterator<T> {
-  // A string is an Iterable<string> too, but its characters are never meant as inputs.
-  if ((typeof inputs !== "object" && typeof inputs !== "function") || inputs === null)
-    throw new StoreError("invalid_input", "inputs must be an iterable or async iterable object");
-  const source = inputs as Partial<AsyncIterable<T> & Iterable<T>>;
-  const asyncIterator = source[Symbol.asyncIterator];
-  if (typeof asyncIterator === "function") return asyncIterator.call(source);
-  const iterator = source[Symbol.iterator];
-  if (typeof iterator === "function") return iterator.call(source);
-  throw new StoreError("invalid_input", "inputs must be an iterable or async iterable object");
-}
 
 /** Runs `work` over `inputs`, a bounded number at a time, and yields one result per input in completion order. Inputs are pulled only as slots free up. */
 export async function* runMany<I, V>(
