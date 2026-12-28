@@ -33,6 +33,7 @@ export async function azStub(
     commits: 0,
     forbidden: false,
     authenticationErrorDetail: "",
+    onBlock: undefined as ((authorization: string) => boolean) | undefined,
     onCommit: undefined as ((authorization: string) => boolean) | undefined,
     auth: "",
     sig: "",
@@ -246,6 +247,7 @@ export async function azStub(
       if (request.method === "PUT") {
         const body = typeof request.body === "function" ? request.body() : request.body;
         if (url.searchParams.get("comp") === "block") {
+          if (state.onBlock?.(state.auth)) return fail(401, "ExpiredAuthenticationToken");
           const parts: Buffer[] = [];
           if (body instanceof Uint8Array) parts.push(Buffer.from(body));
           else for await (const part of body as AsyncIterable<Buffer>) parts.push(part);
