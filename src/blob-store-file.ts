@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream, realpathSync } from "node:fs";
 import {
   access,
+  chmod,
   copyFile,
   lstat,
   mkdir,
@@ -711,6 +712,8 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         await makeFolder(signal);
         await sweep(temp, signal);
         await copyFile(path, temp, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+        // copyFile inherits the Windows read-only attribute, but flushing needs write access.
+        if (process.platform === "win32") await chmod(temp, 0o600);
         signal?.throwIfAborted();
         const after = await current();
         if (!after || !sameIdentity(after, expected)) {

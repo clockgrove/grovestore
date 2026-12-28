@@ -48,13 +48,27 @@ async function setup(t: TestContext, interrupt?: (step: string) => void) {
       kinds.push(result.kind);
     return kinds;
   }
-  return { store, files, run, steps };
+  return { dir, store, files, run, steps };
 }
 
 test("import flushes the copied file before rename and entry", async (t) => {
   const { run, steps } = await setup(t);
   assert.deepEqual(await run(), ["imported"]);
   assert.deepEqual(steps, ["flush", "rename", "entry"]);
+});
+
+test("Windows imports a read-only original without changing it", async (t) => {
+  const { dir, run, steps } = await setup(t);
+  const original = join(dir, "original");
+  await fsp.chmod(original, 0o444);
+  const { mode } = await fsp.stat(original);
+  t.mock.property(process, "platform", "win32");
+
+  assert.deepEqual(await run(), ["imported"]);
+  assert.deepEqual(steps, ["flush", "rename", "entry"]);
+  assert.equal((await fsp.stat(original)).mode, mode);
+  assert.equal(await fsp.readFile(original, "utf8"), body);
+  assert.equal(await fsp.readFile(join(dir, "sha256", hash), "utf8"), body);
 });
 
 for (const method of ["put", "putStream"]) {
