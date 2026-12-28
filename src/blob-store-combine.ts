@@ -328,9 +328,8 @@ export function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapt
               new TransformStream<Uint8Array, Uint8Array>({
                 async transform(chunk, controller) {
                   written += chunk.byteLength;
-                  if (written > size)
-                    throw new StoreError("hash_mismatch", "The stream exceeds its size");
-                  await file.write(chunk);
+                  // Bound the file, but let the verifier see the full hash and byte count.
+                  if (written <= size) await file.write(chunk);
                   controller.enqueue(chunk);
                 },
                 flush: () => file.close(),

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createFallbackAdapter, type FallbackStoreOptions } from "../src/blob-store-combine.ts";
+import { localFiles } from "../src/blob-store-local.ts";
+import { blockHash, CEILING, generatedStream, SIZES } from "./helpers/memory.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { isRuleError, withRules } from "../src/blob-store-rules.ts";
 import { memoryAdapter } from "../src/blob-store-memory.ts";
@@ -67,6 +69,76 @@ async function collect<T>(items: AsyncIterable<T> | undefined): Promise<T[]> {
 const unavailable: Fault = () => "unavailable";
 
 describe("fallback store", () => {
+  it("keeps an accepted fallback stream below the memory ceiling", async () => {
+    const main = (await child()).store;
+    const copy = (await child()).store;
+    const store = await combine([main, copy], { write: "all" });
+    const size = SIZES[0];
+    const hash = blockHash(size);
+    const used = () => {
+      const { heapUsed, arrayBuffers } = process.memoryUsage();
+      return heapUsed + arrayBuffers;
+    };
+    const baseline = used();
+    let peak = baseline;
+    const source = generatedStream(size).pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          peak = Math.max(peak, used());
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    assert.equal(await store.putStream(hash, source, { size }), hash);
+    assert.ok(peak - baseline < CEILING, `upload retained ${peak - baseline} bytes`);
+    for (const child of [main, copy]) assert.equal((await child.stat(hash)).size, size);
+  });
+
+  for (const operation of ["write", "close"] as const) {
+    it(`reports fallback replay disk errors during ${operation}`, async (t) => {
+      const store = await combine([await openBlobStore("memory:"), await openBlobStore("memory:")]);
+      const create = localFiles.createTemp;
+      assert.ok(create);
+      t.mock.method(localFiles, "createTemp", async (dir: string) => {
+        const file = await create(dir);
+        return {
+          ...file,
+          async [operation]() {
+            if (operation === "close") await file.close();
+            throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+          },
+        };
+      });
+      const bytes = enc("upload");
+      await assert.rejects(
+        store.putStream(sha(bytes), new Blob([bytes]).stream(), { size: bytes.length }),
+        {
+          kind: "unavailable",
+          details: { operation: "put", tempDir: localFiles.tempDir?.(), code: "ENOSPC" },
+        },
+      );
+    });
+  }
+
+  it("reports complete fallback mismatch details for an oversized stream", async () => {
+    const store = await combine([await openBlobStore("memory:"), await openBlobStore("memory:")]);
+    const bytes = new Uint8Array(400_000);
+    const size = 100_000;
+    const hash = sha(bytes.subarray(0, size));
+    let offset = 0;
+    const source = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(bytes.subarray(offset, offset + 50_000));
+        offset += 50_000;
+        if (offset === bytes.length) controller.close();
+      },
+    });
+    await assert.rejects(store.putStream(hash, source, { size }), {
+      kind: "hash_mismatch",
+      details: { hash, actual: sha(bytes), size, actualSize: bytes.length },
+    });
+  });
+
   for (const write of ["all", "first"] as const) {
     for (const input of ["bytes", "File", "putFile", "stream", "putStream"] as const) {
       it(`refused fallback writes leave no copy for ${input} with write ${write}`, async () => {
