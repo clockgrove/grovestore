@@ -22,28 +22,6 @@ const describeReport = (report: StoreSuiteReport) =>
 const statusOf = (report: StoreSuiteReport, name: string) =>
   report.checks.find((c) => c.name === name)?.status;
 
-test("the store suite passes the file adapter", async (t) => {
-  const dir = await tempDir("suite-file");
-  try {
-    const report = await runStoreSuite({
-      adapter: fileAdapter,
-      uri: pathToFileURL(dir).href,
-      place: async (hash, bytes) => {
-        await mkdir(join(dir, "sha256"), { recursive: true });
-        await writeFile(join(dir, "sha256", hash), bytes);
-      },
-    });
-    assert.equal(report.passed, true, describeReport(report));
-    assert.equal(statusOf(report, "wrong bytes"), "passed");
-    assert.equal(statusOf(report, "list"), "passed");
-    assert.equal(statusOf(report, "remove"), "passed");
-    assert.deepEqual(report.skipped, ["put unsupported", "share", "upload link"]);
-    t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
-  } finally {
-    await cleanup(dir);
-  }
-});
-
 test("the store suite passes the https adapter against a stubbed server", async (t) => {
   const blobs = new Map<string, Uint8Array>();
   const stub: typeof fetch = async (input, init) => {

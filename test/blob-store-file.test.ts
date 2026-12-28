@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { fileAdapter } from "../src/blob-store-file.ts";
+import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { assertFlatMemory, measureRoundTrip, SIZES } from "./helpers/memory.ts";
@@ -30,6 +31,24 @@ async function fresh(): Promise<string> {
 const kindOf = (kind: string) => (e: unknown) => e instanceof StoreError && e.kind === kind;
 
 describe("file blob store", () => {
+  it("the store suite passes the file adapter", async (t) => {
+    const dir = await fresh();
+    const report = await runStoreSuite({
+      adapter: fileAdapter,
+      uri: pathToFileURL(dir).href,
+      place: async (hash, bytes) => {
+        await mkdir(join(dir, "sha256"), { recursive: true });
+        await writeFile(join(dir, "sha256", hash), bytes);
+      },
+    });
+    assert.equal(report.passed, true, JSON.stringify(report.checks));
+    for (const name of ["wrong bytes", "list", "remove"]) {
+      assert.equal(report.checks.find((check) => check.name === name)?.status, "passed", name);
+    }
+    assert.deepEqual(report.skipped, ["put unsupported", "share", "upload link"]);
+    t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
+  });
+
   it("opens a bounded range at EOF and rejects a missing file before streaming", async () => {
     const store = await open(await fresh());
     const bytes = enc("0123456789");
