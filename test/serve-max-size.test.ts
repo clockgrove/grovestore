@@ -19,11 +19,13 @@ async function upload(route: "files" | "blobs", maxSize: unknown, body: string) 
       body,
     }),
   );
+  const entries: string[] = [];
+  for await (const entry of files.find({ prefix: "" })) entries.push(entry.id);
   return {
     response,
     errors,
     stored: await store.has(hash),
-    entries: await Array.fromAsync(files.find({ prefix: "" })),
+    entries,
   };
 }
 
