@@ -74,7 +74,7 @@ A command prints one tab-separated line for each result. A file entry is its id,
 
 Errors go to standard error as one line: `grovestore:`, the error kind for a store error, and its message.
 
-`share` prints the id, the link as the store signs it, and the time it expires. A link that would carry a credential, such as an S3 link signed with `AWS_SESSION_TOKEN`, is refused with exit 1 and not printed.
+`share` prints the id, the link as the store signs it, and the time it expires. A link that would carry a credential, such as an S3 link signed with temporary keys (AWS single sign-on, a role or `AWS_SESSION_TOKEN`), is refused with exit 1 and not printed.
 
 ## Streaming
 

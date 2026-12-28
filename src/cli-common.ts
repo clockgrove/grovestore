@@ -57,11 +57,14 @@ export function redact(text: string): string {
 }
 
 /**
- * Refuses a share link that would carry a credential of the environment, such as an S3 link signed with
- * `AWS_SESSION_TOKEN`: the link is printed whole, so it must hold no secret.
+ * Refuses a share link that would carry a credential: one of the environment, or the session token of an S3 link
+ * signed with temporary keys, wherever they came from. The link is printed whole, so it must hold no secret.
  */
 export function refuseCredentialLink(url: string): void {
-  if (redact(url) !== url)
+  const sessionToken = [...new URL(url).searchParams.keys()].some(
+    (name) => name.toLowerCase() === "x-amz-security-token",
+  );
+  if (sessionToken || redact(url) !== url)
     throw new StoreError(
       "unsupported",
       "The share link would carry a credential (a session token or key); share with credentials that need none in the link",

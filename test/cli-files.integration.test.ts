@@ -277,19 +277,10 @@ describe("grovestore file commands", () => {
     assert.ok(!missing.stderr.includes(token));
   });
 
-  it("refuses a share link that would carry a session token", async () => {
+  it("refuses a share link that would carry a session token, wherever the keys came from", async () => {
     const { refuseCredentialLink } = await import("../src/cli-common.ts");
-    const saved = process.env.AWS_SESSION_TOKEN;
-    process.env.AWS_SESSION_TOKEN = "FwoG+session/token==";
-    try {
-      const link = `https://b.s3.amazonaws.com/k?X-Amz-Security-Token=${encodeURIComponent(
-        process.env.AWS_SESSION_TOKEN,
-      )}&X-Amz-Signature=abc`;
-      assert.throws(() => refuseCredentialLink(link), /would carry a credential/);
-      refuseCredentialLink("https://b.s3.amazonaws.com/k?X-Amz-Signature=abc");
-    } finally {
-      if (saved === undefined) delete process.env.AWS_SESSION_TOKEN;
-      else process.env.AWS_SESSION_TOKEN = saved;
-    }
+    const link = "https://b.s3.amazonaws.com/k?X-Amz-Security-Token=FwoG&X-Amz-Signature=abc";
+    assert.throws(() => refuseCredentialLink(link), /would carry a credential/);
+    refuseCredentialLink("https://b.s3.amazonaws.com/k?X-Amz-Signature=abc");
   });
 });

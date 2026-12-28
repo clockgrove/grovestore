@@ -63,7 +63,7 @@ for (const [mode, method, failure] of [
   test(`vercel-blob replays a ${mode} ${method} after ${failure} at the request boundary`, async (t) => {
     const { store, stub } = await setup(t);
     stub.knobs.uploadFailures.push(failure);
-    const size = (mode === "single" ? 100 : 101) * MiB;
+    const size = (mode === "single" ? 8 : 101) * MiB;
     const hash = blockHash(size);
     const stream = generatedStream(size);
     if (method === "putFile") {
@@ -137,18 +137,7 @@ test("vercel-blob retry exhaustion follows two complete server failures", async 
   assert.deepEqual(stub.held(), []);
 });
 
-test("vercel-blob cannot reopen a one-shot large single request after 503", async (t) => {
-  const { store, stub } = await setup(t);
-  stub.knobs.uploadFailures.push(503);
-  const size = 9 * MiB;
-  await assert.rejects(store.putStream(blockHash(size), generatedStream(size), { size }), {
-    kind: "unavailable",
-  });
-  assert.equal(stub.stats.received, size);
-  assert.deepEqual(stub.held(), []);
-});
-
-test("vercel-blob single uploads need no system temporary directory", async (t) => {
+test("vercel-blob uploads need no system temporary directory", async (t) => {
   const { store, stub } = await setup(t);
   const dir = await tempDir("vercel-spool");
   t.after(() => cleanup(dir));
@@ -166,7 +155,7 @@ test("vercel-blob single uploads need no system temporary directory", async (t) 
     assert.equal(await store.putFile(path), blockHash(10 * MiB));
     stub.knobs.uploadFailures.push(500);
     assert.equal(await store.put(generatedStream(11 * MiB), { tempDir: dir }), blockHash(11 * MiB));
-    assert.equal(stub.stats.received, 51 * MiB);
+    assert.equal(stub.stats.received, 46 * MiB);
   } finally {
     if (saved === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = saved;
@@ -186,7 +175,7 @@ test("vercel-blob oversized input keeps verified mismatch details", async (t) =>
   assert.deepEqual(stub.held(), []);
 });
 
-for (const size of [MiB, 9 * MiB]) {
+for (const size of [MiB, 8 * MiB]) {
   for (const phase of ["in flight", "after 503"]) {
     test(`vercel-blob aborts a single PUT ${phase} at ${size / MiB} MiB`, async (t) => {
       const { store, stub } = await setup(t);
@@ -221,11 +210,11 @@ for (const size of [MiB, 9 * MiB]) {
   }
 }
 
-test("vercel-blob 100 MiB memory stays below the ceiling in one request", async (t) => {
+test("vercel-blob 100 MiB memory stays below the ceiling in parts", async (t) => {
   const { store, stub } = await setup(t, false);
   const dir = await tempDir("vercel-memory");
   t.after(() => cleanup(dir));
   const { peak } = await measureRoundTrip(store, 100 * MiB, dir);
-  assert.equal(stub.stats.parts, 0);
+  assert.equal(stub.stats.parts, 13);
   assert.ok(peak < CEILING, `peak ${peak / MiB} MiB`);
 });

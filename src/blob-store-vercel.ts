@@ -20,44 +20,8 @@ import { missingPackage, uploadParts } from "./blob-store-cloud.ts";
 import { SDK_PACKAGES } from "./sdk.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
-const ONE_REQUEST_BYTES = 100 * 1024 * 1024;
 const PART_BYTES = 8 * 1024 * 1024;
 const MAX_PATHNAME = 950;
-
-// Fetch asks a Blob for a new stream on each SDK attempt. Reopen the verified source
-// without adding a second spool file. A one-shot source rejects its second open.
-function streamingBody(source: StreamSource, size: number, stop: AbortController) {
-  return new (class extends Blob {
-    override get size() {
-      return size;
-    }
-
-    override stream() {
-      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-      let remaining = size;
-      return new ReadableStream<Uint8Array<ArrayBuffer>>({
-        async pull(controller) {
-          try {
-            reader ??= source().getReader();
-            const { done, value } = await reader.read();
-            if (done) return controller.close();
-            remaining -= value.length;
-            // Never finish a Content-Length body before core verification at EOF.
-            if (remaining <= 0) {
-              while (!(await reader.read()).done) {}
-            }
-            controller.enqueue(value as Uint8Array<ArrayBuffer>);
-            if (remaining <= 0) controller.close();
-          } catch (error) {
-            stop.abort(error);
-            throw error;
-          }
-        },
-        cancel: (reason) => reader?.cancel(reason).catch(() => {}),
-      });
-    }
-  })();
-}
 
 function parseUri(uri: URL) {
   const bad = (message: string) => new StoreError("invalid_input", message);
@@ -356,19 +320,6 @@ export const vercelBlobAdapter: StoreAdapter = {
             offset += value.length;
           }
           await sdk.put(key, new Blob([bytes]), common);
-          return;
-        }
-        if (size <= ONE_REQUEST_BYTES) {
-          const stop = new AbortController();
-          try {
-            await sdk.put(key, streamingBody(source, size, stop), {
-              ...common,
-              abortSignal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
-            });
-          } catch (error) {
-            stop.signal.throwIfAborted();
-            throw error;
-          }
           return;
         }
         const upload = await sdk.createMultipartUpload(key, common);
