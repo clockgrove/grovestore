@@ -84,6 +84,115 @@ test("valid pagination follows nonempty S3 tokens even without a truncation flag
   assert.deepEqual(await collect(store.list()), hashes.sort());
 });
 
+const withoutFlag = (xml: string) => xml.replace(/<IsTruncated>(true|false)<\/IsTruncated>/, "");
+const names = ["a", "b", "c", "d", "e"];
+
+async function namedFiles(edit = withoutFlag) {
+  const { store, stub } = await s3(edit);
+  const files = openFiles(store);
+  const entries = [];
+  for (const name of names) entries.push(await files.put(name, { name }));
+  return { store, stub, files, entries };
+}
+
+test("S3 records, originals and find follow tokens without IsTruncated", async () => {
+  const { store, stub, files } = await namedFiles();
+  const records = recordsOf(store);
+  const originals = originalsOf(store);
+  assert.ok(records && originals);
+  const keys = names.map((name) => `input/${name}`);
+  for (const key of keys) {
+    stub.plant(key, Buffer.from(key));
+    await records.put(key, Buffer.from(key));
+  }
+  const listed = [];
+  const imported = [];
+  let cursor: string | undefined;
+  do {
+    const page = await records.list("input/", { cursor });
+    listed.push(...page.keys);
+    cursor = page.cursor;
+  } while (cursor !== undefined);
+  do {
+    const page = await originals.list("input/", { cursor });
+    imported.push(...page.items.map((item) => item.key));
+    cursor = page.cursor;
+  } while (cursor !== undefined);
+  const found = (await collect(files.find({ prefix: "" }))).map((entry) => entry.name);
+  assert.deepEqual({ listed, imported, found }, { listed: keys, imported: keys, found: names });
+});
+
+test("S3 sweep keeps every live blob without IsTruncated", async () => {
+  const { files, stub, store, entries } = await namedFiles();
+  assert.deepEqual(await collect(files.sweep({ delete: true, keepWrittenWithinMs: 0 })), []);
+  assert.equal(stub.calls("DeleteObject").length, 0);
+  for (const entry of entries) assert.ok(await store.has(entry.hash));
+});
+
+test("S3 mirror keeps every source entry without IsTruncated", async () => {
+  let omit = false;
+  const { store, entries } = await namedFiles((xml) => (omit ? withoutFlag(xml) : xml));
+  const target = await openBlobStore("memory:");
+  await syncStores(store, target);
+  omit = true;
+  const { plan } = await syncStores(store, target, { mirror: true });
+  assert.deepEqual(plan.removeEntries, []);
+  for (const entry of entries) assert.deepEqual(await openFiles(target).get(entry.id), entry);
+});
+
+test("S3 false ends object listings despite a token", async () => {
+  const { store, stub } = await s3((xml) => xml.replace("<IsTruncated>true", "<IsTruncated>false"));
+  const records = recordsOf(store);
+  const originals = originalsOf(store);
+  assert.ok(store.list && records && originals);
+  const hashes = [];
+  for (const name of names) {
+    hashes.push(await store.put(name));
+    await records.put(name, Buffer.from(name));
+    stub.plant(`input/${name}`, Buffer.from(name));
+  }
+  assert.deepEqual(await collect(store.list()), hashes.sort().slice(0, 2));
+  assert.equal((await records.list("")).cursor, undefined);
+  assert.equal((await originals.list("input/")).cursor, undefined);
+  assert.equal(stub.calls("ListObjectsV2").length, 3);
+});
+
+async function listParts(count: number, edit: (xml: string) => string) {
+  const { adapter, stub } = await s3(edit);
+  const { parts } = await adapter.open(new URL(uri), { credential, fetch });
+  assert.ok(parts);
+  const hash = "a".repeat(64);
+  const id = await parts.begin(hash, count);
+  const upload = stub.uploads.get(id);
+  assert.ok(upload);
+  const numbers = Array.from({ length: count }, (_, i) => i + 1);
+  for (const number of numbers) upload.parts.set(number, Buffer.from("x"));
+  const listed = await parts.listParts(hash, id);
+  assert.deepEqual(
+    listed.map((part) => part.number),
+    numbers,
+  );
+  return stub.calls("ListParts").map((call) => call.query["part-number-marker"]);
+}
+
+test("S3 parts follow a marker without IsTruncated", async () => {
+  assert.deepEqual(await listParts(1001, withoutFlag), [undefined, "1000"]);
+});
+
+const lastMarker = (xml: string) =>
+  xml.replace(
+    "</ListPartsResult>",
+    "<NextPartNumberMarker>2</NextPartNumberMarker></ListPartsResult>",
+  );
+
+test("S3 false ends part listings despite a marker", async () => {
+  assert.deepEqual(await listParts(2, lastMarker), [undefined]);
+});
+
+test("S3 parts stop at an empty page with a repeated marker and no IsTruncated", async () => {
+  assert.deepEqual(await listParts(2, (xml) => withoutFlag(lastMarker(xml))), [undefined, "2"]);
+});
+
 test("an incomplete later S3 page leaves every sweep candidate intact", async () => {
   const { store, stub } = await s3((xml) =>
     xml.replace("<NextContinuationToken>4:</NextContinuationToken>", ""),
