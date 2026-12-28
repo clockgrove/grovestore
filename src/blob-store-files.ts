@@ -1173,3 +1173,12 @@ const internals = new WeakMap<FileStore, FilesInternals>();
 export function filesInternals(files: unknown): FilesInternals | undefined {
   return internals.get(files as FileStore);
 }
+
+/** Check the names encoded in the entry IDs a sync will write. */
+export function checkEntryNames(store: BlobStore, ids: readonly string[]): void {
+  const files = filesInternals(openFiles(store)) as FilesInternals;
+  for (const id of ids) {
+    const { name } = parseId(id);
+    if (name !== undefined) files.checkName(name);
+  }
+}

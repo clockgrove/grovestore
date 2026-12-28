@@ -9,6 +9,7 @@ import {
   StoreError,
 } from "./blob-store-core.ts";
 import {
+  checkEntryNames,
   entryFrom,
   entryWriteOptions,
   publishEntry,
@@ -144,6 +145,8 @@ async function plan(
 
   const targetIds = to ? await entryIds(to, signal) : new Map<string, string>();
   const copyEntries = sorted([...entries.keys()].filter((id) => !targetIds.has(id)));
+
+  if (copyEntries.length > 0) checkEntryNames(target, copyEntries);
 
   const wanted = sorted(candidates);
   const missing = new Set<string>();
