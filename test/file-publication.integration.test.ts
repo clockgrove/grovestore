@@ -4,14 +4,14 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { openBlobStore, openFiles } from "../src/core.ts";
+import { openBlobStore, openFiles } from "../src/index.ts";
 import { sha256Hex } from "../src/sha256.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
 // Stop inside the writer, without letting its finally blocks run.
 const writer = `
   import fsp from "node:fs/promises";
-  import { openBlobStore, openFiles } from "./src/core.ts";
+  import { openBlobStore, openFiles } from "./src/index.ts";
   const [, uri, method, when, body] = process.argv;
   const store = await openBlobStore(uri);
   const rename = fsp.rename;
