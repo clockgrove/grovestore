@@ -264,3 +264,22 @@ for (const phase of ["last part", "completion"]) {
     }
   });
 }
+
+test("syncStores restores a blob deleted before multipart renewal completes", async () => {
+  const { store, stub } = await open("aws", true, { copyMaxBytes: 10, copyPartBytes: 8 });
+  const source = await openBlobStore("memory:");
+  const bytes = data(17, 8);
+  const entry = await openFiles(source).put(bytes);
+  const { hash } = plantOld(stub, bytes);
+  const handle = stub.handle.bind(stub);
+  stub.handle = (request, options) => {
+    if (request.method === "POST" && request.query.uploadId !== undefined) {
+      stub.objects.delete(objectKey(hash));
+    }
+    return handle(request, options);
+  };
+  await syncStores(source, store);
+  assert.equal(stub.calls("AbortMultipartUpload").length, 1);
+  const stream = await openFiles(store).read(entry.id);
+  assert.deepEqual(new Uint8Array(await new Response(stream).arrayBuffer()), new Uint8Array(bytes));
+});

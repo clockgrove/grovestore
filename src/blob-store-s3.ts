@@ -660,7 +660,13 @@ async function openBackend(
       };
       if (multipart && length > copyLimits.maxBytes) {
         const ifMatch = { CopySourceIfMatch: writeIdentity(head, "put").etag };
-        await copyInParts(source, ifMatch, hash, length, signal, attributes);
+        try {
+          await copyInParts(source, ifMatch, hash, length, signal, attributes);
+        } catch (error) {
+          // A competing rewrite renewed the blob, unless deletion has since won.
+          if (!signal?.aborted && statusOf(error) === 412) return exists(hash, "put", signal);
+          throw error;
+        }
         return true;
       }
       if (length > COPY_MAX_BYTES) {
