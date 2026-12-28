@@ -1,3 +1,4 @@
+import { storeAddress } from "./blob-store-address.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomInt } from "node:crypto";
 import { createRequire } from "node:module";
@@ -46,7 +47,7 @@ const PART_BYTES = 4 * 1024 * 1024;
 const CACHE_CONTROL_OPTION = "cacheControl=immutable";
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
-function parsePrefix(uri: URL) {
+function parseUri(uri: URL) {
   if (
     uri.username ||
     uri.password ||
@@ -61,14 +62,8 @@ function parsePrefix(uri: URL) {
     );
   }
   try {
-    const path = uri.pathname;
-    let start = 0;
-    let end = path.length;
-    while (start < end && path[start] === "/") start++;
-    while (end > start && path[end - 1] === "/") end--;
-    const prefix = decodeURIComponent(path.slice(start, end));
     return {
-      prefix: prefix ? `${prefix}/sha256/` : "sha256/",
+      ...storeAddress(uri),
       cacheControl: uri.href.endsWith(`?${CACHE_CONTROL_OPTION}`)
         ? IMMUTABLE_CACHE_CONTROL
         : undefined,
@@ -155,7 +150,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
   return {
     scheme: "gs",
     async open(uri, context) {
-      const { prefix, cacheControl } = parsePrefix(uri);
+      const { bucket, blobRoot: prefix, metadataRoot, cacheControl } = parseUri(uri);
       const store = uri.href;
       const { Storage } = await import("@google-cloud/storage").catch(
         missingPackage("gs", SDK_PACKAGES.gs.base[0]),
@@ -445,7 +440,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             label ?? (await authClient.getCredentials().catch(() => undefined))?.client_email;
           const storage = new Storage({ ...options, authClient: route(authClient) });
           identity = email ?? "Application Default Credentials";
-          return { bucket: storage.bucket(uri.host), client };
+          return { bucket: storage.bucket(bucket), client };
         } catch {
           throw identityFailure(operation);
         }
@@ -462,7 +457,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         // A local emulator can authenticate signed requests without a Google token exchange.
         if (apiEndpoint) auth.useJWTAccessWithScope = true;
         route(auth);
-        return { bucket: storage.bucket(uri.host), client: undefined };
+        return { bucket: storage.bucket(bucket), client: undefined };
       }
       let session =
         answer.kind === "identity" ? await resolveIdentity("open") : withServiceAccount(answer);
@@ -965,13 +960,12 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         }
         return fail("share", raw);
       }
-      const recordRoot = prefix.slice(0, -"sha256/".length);
       function recordFile(key: string, operation: StoreOperation) {
         checkExpiry(operation);
-        return session.bucket.file(`${recordRoot}metadata/${key}`);
+        return session.bucket.file(metadataRoot + key);
       }
       const records: RecordStore = {
-        maxKeyLength: 1024 - Buffer.byteLength(`${recordRoot}metadata/`),
+        maxKeyLength: 1024 - Buffer.byteLength(metadataRoot),
         async put(key, bytes, { signal } = {}) {
           try {
             await retrying(signal, () =>
@@ -1003,7 +997,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           }
         },
         async list(listPrefix, { signal, cursor, after, limit } = {}) {
-          const base = `${recordRoot}metadata/`;
+          const base = metadataRoot;
           try {
             checkExpiry("list");
             const [found, next] = await retrying(signal, () =>
@@ -1040,7 +1034,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           }
         },
       };
-      const keptAreas = [prefix, `${recordRoot}metadata/`];
+      const keptAreas = [prefix, metadataRoot];
       const originals: OriginalStore = {
         async list(listPrefix, { signal, cursor } = {}) {
           try {
