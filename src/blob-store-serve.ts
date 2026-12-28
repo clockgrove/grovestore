@@ -1,5 +1,6 @@
 import {
   type BlobStore,
+  checkUnreadStream,
   contentDispositionFor,
   drain,
   hasLocalFiles,
@@ -472,6 +473,7 @@ export function serveStore(
       await viaStore(() => store.putStream(name, stream, { size: length, signal }));
       return json(201, { hash: name, size: length });
     }
+    if (request.body) checkUnreadStream(request.body, "put");
     const cap = grant.maxSize;
     const meta = { name, ...(contentType === undefined ? {} : { contentType }), signal };
     if (!hasLocalFiles()) {

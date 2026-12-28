@@ -695,6 +695,15 @@ function checkHash(hash: unknown): string {
   return hash;
 }
 
+/** Internal: check the original source before wrapping it in another stream. */
+export function checkUnreadStream(stream: ReadableStream<Uint8Array>, operation: string) {
+  if (!(stream instanceof ReadableStream) || stream.locked || Readable.isDisturbed(stream)) {
+    throw new StoreError("invalid_input", `${operation} takes an unread, unlocked ReadableStream`, {
+      details: { operation },
+    });
+  }
+}
+
 /** Internal: validate before a content rule can redirect the stream to put. */
 export function checkPutStream(
   hash: string,
@@ -710,11 +719,7 @@ export function checkPutStream(
       details: { operation: "putStream", size },
     });
   }
-  if (!(stream instanceof ReadableStream) || stream.locked || Readable.isDisturbed(stream)) {
-    throw new StoreError("invalid_input", "putStream takes an unread, unlocked ReadableStream", {
-      details: { operation: "putStream" },
-    });
-  }
+  checkUnreadStream(stream, "putStream");
   return { signal, size };
 }
 
@@ -1521,11 +1526,7 @@ export async function spoolStream(
   },
 ): Promise<Spooled> {
   const { operation, tempDir, checkSize, signal, onChunk } = options;
-  if (source.locked) {
-    throw new StoreError("invalid_input", "put takes a stream that is not locked", {
-      details: { operation },
-    });
-  }
+  checkUnreadStream(source, operation);
   const files = platform.files;
   const createTemp = files?.createTemp;
   const tempDirOf = files?.tempDir;

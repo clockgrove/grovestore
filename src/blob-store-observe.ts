@@ -6,7 +6,7 @@ import type {
   StoreErrorKind,
   StoreObserver,
 } from "./blob-store-core.ts";
-import { isStoreError } from "./blob-store-core.ts";
+import { checkUnreadStream, isStoreError } from "./blob-store-core.ts";
 
 type Outcome = StoreCallEnd["outcome"];
 type AnyFn = (...args: unknown[]) => unknown;
@@ -227,19 +227,17 @@ export function observeStore(store: BlobStore, scheme: string, observer: StoreOb
     let counted = 0;
     const source = args[0];
     const sized = source instanceof ReadableStream;
-    const forward = sized
-      ? [
-          tap(
-            source as ReadableStream<Uint8Array>,
-            (c) => (counted += c.byteLength),
-            () => {},
-          ),
-          ...args.slice(1),
-        ]
-      : args;
     let hash: unknown;
     try {
-      hash = await call(...forward);
+      if (sized) {
+        checkUnreadStream(source, "put");
+        args[0] = tap(
+          source,
+          (c) => (counted += c.byteLength),
+          () => {},
+        );
+      }
+      hash = await call(...args);
     } catch (failure) {
       end({ bytes: counted, failure });
       throw failure;
