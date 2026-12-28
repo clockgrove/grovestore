@@ -226,3 +226,91 @@ test("valid pagination preserves conditional mirror deletes and their observer e
   assert.ok(stub.calls("DeleteObject")[0]?.headers["if-match"]);
   assert.deepEqual(events, ["start", "end"]);
 });
+
+test("an incomplete later R2 page prevents sweep deletion", async () => {
+  const objects = ["a", "b"].map((letter) => ({
+    key: `sha256/${letter.repeat(64)}`,
+    version: "1",
+    etag: letter,
+    uploaded: new Date(1),
+    size: 1,
+  }));
+  const deleted: string[] = [];
+  const adapter = createR2Adapter({
+    get: async () => null,
+    head: async (key) => objects.find((item) => item.key === key) ?? null,
+    put: async (key) => ({ ...objects[0]!, key }),
+    delete: async (key) => {
+      deleted.push(key);
+    },
+    list: async ({ prefix, cursor } = {}) => {
+      if (prefix !== "sha256/") return { objects: [], truncated: false };
+      return cursor
+        ? { objects: [], truncated: true }
+        : { objects, truncated: true, cursor: "next" };
+    },
+  });
+  const store = await new StoreRegistry({ builtIns: false })
+    .registerAdapter(adapter)
+    .open("r2://bucket");
+  await assert.rejects(
+    collect(openFiles(store).sweep({ delete: true, keepWrittenWithinMs: 0 })),
+    unavailable,
+  );
+  assert.deepEqual(deleted, []);
+});
+
+test("an incomplete later Vercel Blob page prevents sweep deletion", async (t) => {
+  const stub = await vercelStub(t);
+  stub.knobs.pageSize = 2;
+  const store = await openBlobStore("vercel-blob://abc123/media", {
+    credentialSources: [
+      { name: "vercel", resolve: async () => ({ kind: "bearer", token: stub.token }) },
+    ],
+  });
+  for (const value of ["one", "two", "three"]) await store.put(value);
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+    const response = await fetch(...args);
+    if (!String(args[0]).includes("cursor=")) return response;
+    return Response.json({ ...(await response.json()), hasMore: true });
+  });
+  await assert.rejects(
+    collect(openFiles(store).sweep({ delete: true, keepWrittenWithinMs: 0 })),
+    unavailable,
+  );
+  assert.equal(stub.stats.deleted, 0);
+  assert.equal(stub.held().length, 3);
+});
+
+for (const operation of ["sweep", "mirror"]) {
+  test(`valid pagination keeps an S3 blob refreshed during ${operation}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { store, stub } = await s3((xml) => xml);
+    const files = openFiles(store);
+    const original = await files.put("shared", { expiresAt: new Date(1) });
+    const refresh = async () => {
+      t.mock.timers.tick(2000);
+      await files.put("shared");
+    };
+    if (operation === "sweep") {
+      const sweep = files.sweep({ delete: true, keepWrittenWithinMs: 0 })[Symbol.asyncIterator]();
+      assert.equal((await sweep.next()).value.kind, "expired");
+      await refresh();
+      const unused = await sweep.next();
+      assert.equal(unused.value.kind, "unused");
+      assert.equal(unused.value.deleted, false);
+      assert.equal((await sweep.next()).done, true);
+    } else {
+      const handle = stub.handle.bind(stub);
+      stub.handle = async (request, options) => {
+        const answer = await handle(request, options);
+        if (request.method === "DELETE" && stub.calls("DeleteObject").length === 1) await refresh();
+        return answer;
+      };
+      const source = await openBlobStore("memory:");
+      await syncStores(source, store, { mirror: true, allowEmptySource: true, concurrency: 1 });
+    }
+    assert.equal(await store.has(original.hash), true);
+  });
+}

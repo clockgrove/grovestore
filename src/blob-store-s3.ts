@@ -10,6 +10,8 @@ import type {
   ByteRange,
   RangeRead,
   RecordStore,
+  PreparedRemoval,
+  RemoveCondition,
   StoreAdapter,
   StoreBackend,
   StoreErrorKind,
@@ -871,16 +873,26 @@ async function openBackend(
     return undefined;
   }
 
-  const prepareDelete: ListingRemovalBackend[typeof prepareRemoval] = async (
-    hash,
-    condition,
-    signal,
-  ) => {
+  async function prepareDelete(
+    hash: string,
+    condition: RemoveCondition,
+    signal: AbortSignal | undefined,
+    deferred: boolean,
+  ): Promise<PreparedRemoval> {
     const identity = await currentIdentity(hash, signal);
     if (!identity) return async () => ({ status: "kept", reason: "missing" });
     const reason = checkRemoveCondition(identity, condition);
     if (reason) return async () => ({ status: "kept", reason });
     return async (signal) => {
+      // A same-content refresh can keep the ETag while other removals run.
+      // HEAD reports whole seconds. Directory buckets check the time on DELETE.
+      if (deferred && !directoryBucket) {
+        const head = await inspect(hash, "remove", signal);
+        if (!head) return { status: "kept", reason: "missing" };
+        const current = writeIdentity(head, "remove");
+        if (Math.floor(current.modifiedAt / 1000) !== Math.floor(identity.modifiedAt / 1000))
+          return { status: "kept", reason: "changed" };
+      }
       try {
         await client.send(
           new sdk.s3.DeleteObjectCommand({
@@ -900,7 +912,7 @@ async function openBackend(
       }
       return { status: "removed" };
     };
-  };
+  }
 
   async function callerArn(signal?: AbortSignal): Promise<string | undefined> {
     const stsRegion = config.region === "auto" ? "us-east-1" : config.region;
@@ -1562,9 +1574,9 @@ async function openBackend(
       }
     },
     writeIdentity: (hash, options) => currentIdentity(hash, options?.signal),
-    [prepareRemoval]: prepareDelete,
+    [prepareRemoval]: (hash, condition, signal) => prepareDelete(hash, condition, signal, true),
     async removeIf(hash, condition, { signal } = {}) {
-      const run = await prepareDelete(hash, condition, signal);
+      const run = await prepareDelete(hash, condition, signal, false);
       return run(signal);
     },
     async share(hash, { expiresInS, signal, contentType, contentDisposition }) {
