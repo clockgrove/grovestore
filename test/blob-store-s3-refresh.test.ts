@@ -213,6 +213,10 @@ for (const profile of PROFILES) {
     const etag = stub.objects.get(objectKey(entry.hash))?.etag;
     const { plan } = await syncStores(source, store);
     assert.deepEqual(plan.copyFiles, []);
+    const complete = stub.calls("CompleteMultipartUpload")[0];
+    assert.ok(complete);
+    assert.equal(complete.headers["if-match"], etag);
+    assert.equal(complete.headers["if-none-match"], undefined);
     const parts = stub.calls("UploadPartCopy");
     assert.deepEqual(
       parts.map((part) => part.headers["x-amz-copy-source-range"]),

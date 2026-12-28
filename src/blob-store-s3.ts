@@ -439,7 +439,8 @@ async function openBackend(
           (name === "PutObjectCommand" || name === "CompleteMultipartUploadCommand") &&
           "Key" in args.input &&
           args.input.Key?.startsWith(listPrefix) &&
-          req.headers
+          req.headers &&
+          req.headers["if-match"] === undefined
         ) {
           req.headers["if-none-match"] = "*";
         }
@@ -685,7 +686,7 @@ async function openBackend(
         ...(head.BucketKeyEnabled !== undefined ? { BucketKeyEnabled: head.BucketKeyEnabled } : {}),
       };
       if (multipart && length > copyLimits.maxBytes) {
-        const ifMatch = head.ETag === undefined ? {} : { CopySourceIfMatch: head.ETag };
+        const ifMatch = { CopySourceIfMatch: writeIdentity(head, "put").etag };
         await copyInParts(source, ifMatch, hash, length, signal, attributes);
         return true;
       }
@@ -1317,10 +1318,10 @@ async function openBackend(
     hash: string,
     size: number,
     signal: AbortSignal | undefined,
-    attributes: Omit<
+    renewalAttributes?: Omit<
       import("@aws-sdk/client-s3").CreateMultipartUploadCommandInput,
       "Bucket" | "Key"
-    > = config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl },
+    >,
   ): Promise<void> {
     const key = keyOf(hash);
     const partBytes = Math.max(copyLimits.partBytes, Math.ceil(size / COPY_MAX_PARTS));
@@ -1333,7 +1334,8 @@ async function openBackend(
             new sdk.s3.CreateMultipartUploadCommand({
               Bucket: bucket,
               Key: key,
-              ...attributes,
+              ...(renewalAttributes ??
+                (config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl })),
             }),
             { abortSignal: settle },
           )
@@ -1373,6 +1375,10 @@ async function openBackend(
             Bucket: bucket,
             Key: key,
             UploadId: id,
+            // A self-copy replaces the held version. Imports still use create-only writes.
+            ...(renewalAttributes && config.conditionalWrites
+              ? { IfMatch: ifMatch.CopySourceIfMatch }
+              : {}),
             MultipartUpload: { Parts: done },
           }),
           { abortSignal: settle },
