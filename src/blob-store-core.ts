@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { Readable } from "node:stream";
 import { httpsAdapter } from "./blob-store-https.ts";
 import { HEAD_BYTES } from "./blob-store-sniff.ts";
 import { meterOf, observeStore } from "./blob-store-observe.ts";
@@ -671,6 +672,29 @@ function checkHash(hash: unknown): string {
     });
   }
   return hash;
+}
+
+/** Internal: validate before a content rule can redirect the stream to put. */
+export function checkPutStream(
+  hash: string,
+  stream: ReadableStream<Uint8Array>,
+  options: PutStreamOptions,
+) {
+  const signal = options?.signal;
+  throwIfAborted(signal);
+  checkHash(hash);
+  const size = options?.size;
+  if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+    throw new StoreError("invalid_input", "putStream takes a size, a non-negative integer", {
+      details: { operation: "putStream", size },
+    });
+  }
+  if (!(stream instanceof ReadableStream) || stream.locked || Readable.isDisturbed(stream)) {
+    throw new StoreError("invalid_input", "putStream takes an unread, unlocked ReadableStream", {
+      details: { operation: "putStream" },
+    });
+  }
+  return { signal, size };
 }
 
 const HASH_ANY_CASE = /^[0-9a-f]{64}$/i;
@@ -2254,21 +2278,8 @@ function wrapBackendAsStore(
       );
     },
     async putStream(hash, stream, options) {
-      const signal = options?.signal;
-      throwIfAborted(signal);
-      checkHash(hash);
+      const { signal, size } = checkPutStream(hash, stream, options);
       const refresh = wantsRefresh(options);
-      const size = options?.size;
-      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
-        throw new StoreError("invalid_input", "putStream takes a size, a non-negative integer", {
-          details: { operation: "putStream", size },
-        });
-      }
-      if (!(stream instanceof ReadableStream)) {
-        throw new StoreError("invalid_input", "putStream takes a ReadableStream", {
-          details: { operation: "putStream" },
-        });
-      }
       requireWrite();
       let used = false;
       await send(
