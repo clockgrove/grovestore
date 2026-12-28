@@ -286,7 +286,7 @@ for (const step of ["first part", "compose"]) {
     const { path, bytes } = await resumableFile(t);
     // Allow the existence check and, for compose, both part writes.
     knobs.failNext = step === "first part" ? [0, 401] : [0, 0, 0, 401];
-    const hash = await store.putFile(path, { partSize: 2 });
+    const hash = await store.putFile(path, { partSize: 2, onResumeToken: () => {} });
     assert.equal(hash, sha256Hex(bytes));
     assert.equal(adc.exchanges, 2);
     assert.equal(knobs.partUploads.length, 2);
@@ -299,7 +299,9 @@ test("gs resumable putFile reports expired after a second 401", async (t) => {
   const { store, adc, knobs } = await openFederated(t);
   const { path } = await resumableFile(t);
   knobs.failNext = [0, 401, 401];
-  await assert.rejects(store.putFile(path, { partSize: 2 }), { kind: "expired" });
+  await assert.rejects(store.putFile(path, { partSize: 2, onResumeToken: () => {} }), {
+    kind: "expired",
+  });
   assert.equal(adc.exchanges, 2);
   assert.deepEqual(knobs.failNext, []);
   assert.equal(knobs.composes, 0);
@@ -310,9 +312,9 @@ test("gs resumable putFile reports expired on a fixed key 401", async (t) => {
   const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
   const { path } = await resumableFile(t);
   knobs.failNext = [0, 401];
-  await assert.rejects(store.putFile(path, { partSize: 2 }), {
+  await assert.rejects(store.putFile(path, { partSize: 2, onResumeToken: () => {} }), {
     kind: "expired",
-    details: { status: 401, identity: serviceAccount.clientEmail },
+    details: { store: uri, operation: "put", status: 401, identity: serviceAccount.clientEmail },
   });
   assert.equal(adc.exchanges, 0);
   assert.equal(knobs.requests, 2);
