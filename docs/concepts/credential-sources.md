@@ -21,6 +21,6 @@ Sources are asked in the order you list them, and the first answer wins.
 - A `StoreError` a source throws reaches the caller unchanged; throw one of kind `unauthenticated`, `forbidden` or `credential_failed` to stop the search.
 - Anything else a source throws becomes `credential_failed`, naming the source, with the thrown value as `cause`.
 - `operations` in an answer tells `describe()` which operations the credential permits (see [Scoped keys](../recipes/show-what-a-scoped-key-permits.md)).
-- `expiresAt` gives the credential expiry. Reopen an `az` or `gs` store with a fresh credential when its `accountKey`, `serviceAccount` or `sas` answer expires. The `s3` adapter asks its sources for a fresh key once the held one lapses.
+- Omit `expiresAt` to state no expiry. S3, Google Cloud Storage, Azure and Vercel Blob reject an invalid `Date` at open with `credential_failed`. Reopen an `az` or `gs` store with a fresh credential when its `accountKey`, `serviceAccount` or `sas` answer expires. The `s3` adapter asks its sources for a fresh key once the held one lapses.
 
 What no answer means is up to the adapter. `az`, `gs`, `s3` and `vercel-blob` fail `unauthenticated` when they open; `https` never asks and never sends a credential; `file` and `memory` never ask.

@@ -1,6 +1,19 @@
 import { StoreError } from "./blob-store-core.ts";
 import { isMissingModule, installCommand, type SdkPackage } from "./sdk.ts";
 
+export function credentialExpiry(
+  expiresAt: Date | undefined,
+  details: { store: string; operation: string; identity: string },
+): number | undefined {
+  if (expiresAt === undefined) return undefined;
+  if (!(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
+    throw new StoreError("credential_failed", "Credential expiresAt must be a valid Date", {
+      details,
+    });
+  }
+  return expiresAt.getTime();
+}
+
 /** Splits a stream into parts of partBytes, the last one holding the rest; a part is last only once the stream ended. */
 export async function* uploadParts(stream: ReadableStream<Uint8Array>, partBytes: number) {
   const reader = stream.getReader();

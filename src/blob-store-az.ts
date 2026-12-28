@@ -6,6 +6,7 @@ import type { Socket } from "node:net";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
+import { credentialExpiry } from "./blob-store-cloud.ts";
 import { REFRESH_HELD } from "./blob-store-core.ts";
 import type {
   ByteRange,
@@ -259,7 +260,11 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           details: { store, operation, identity, status, code, timeoutMs },
         });
       };
-      let expiry = "expiresAt" in answer ? answer.expiresAt?.getTime() : undefined;
+      let expiry = credentialExpiry("expiresAt" in answer ? answer.expiresAt : undefined, {
+        store,
+        operation: "open",
+        identity,
+      });
       const checkExpiry = (operation: string) => {
         if (!federated && expiry !== undefined && expiry <= Date.now())
           throw fail("expired", operation);
@@ -311,6 +316,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
       } else {
         throw invalid();
       }
+      // The SDK or SAS token can supply an expiry independently of expiresAt.
       if (expiry !== undefined && !Number.isFinite(expiry)) throw invalid();
       checkExpiry("open");
       const blob = (hash: string) => client.getBlockBlobClient(blobRoot + hash);

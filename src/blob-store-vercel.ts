@@ -16,7 +16,7 @@ import {
   type StoreErrorKind,
   type StreamSource,
 } from "./blob-store.ts";
-import { missingPackage, uploadParts } from "./blob-store-cloud.ts";
+import { credentialExpiry, missingPackage, uploadParts } from "./blob-store-cloud.ts";
 import { SDK_PACKAGES } from "./sdk.ts";
 import { continuation } from "./listing-continuation.ts";
 
@@ -111,11 +111,14 @@ export const vercelBlobAdapter: StoreAdapter = {
     } else {
       throw fail("credential_failed", "open");
     }
-    const expiry = answer.kind === "bearer" ? answer.expiresAt?.getTime() : undefined;
+    const expiry = credentialExpiry(answer.kind === "bearer" ? answer.expiresAt : undefined, {
+      store,
+      operation: "open",
+      identity,
+    });
     const checkExpiry = (operation: string) => {
       if (expiry !== undefined && expiry <= Date.now()) throw fail("expired", operation);
     };
-    if (expiry !== undefined && !Number.isFinite(expiry)) throw fail("credential_failed", "open");
     checkExpiry("open");
     /**
      * With no OIDC token, the SDK falls back to `BLOB_READ_WRITE_TOKEN` and takes the store id

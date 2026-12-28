@@ -55,7 +55,7 @@ Full example: https://github.com/clockgrove/grovestore/blob/main/docs/adapters.m
 
 ## Credential sources
 
-A source has a `name` and a `resolve(request)` that returns one answer, or `undefined` to let the next source try. The first answer wins.
+A source has a `name` and a `resolve(request)` that returns one answer, or `undefined` to let the next source try. The first answer wins. Omit `expiresAt` to state no expiry. An invalid `Date` fails at open with `credential_failed` on `s3`, `gs`, `az` and `vercel-blob`.
 
 ```ts
 import { openBlobStore } from "@clockgrove/grovestore";
