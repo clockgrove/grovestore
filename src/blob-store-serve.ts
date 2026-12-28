@@ -8,6 +8,7 @@ import {
   type ShareDisposition,
   StoreError,
   streamHead,
+  validMaxSize,
 } from "./blob-store-core.ts";
 import { type FileEntry, type FileStore, filesInternals } from "./blob-store-files.ts";
 import { type Claim, isRefusal, isRuleError, rulesOf, typeList } from "./blob-store-rules.ts";
@@ -216,6 +217,9 @@ export function serveStore(
     }
     if (!answer) throw forbidden("not_allowed");
     const grant = answer === true ? {} : answer;
+    const { maxSize } = grant;
+    if (!validMaxSize(maxSize))
+      throw new TypeError("authorize must return a non-negative safe integer for maxSize");
     let list: ReturnType<typeof typeList>;
     try {
       list = typeList(grant.contentTypes, "contentTypes");
@@ -224,11 +228,11 @@ export function serveStore(
       throw error;
     }
     if (call.operation !== "list" && !within(grant, call.name)) throw forbidden("outside_prefix");
-    if (grant.maxSize !== undefined && call.size !== undefined && call.size > grant.maxSize)
+    if (maxSize !== undefined && call.size !== undefined && call.size > maxSize)
       throw new Failure(413, "invalid_input", "too_large");
     if (operation === "put" && list && !list.allows(contentType))
       throw new Failure(415, "invalid_input", "type_not_allowed");
-    return grant;
+    return { prefix: grant.prefix, maxSize };
   }
 
   const within = (grant: ServeGrant, text: string) =>

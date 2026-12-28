@@ -1413,11 +1413,15 @@ function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
   return platform.files;
 }
 
+export function validMaxSize(value: number | undefined): boolean {
+  return value === undefined || (Number.isSafeInteger(value) && value >= 0);
+}
+
 /** Validate put options and apply the tighter limit to the original bytes. */
 export function putLimits(options?: PutSourceOptions) {
   const operation = "put";
   const givenMax = options?.maxSize;
-  if (givenMax !== undefined && !(Number.isSafeInteger(givenMax) && givenMax >= 0)) {
+  if (!validMaxSize(givenMax)) {
     throw new StoreError("invalid_input", "put takes a maxSize, a non-negative integer", {
       details: { operation, maxSize: givenMax },
     });

@@ -16,6 +16,7 @@ import {
   shareRecords,
   StoreError,
   type UploadLinkOptions,
+  validMaxSize,
 } from "./blob-store-core.ts";
 import { DETECTABLE_TYPES, detectType, normalType, typeMatches } from "./blob-store-sniff.ts";
 
@@ -164,8 +165,7 @@ export function typeList(entries: readonly string[] | undefined, field: "types" 
 function checkRules(rules: StoreRules): void {
   if (typeof rules !== "object" || rules === null) throw bad("withRules takes a rules object");
   const { maxSize, matchType, names, checks, maxLinkLifeS, forceDownload } = rules;
-  if (maxSize !== undefined && (!Number.isSafeInteger(maxSize) || maxSize < 0))
-    throw bad("maxSize is a non-negative integer", { maxSize });
+  if (!validMaxSize(maxSize)) throw bad("maxSize is a non-negative integer", { maxSize });
   if (maxLinkLifeS !== undefined && (!Number.isSafeInteger(maxLinkLifeS) || maxLinkLifeS < 1))
     throw bad("maxLinkLifeS is a positive integer", { maxLinkLifeS });
   if (matchType !== undefined && typeof matchType !== "boolean")
