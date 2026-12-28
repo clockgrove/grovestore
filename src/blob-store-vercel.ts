@@ -2,6 +2,10 @@
  * The vercel-blob store: blobs under `<prefix>/sha256/<hash>` in one Vercel Blob store, through the `@vercel/blob` SDK.
  * The SDK makes its own requests with the global fetch and its own retries, so the registry's `fetch` is not used.
  */
+import { openAsBlob } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type ByteRange,
   type CallOptions,
@@ -23,6 +27,24 @@ const HASH = /^[0-9a-f]{64}$/;
 const ONE_REQUEST_BYTES = 100 * 1024 * 1024;
 const PART_BYTES = 8 * 1024 * 1024;
 const MAX_PATHNAME = 950;
+
+// Core verification checks size at EOF. Bound temporary storage even for a source that never ends.
+async function* uploadChunks(stream: ReadableStream<Uint8Array>, size: number) {
+  const reader = stream.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size -= value.byteLength;
+      if (size < 0) throw new StoreError("hash_mismatch", "The bytes exceed the declared size");
+      yield value;
+    }
+    if (size !== 0)
+      throw new StoreError("hash_mismatch", "The bytes fall short of the declared size");
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+}
 
 function parseUri(uri: URL) {
   const bad = (message: string) => new StoreError("invalid_input", message);
@@ -310,32 +332,24 @@ export const vercelBlobAdapter: StoreAdapter = {
           abortSignal: signal,
         };
         if (size <= ONE_REQUEST_BYTES) {
-          // A source that errors would reach the SDK as a network failure and be retried; stop it at once instead.
-          const reader = source().getReader();
-          const stop = new AbortController();
-          let failure: { error: unknown } | undefined;
-          const body = new ReadableStream<Uint8Array>({
-            async pull(controller) {
-              try {
-                const { done, value } = await reader.read();
-                if (done) controller.close();
-                else controller.enqueue(value);
-              } catch (error) {
-                failure = { error };
-                stop.abort(error);
-                throw error;
-              }
-            },
-            // fetch cancels the body when it stops, and throws a failed cancel where nothing can catch it.
-            cancel: (reason) => reader.cancel(reason).catch(() => {}),
-          });
-          try {
-            await sdk.put(key, body, {
-              ...common,
-              abortSignal: AbortSignal.any(signal ? [stop.signal, signal] : [stop.signal]),
-            });
-          } catch (error) {
-            throw failure ? failure.error : error;
+          // The SDK reuses the body on retry. Read and verify the source once, before any attempt.
+          if (size <= PART_BYTES) {
+            const bytes = new Uint8Array(size);
+            let offset = 0;
+            for await (const chunk of uploadChunks(source(), size)) {
+              bytes.set(chunk, offset);
+              offset += chunk.length;
+            }
+            await sdk.put(key, new Blob([bytes]), common);
+          } else {
+            const dir = await mkdtemp(join(tmpdir(), "grovestore-vercel-"));
+            try {
+              const file = join(dir, "body");
+              await writeFile(file, uploadChunks(source(), size), { signal });
+              await sdk.put(key, await openAsBlob(file), common);
+            } finally {
+              await rm(dir, { recursive: true, force: true });
+            }
           }
           return;
         }
