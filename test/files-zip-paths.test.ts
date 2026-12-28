@@ -51,7 +51,7 @@ test("zip and unzip refuse unsafe paths with the same reason", async (t) => {
     "a//x",
     "a\0x",
   ]) {
-    const refusal = { kind: "invalid_input", details: { reason: "climbs" } };
+    const refusal = { kind: "invalid_input", details: { reason: "climbs", path } };
     const archive = await new Response(
       writeZip([{ path, size: 1, open: async () => new Blob(["x"]).stream() }]),
     ).blob();
@@ -70,6 +70,6 @@ test("zip refuses an override too long to round trip as a file name", async (t) 
   const path = "a".repeat(241);
   await assert.rejects(new Response(files.zip([{ hash, path }])).blob(), {
     kind: "invalid_input",
-    details: { reason: "too_long" },
+    details: { reason: "too_long", maxPartLength: 240 },
   });
 });
