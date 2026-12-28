@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream, realpathSync } from "node:fs";
 import {
   access,
+  chmod,
   copyFile,
   lstat,
   mkdir,
@@ -14,7 +15,7 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-// `rename` and `unlink` are called on this object so tests can replace them.
+// `open`, `rename` and `unlink` are called on this object so tests can replace them.
 import fsp from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { userInfo } from "node:os";
@@ -264,13 +265,43 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
     }
   }
 
+  /** Flush the completed blob before its hash becomes visible to readers or entry writers. */
+  async function publish(temp: string, hash: string, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    // Windows needs write access to flush. Elsewhere an original may be read-only.
+    const handle = await fsp.open(temp, process.platform === "win32" ? "r+" : "r");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    signal?.throwIfAborted();
+    try {
+      await fsp.rename(temp, join(dir, hash));
+    } catch (error) {
+      // Windows refuses to replace a file another process has open, such as the same blob
+      // stored by another writer.
+      if (!REFUSED.includes(codeOf(error) ?? "")) throw error;
+      if (!(await renew(hash, signal))) {
+        // A holder that shares only reads refuses the renewal too, so read the file instead.
+        if (!(process.platform === "win32" && (await intact(hash, signal)))) {
+          if (!(await inUse(error, dir))) throw error;
+          throw new StoreError("unavailable", "Another program has the blob open", {
+            details: { hash, path: dir, code: codeOf(error), inUse: true },
+            cause: error,
+          });
+        }
+      }
+      await rm(temp, { force: true });
+    }
+  }
+
   /** Runs `write` with a temporary path to fill, or with none when the store already holds the blob; resolves whether it held it. */
   async function store(
     hash: string,
     write: (temp?: string) => Promise<void>,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const target = join(dir, hash);
     const temp = join(dir, `.${hash}.${randomUUID()}.tmp`);
     let held = false;
     try {
@@ -288,27 +319,9 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         timer.unref();
         try {
           await write(temp);
+          await publish(temp, hash, signal);
         } finally {
           clearInterval(timer);
-        }
-        signal?.throwIfAborted();
-        try {
-          await fsp.rename(temp, target);
-        } catch (error) {
-          // Windows refuses to replace a file another process has open, such as the same blob
-          // stored by another writer.
-          if (!REFUSED.includes(codeOf(error) ?? "")) throw error;
-          if (!(await renew(hash, signal))) {
-            // A holder that shares only reads refuses the renewal too, so read the file instead.
-            if (!(process.platform === "win32" && (await intact(hash, signal)))) {
-              if (!(await inUse(error, dir))) throw error;
-              throw new StoreError("unavailable", "Another program has the blob open", {
-                details: { hash, path: dir, code: codeOf(error), inUse: true },
-                cause: error,
-              });
-            }
-          }
-          await rm(temp, { force: true });
         }
       }
       await syncFolder(dir);
@@ -699,13 +712,15 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         await makeFolder(signal);
         await sweep(temp, signal);
         await copyFile(path, temp, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+        // copyFile inherits the Windows read-only attribute, but flushing needs write access.
+        if (process.platform === "win32") await chmod(temp, 0o600);
         signal?.throwIfAborted();
         const after = await current();
         if (!after || !sameIdentity(after, expected)) {
           await rm(temp, { force: true });
           return "changed";
         }
-        await fsp.rename(temp, join(dir, hash));
+        await publish(temp, hash, signal);
         await syncFolder(dir);
         return "copied";
       } catch (error) {
@@ -771,7 +786,7 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
       return (await store(
         hash,
         async (temp) => {
-          if (temp) await writeFile(temp, bytes, { flag: "wx", flush: true, signal });
+          if (temp) await writeFile(temp, bytes, { flag: "wx", signal });
         },
         signal,
       ))
@@ -785,7 +800,7 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         async (temp) => {
           // Even a held key reads the verified stream to its end, so a difference still fails hash_mismatch.
           if (!temp) return drain(source());
-          const out = createWriteStream(temp, { flags: "wx", flush: true });
+          const out = createWriteStream(temp, { flags: "wx" });
           try {
             await pipeline(Readable.fromWeb(source() as NodeReadableStream<Uint8Array>), out, {
               signal,
