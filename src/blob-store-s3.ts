@@ -869,6 +869,21 @@ async function openBackend(
 
   const directoryBucket = bucket.endsWith("--x-s3");
 
+  function nextPage(
+    truncated: boolean | undefined,
+    next: string | undefined,
+    previous: string | undefined,
+    partCount?: number,
+  ) {
+    // Some gateways omit the flag and echo the last part marker even on an empty page.
+    const more = truncated ?? (partCount !== 0 && !!next);
+    return continuation(more, next, previous, {
+      store: shown,
+      identity: current.id,
+      operation: partCount === undefined ? "list" : "put",
+    });
+  }
+
   async function* objects(prefix = listPrefix, signal?: AbortSignal, startAfter?: string) {
     let token: string | undefined;
     do {
@@ -887,13 +902,7 @@ async function openBackend(
       } catch (error) {
         throw fail(error, "list", false, signal);
       }
-      // Some gateways supply a token without the truncation flag.
-      token = continuation(
-        page.IsTruncated || !!page.NextContinuationToken,
-        page.NextContinuationToken,
-        token,
-        { store: shown, identity: current.id },
-      );
+      token = nextPage(page.IsTruncated, page.NextContinuationToken, token);
       for (const item of page.Contents ?? []) {
         const name = item.Key?.slice(listPrefix.length);
         if (name !== undefined && HASH.test(name)) yield { hash: name, item };
@@ -1140,11 +1149,12 @@ async function openBackend(
             : { sha256: Buffer.from(part.ChecksumSHA256, "base64").toString("hex") }),
         });
       }
-      marker = continuation(page.IsTruncated, page.NextPartNumberMarker, marker, {
-        store: shown,
-        identity: current.id,
-        operation: "put",
-      });
+      marker = nextPage(
+        page.IsTruncated,
+        page.NextPartNumberMarker,
+        marker,
+        page.Parts?.length ?? 0,
+      );
       if (marker === undefined) return out;
     }
   }
@@ -1339,10 +1349,7 @@ async function openBackend(
         if (name === undefined) continue;
         keys.push(name);
       }
-      const next = continuation(page.IsTruncated, page.NextContinuationToken, cursor, {
-        store: shown,
-        identity: current.id,
-      });
+      const next = nextPage(page.IsTruncated, page.NextContinuationToken, cursor);
       return next === undefined ? { keys } : { keys, cursor: next };
     },
     async remove(key, { signal } = {}) {
@@ -1465,10 +1472,7 @@ async function openBackend(
         if (isFolderMarker(key, item.Size)) continue;
         items.push({ key, size: item.Size ?? 0, identity: writeIdentity(item, "list") });
       }
-      const next = continuation(page.IsTruncated, page.NextContinuationToken, cursor, {
-        store: shown,
-        identity: current.id,
-      });
+      const next = nextPage(page.IsTruncated, page.NextContinuationToken, cursor);
       return next === undefined ? { items } : { items, cursor: next };
     },
     async read(key, { signal } = {}) {
