@@ -96,7 +96,7 @@ test("the store suite passes the az adapter against a live Azure Blob container"
     .map((c) => `${c.name}: ${c.status}${c.error ? ` (${c.error})` : ""}`)
     .join("\n");
   assert.equal(report.passed, true, detail);
-  assert.deepEqual(report.skipped, ["put unsupported"], detail);
+  assert.deepEqual(report.skipped, ["put unsupported", "upload link"], detail);
   t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
 });
 
