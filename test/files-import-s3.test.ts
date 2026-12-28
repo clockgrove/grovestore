@@ -227,6 +227,24 @@ for (const conditionalWrites of [true, false]) {
       assert.deepEqual(await run(), [["in/a", "skipped"]]);
     });
 
+    test(`${mode} refreshes an old held blob`, async () => {
+      const { stub, run } = await setup();
+      const key = `grove/sha256/${hash}`;
+      stub.plant(key, bytes, { modified: new Date(0) });
+      const start = Math.floor(Date.now() / 1000) * 1000;
+      assert.deepEqual(await run(), [["in/a", "imported"]]);
+      const blob = stub.objects.get(key);
+      assert.ok(blob && blob.modified.getTime() >= start);
+    });
+
+    test(`${mode} replaces a wrong-size held blob`, async () => {
+      const { stub, store, files, run } = await setup();
+      stub.plant(`grove/sha256/${hash}`, text("x"));
+      assert.deepEqual(await run(), [["in/a", "imported"]]);
+      assert.equal((await files.latest("in/a"))?.hash, hash);
+      assert.deepEqual(await store.get(hash), bytes);
+    });
+
     test(`${mode} reports changed when the source changes during copy`, async () => {
       const { stub, store, files, run } = await setup();
       stub.plant(`grove/sha256/${hash}`, bytes);
@@ -246,19 +264,3 @@ for (const conditionalWrites of [true, false]) {
     });
   }
 }
-
-test("multipart copy rejects a held blob of the wrong size", async () => {
-  const { stub, store } = await open({ copyMaxBytes: 10, copyPartBytes: 6 });
-  const originals = originalsOf(store);
-  assert.ok(originals);
-  const bytes = text("twelve bytes");
-  stub.plant("in/a", bytes);
-  stub.plant(`grove/sha256/${sha(bytes)}`, text("short"));
-  const [item] = (await originals.list("in/")).items;
-  assert.ok(item);
-  await assert.rejects(
-    originals.copy(item.key, item.identity, sha(bytes)),
-    (error) => error instanceof StoreError && error.kind === "hash_mismatch",
-  );
-  assert.equal(stub.uploads.size, 0);
-});
