@@ -109,6 +109,9 @@ interface WorkerLike {
 }
 
 interface XhrLike {
+  readonly HEADERS_RECEIVED: number;
+  readyState: number;
+  onreadystatechange: (() => void) | null;
   status: number;
   responseText: string;
   upload: {
@@ -377,7 +380,7 @@ export function createFileClient(options: FileClientOptions): FileClient {
     signal: AbortSignal | undefined,
     onProgress: ((p: TransferProgress) => void) | undefined,
     Xhr: new () => XhrLike,
-  ): Promise<{ status: number; text: string }> {
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
       signal?.throwIfAborted();
       const xhr = new Xhr();
@@ -391,14 +394,20 @@ export function createFileClient(options: FileClientOptions): FileClient {
           loaded: event.loaded,
           ...(event.lengthComputable ? { total: event.total } : {}),
         });
-      xhr.onload = () => {
-        done();
-        resolve({ status: xhr.status, text: xhr.responseText });
+      // XHR clears the status before firing error if the response body breaks.
+      let headerStatus = 0;
+      xhr.onreadystatechange = () => {
+        if (xhr.readyState === xhr.HEADERS_RECEIVED) headerStatus = xhr.status;
       };
-      xhr.onerror = () => {
+      const complete = (status: number, text?: string) => {
         done();
-        reject(new StoreError("unavailable", "The upload could not be sent"));
+        if (status && (status < 200 || status >= 300)) reject(answerError(status, text ?? ""));
+        else if (text === undefined)
+          reject(new StoreError("unavailable", "The upload could not be sent"));
+        else resolve(text);
       };
+      xhr.onload = () => complete(xhr.status, xhr.responseText);
+      xhr.onerror = () => complete(headerStatus);
       xhr.onabort = () => {
         done();
         reject(signal?.reason);
@@ -450,17 +459,7 @@ export function createFileClient(options: FileClientOptions): FileClient {
     );
     let text: string;
     if (!options.fetch && globals.XMLHttpRequest) {
-      const result = await putWithXhr(
-        url,
-        file,
-        headers,
-        signal,
-        onProgress,
-        globals.XMLHttpRequest,
-      );
-      if (result.status < 200 || result.status >= 300)
-        throw answerError(result.status, result.text);
-      text = result.text;
+      text = await putWithXhr(url, file, headers, signal, onProgress, globals.XMLHttpRequest);
     } else {
       const response = await send(url, { method: "PUT", headers, body: file }, signal);
       text = await readBody(() => response.text(), signal);

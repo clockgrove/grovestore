@@ -66,3 +66,48 @@ for (const operation of ["upload", "list", "download", "remove", "reuse"] as con
     });
   });
 }
+
+it("XHR upload preserves the refusal status when the body breaks", async (t) => {
+  const globals = globalThis as { XMLHttpRequest?: unknown };
+  const original = Object.getOwnPropertyDescriptor(globals, "XMLHttpRequest");
+  t.after(() => {
+    if (original) Object.defineProperty(globals, "XMLHttpRequest", original);
+    else delete globals.XMLHttpRequest;
+  });
+  const client = createFileClient({ baseUrl: "https://example.org/files" });
+  for (const [status, kind] of [
+    [401, "unauthenticated"],
+    [403, "forbidden"],
+    [413, "invalid_input"],
+  ] as const) {
+    globals.XMLHttpRequest = class {
+      HEADERS_RECEIVED = 2;
+      readyState = 0;
+      status = 0;
+      upload = {};
+      onreadystatechange?: () => void;
+      onerror?: () => void;
+      open() {}
+      setRequestHeader() {}
+      send() {
+        this.readyState = this.HEADERS_RECEIVED;
+        this.status = status;
+        this.onreadystatechange?.();
+        // A network error resets the response before DONE and error fire.
+        this.readyState = 4;
+        this.status = 0;
+        this.onreadystatechange?.();
+        this.onerror?.();
+      }
+    };
+    await assert.rejects(
+      client.upload(new Blob(["data"]), { name: "file", reuse: false }),
+      (error) => {
+        assert.ok(error instanceof StoreError);
+        assert.equal(error.kind, kind);
+        assert.equal(error.details.status, status);
+        return true;
+      },
+    );
+  }
+});
