@@ -134,6 +134,9 @@ export interface PutStreamOptions extends PutOptions {
 /** Opens the body from its start; an adapter calls it again to restart a write. */
 export type StreamSource = () => ReadableStream<Uint8Array>;
 
+/** A direct putStream body has no second reader. */
+export class StreamAlreadyRead extends StoreError {}
+
 export interface WriteIdentity {
   /** Unix milliseconds at the precision the store reports. */
   modifiedAt: number;
@@ -2215,7 +2218,7 @@ function wrapBackendAsStore(
         hash,
         () => {
           if (used) {
-            throw new StoreError("unavailable", "The stream cannot be read again", {
+            throw new StreamAlreadyRead("unavailable", "The stream cannot be read again", {
               details: { operation: "putStream", hash },
             });
           }
