@@ -96,6 +96,8 @@ Return `undefined` when a variable is missing. An answer with empty strings turn
 
 For `vercel-blob`, return `undefined` when the variable is missing.
 
+On `gs`, `put`, `putStream` and `putFile` retry transient failures of a buffered non-final part up to twice. If `putStream` fails with `unavailable`, open a fresh stream to try again.
+
 ### Azure permissions
 
 | Credential | `list` | `remove` | `share` |

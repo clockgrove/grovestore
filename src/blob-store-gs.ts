@@ -662,6 +662,40 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           throw fail("put", error);
         }
       }
+      // A failed buffered part has already used its retries. Do not replay the whole upload too.
+      const failedParts = new WeakSet<StoreError>();
+      async function sendBufferedPart(
+        uri: string,
+        buffers: Uint8Array[],
+        offset: number,
+        signal?: AbortSignal,
+      ) {
+        const end = offset + PART_BYTES - 1;
+        try {
+          await retrying(signal, async () => {
+            const response = await scoped(signal, () =>
+              session.bucket.storage.storageTransport.authClient.request({
+                url: uri,
+                method: "PUT",
+                headers: {
+                  "Content-Length": String(PART_BYTES),
+                  "Content-Range": `bytes ${offset}-${end}/*`,
+                  "Content-Type": "application/octet-stream",
+                },
+                data: Readable.from(buffers, { objectMode: false }),
+                validateStatus: (status) => status === 308,
+                retry: false,
+              }),
+            );
+            if (response.headers.get("range") !== `bytes=0-${end}`)
+              throw new Error("Google Cloud did not acknowledge the full upload part");
+          });
+        } catch (error) {
+          const failure = fail("put", error);
+          failedParts.add(failure);
+          throw failure;
+        }
+      }
       async function uploadOnce(
         hash: string,
         source: StreamSource,
@@ -688,33 +722,48 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             return "held";
           }
           let sent = 0;
-          let crc: string | undefined;
-          for await (const { buffers, bytes, last } of uploadParts(source(), PART_BYTES)) {
-            const partial = last ? {} : { chunkSize: PART_BYTES, isPartialUpload: true };
-            const target = file(hash, "put").createWriteStream({
+          const options = {
+            preconditionOpts: { ifGenerationMatch: 0 },
+            metadata: {
+              contentType: "application/octet-stream",
+              ...(cacheControl ? { cacheControl } : {}),
+            },
+          };
+          const crc = session.bucket.crc32cGenerator();
+          for await (const { buffers, last } of uploadParts(source(), PART_BYTES)) {
+            const object = file(hash, "put");
+            // The SDK's partial writer can finish before its request fails. Await the
+            // range acknowledgement while even a one-shot source can replay this part.
+            if (!last) {
+              if (!sessionUri) {
+                await scoped(signal, async () => {
+                  [sessionUri] = await object.createResumableUpload(options);
+                  if (cancelled) void cancelSession(sessionUri);
+                });
+              }
+              await sendBufferedPart(sessionUri!, buffers, sent, signal);
+              for (const buffer of buffers)
+                crc.update(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength));
+              sent += PART_BYTES;
+              continue;
+            }
+            const target = object.createWriteStream({
+              ...options,
               resumable: true,
-              preconditionOpts: { ifGenerationMatch: 0 },
-              metadata: {
-                contentType: "application/octet-stream",
-                ...(cacheControl ? { cacheControl } : {}),
-              },
-              ...(sessionUri ? { uri: sessionUri, offset: sent, resumeCRC32C: crc } : {}),
-              ...partial,
+              ...(sessionUri
+                ? { uri: sessionUri, offset: sent, resumeCRC32C: crc.toString() }
+                : {}),
             });
             writer = target;
             target.on("uri", (uri: string) => {
               sessionUri = uri;
               if (cancelled) void cancelSession(uri);
             });
-            target.on("crc32c", (value: string) => {
-              crc = value;
-            });
             await scoped(signal, () =>
               pipeline(Readable.from(buffers, { objectMode: false }), target, {
                 ...(signal ? { signal } : {}),
               }),
             );
-            sent += bytes;
           }
         } catch (error) {
           writer?.destroy();
@@ -752,6 +801,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             if (
               !(error instanceof StoreError) ||
               error instanceof IdentityFailure ||
+              failedParts.has(error) ||
               error.kind !== "unavailable" ||
               !(
                 retryable((error.details as { status?: number } | undefined)?.status) ||
