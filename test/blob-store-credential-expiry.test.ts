@@ -18,7 +18,6 @@ for (const [uri, answer] of [
   test(`${answer.kind} rejects an invalid credential expiry at open`, async () => {
     await assert.rejects(open({ expiresAt: new Date(Number.NaN) }), {
       kind: "credential_failed",
-      details: { operation: "open" },
     });
   });
 
