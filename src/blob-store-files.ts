@@ -4,6 +4,7 @@ import {
   type BlobStore,
   type CallOptions,
   type FileRecords,
+  INSPECT,
   type Original,
   originalsOf,
   parseHash,
@@ -745,10 +746,7 @@ export function openFiles(store: BlobStore): FileStore {
             ? {
                 ...write,
                 putOptions: { [RULES_CHECKED]: true },
-                async inspect(content) {
-                  const type = await rules.checkContent(content, claim);
-                  if (type !== undefined) found.type = type;
-                },
+                [INSPECT]: rules.inspector(claim, found),
               }
             : write,
         );

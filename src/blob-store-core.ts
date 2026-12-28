@@ -1382,6 +1382,40 @@ function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
   return platform.files;
 }
 
+/** Validate put options and apply the tighter limit to the original bytes. */
+export function putLimits(options?: PutSourceOptions) {
+  const operation = "put";
+  const givenMax = options?.maxSize;
+  if (givenMax !== undefined && !(Number.isSafeInteger(givenMax) && givenMax >= 0)) {
+    throw new StoreError("invalid_input", "put takes a maxSize, a non-negative integer", {
+      details: { operation, maxSize: givenMax },
+    });
+  }
+  const inspector = inspectorOf(options);
+  const inspectorCaps =
+    inspector?.maxSize !== undefined && (givenMax === undefined || inspector.maxSize < givenMax);
+  const maxSize = inspectorCaps ? inspector?.maxSize : givenMax;
+  const tempDir = options?.tempDir;
+  if (tempDir !== undefined && (typeof tempDir !== "string" || tempDir === "")) {
+    throw new StoreError("invalid_input", "put takes a tempDir, a folder path", {
+      details: { operation, tempDir },
+    });
+  }
+  const tooLong = () =>
+    (inspectorCaps ? inspector?.tooLong?.() : undefined) ??
+    new StoreError("invalid_input", "The source is longer than maxSize", {
+      details: { operation, maxSize },
+    });
+
+  return {
+    inspector,
+    tempDir,
+    checkSize(size: number) {
+      if (maxSize !== undefined && size > maxSize) throw tooLong();
+    },
+  };
+}
+
 /** Internal: keep a one-shot body for later writes while its first destination reads it. */
 export async function replayFile(): Promise<TempFile | undefined> {
   const files = platform.files;
@@ -1430,16 +1464,14 @@ export async function spoolStream(
   options: {
     operation: string;
     tempDir?: string;
-    maxSize?: number;
+    checkSize(size: number): void;
     signal?: AbortSignal;
     onChunk?: (count: number) => void;
-    /** The error thrown when the stream passes maxSize. */
-    tooLong?: () => Error;
     /** How many leading bytes to keep in `head`; none by default. */
     headBytes?: number;
   },
 ): Promise<Spooled> {
-  const { operation, tempDir, maxSize, signal, onChunk, tooLong } = options;
+  const { operation, tempDir, checkSize, signal, onChunk } = options;
   if (source.locked) {
     throw new StoreError("invalid_input", "put takes a stream that is not locked", {
       details: { operation },
@@ -1474,12 +1506,7 @@ export async function spoolStream(
       }
       if (result.done) break;
       count += result.value.length;
-      if (maxSize !== undefined && count > maxSize) {
-        if (tooLong) throw tooLong();
-        throw new StoreError("invalid_input", "The source is longer than maxSize", {
-          details: { operation, maxSize },
-        });
-      }
+      checkSize(count);
       onChunk?.(count);
       digest.update(result.value);
       if (headLength < head.length) {
@@ -2057,32 +2084,11 @@ function wrapBackendAsStore(
       const refresh = wantsRefresh(options);
       requireWrite();
       const operation = "put";
-      const givenMax = options?.maxSize;
-      if (givenMax !== undefined && !(Number.isSafeInteger(givenMax) && givenMax >= 0)) {
-        throw new StoreError("invalid_input", "put takes a maxSize, a non-negative integer", {
-          details: { operation, maxSize: givenMax },
-        });
-      }
-      const inspector = inspectorOf(options);
-      const inspectorCaps =
-        inspector?.maxSize !== undefined &&
-        (givenMax === undefined || inspector.maxSize < givenMax);
-      const maxSize = inspectorCaps ? inspector?.maxSize : givenMax;
-      const tempDir = options?.tempDir;
-      if (tempDir !== undefined && (typeof tempDir !== "string" || tempDir === "")) {
-        throw new StoreError("invalid_input", "put takes a tempDir, a folder path", {
-          details: { operation, tempDir },
-        });
-      }
-      const tooLong = () =>
-        (inspectorCaps ? inspector?.tooLong?.() : undefined) ??
-        new StoreError("invalid_input", "The source is longer than maxSize", {
-          details: { operation, maxSize },
-        });
+      const { inspector, tempDir, checkSize } = putLimits(options);
 
       async function putBytes(bytes: Uint8Array): Promise<string> {
         const progress = progressReporter(options?.onProgress, bytes.length);
-        if (maxSize !== undefined && bytes.length > maxSize) throw tooLong();
+        checkSize(bytes.length);
         const hash = sha256(bytes);
         if (inspector) {
           await inspector.inspect({
@@ -2126,7 +2132,7 @@ function wrapBackendAsStore(
 
       if (typeof Blob !== "undefined" && source instanceof Blob) {
         const blob = source;
-        if (maxSize !== undefined && blob.size > maxSize) throw tooLong();
+        checkSize(blob.size);
         const size = blob.size;
         const digest = createHash("sha256");
         const reader = blob.stream().getReader();
@@ -2186,10 +2192,9 @@ function wrapBackendAsStore(
         } = await spoolStream(source, {
           operation,
           tempDir,
-          maxSize,
+          checkSize,
           signal,
           onChunk: (count) => progress?.update(count),
-          tooLong,
           headBytes: inspector ? HEAD_BYTES : 0,
         });
         try {

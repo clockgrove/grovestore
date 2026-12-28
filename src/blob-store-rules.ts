@@ -102,6 +102,7 @@ export const RULES_CHECKED: unique symbol = Symbol("grovestore.rulesChecked");
 
 /** Internal: the rules of a store, for code that checks content the store did not receive through put. */
 export interface RuleSet {
+  inspector(claim: Claim, found?: FoundType): Inspector;
   checkClaim(claim: { size?: number; type?: string; name?: string }): void;
   checkContent(content: InspectedContent, claim: Claim): Promise<string | undefined>;
   /** Whether the rules refuse these bytes whatever type is claimed and with no name: true for content no caller could store. */
@@ -111,7 +112,6 @@ export interface RuleSet {
 /** One wrapper's own rules: what its calls use beyond what `rulesOf` gives. */
 interface OwnRules extends RuleSet {
   readonly needsContent: boolean;
-  inspector(claim: Claim, found?: FoundType): Inspector;
   checkLink(expiresInS: number): void;
 }
 
@@ -320,6 +320,9 @@ function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
     checkClaim(claim) {
       inner.checkClaim(claim);
       outer.checkClaim(claim);
+    },
+    inspector(claim, found) {
+      return chain(outer.inspector(claim, found), inner.inspector(claim));
     },
     async checkContent(content, claim) {
       await inner.checkContent(content, claim);

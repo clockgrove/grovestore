@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import {
   type BlobStore,
-  type InspectedContent,
-  type PutOptions,
+  type INSPECT,
+  type Inspector,
+  putLimits,
+  type PutSourceOptions,
   type PutSource,
   type ReadOptions,
   type TempFile,
@@ -23,11 +25,8 @@ export interface GzipStored {
   originalSize?: number;
 }
 
-export interface GzipOptions extends PutOptions {
-  maxSize?: number;
-  tempDir?: string;
-  /** Sees the original content before anything is stored, and refuses it by throwing. */
-  inspect?: (content: InspectedContent) => Promise<void>;
+export interface GzipOptions extends PutSourceOptions {
+  [INSPECT]?: Inspector;
   /** More options for the store's putStream. */
   putOptions?: object;
 }
@@ -49,7 +48,7 @@ function streamOf(bytes: Uint8Array): Bytes {
 /** Reads the content once, measuring it and its gzip; the gzip is never held. */
 async function measure(
   open: () => Bytes,
-  maxSize: number | undefined,
+  checkSize: (size: number) => void,
   signal: AbortSignal | undefined,
 ) {
   const source = open().getReader();
@@ -81,11 +80,7 @@ async function measure(
       }
       if (result.done) break;
       originalSize += result.value.length;
-      if (maxSize !== undefined && originalSize > maxSize) {
-        throw new StoreError("invalid_input", "The source is longer than maxSize", {
-          details: { operation: "put", maxSize },
-        });
-      }
+      checkSize(originalSize);
       original.update(result.value);
       await writer.write(result.value as Uint8Array<ArrayBuffer>);
     }
@@ -108,9 +103,10 @@ async function measure(
 export async function putGzip(
   store: BlobStore,
   source: PutSource,
-  options: GzipOptions & { signal?: AbortSignal },
+  options: GzipOptions,
 ): Promise<GzipStored> {
-  const { signal, maxSize, tempDir, onProgress, inspect, putOptions } = options;
+  const { signal, onProgress, putOptions } = options;
+  const { inspector, tempDir, checkSize } = putLimits(options);
   let temp: TempFile | undefined;
   try {
     let open: () => Bytes;
@@ -124,9 +120,10 @@ export async function putGzip(
       open = () => streamOf(bytes);
     } else if (typeof Blob !== "undefined" && source instanceof Blob) {
       const blob = source;
+      checkSize(blob.size);
       open = () => blob.stream() as Bytes;
     } else if (source instanceof ReadableStream) {
-      const spooled = await spoolStream(source, { operation: "put", tempDir, maxSize, signal });
+      const spooled = await spoolStream(source, { operation: "put", tempDir, checkSize, signal });
       temp = spooled.temp;
       const file = temp;
       open = () => file.read();
@@ -137,10 +134,10 @@ export async function putGzip(
         { details: { operation: "put" } },
       );
     }
-    const seen = await measure(open, maxSize, signal);
-    if (inspect) {
+    const seen = await measure(open, checkSize, signal);
+    if (inspector) {
       const head = await streamHead(open());
-      await inspect({
+      await inspector.inspect({
         hash: seen.originalHash,
         size: seen.originalSize,
         head,
