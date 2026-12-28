@@ -134,8 +134,12 @@ export interface PutStreamOptions extends PutOptions {
 /** Opens the body from its start; an adapter calls it again to restart a write. */
 export type StreamSource = () => ReadableStream<Uint8Array>;
 
-/** A direct putStream body has no second reader. */
-export class StreamAlreadyRead extends StoreError {}
+const singleUse = new WeakSet<StreamSource>();
+
+/** Internal: a direct putStream body has no second reader. */
+export function isSingleUse(source: StreamSource): boolean {
+  return singleUse.has(source);
+}
 
 export interface WriteIdentity {
   /** Unix milliseconds at the precision the store reports. */
@@ -1373,6 +1377,18 @@ function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
   return platform.files;
 }
 
+/** Internal: keep a one-shot body for later writes while its first destination reads it. */
+export async function replayFile(): Promise<TempFile | undefined> {
+  const files = platform.files;
+  if (!files?.createTemp || !files.tempDir) return undefined;
+  const dir = files.tempDir();
+  try {
+    return await files.createTemp(dir);
+  } catch (error) {
+    throw tempFailure(error, dir);
+  }
+}
+
 /** A stream of unknown size spooled into a temporary file, hashed on the way. */
 export interface Spooled {
   temp: TempFile;
@@ -1606,7 +1622,7 @@ function wrapBackendAsStore(
     signal: AbortSignal | undefined,
     refresh?: boolean,
     progress?: Reporter,
-    spooled?: boolean,
+    input?: "spooled" | "single-use",
   ): Promise<void> {
     const options = { size, signal, ...(refresh ? { refresh: true } : {}) };
     if (progress) {
@@ -1615,13 +1631,14 @@ function wrapBackendAsStore(
         const wrapper: ReadableStream<Uint8Array> = countingStream(
           open(),
           (bytes) => {
-            if (!spooled && !drained.has(wrapper)) progress.update(bytes);
+            if (input !== "spooled" && !drained.has(wrapper)) progress.update(bytes);
           },
           () => {},
         );
         return wrapper;
       };
     }
+    if (input === "single-use") singleUse.add(source);
     const result = await settleWrite(signal, async (): Promise<void | "held"> => {
       if (backend.putStream) {
         const putStream = backend.putStream;
@@ -2178,7 +2195,7 @@ function wrapBackendAsStore(
             signal,
             refresh,
             progress,
-            true,
+            "spooled",
           );
           return hash;
         } catch (error) {
@@ -2218,7 +2235,7 @@ function wrapBackendAsStore(
         hash,
         () => {
           if (used) {
-            throw new StreamAlreadyRead("unavailable", "The stream cannot be read again", {
+            throw new StoreError("unavailable", "The stream cannot be read again", {
               details: { operation: "putStream", hash },
             });
           }
@@ -2235,6 +2252,7 @@ function wrapBackendAsStore(
         signal,
         refresh,
         progressReporter(options?.onProgress, size),
+        "single-use",
       );
       return hash;
     },

@@ -123,6 +123,7 @@ describe("fallback store", () => {
       let offset = 0;
       for (const c of children) {
         c.fault.on = ({ operation }) => {
+          if (operation === "get") return "forbidden";
           if (operation === "put") starts.push(offset);
           return undefined;
         };
@@ -137,7 +138,10 @@ describe("fallback store", () => {
       assert.equal(await store.putStream(hash, stream, { size: bytes.length }), hash);
       assert.ok((starts[0] ?? bytes.length) < bytes.length);
       assert.deepEqual(starts.slice(1), [bytes.length, bytes.length]);
-      for (const c of children) assert.deepEqual(await c.store.get(hash), bytes);
+      for (const c of children) {
+        c.fault.on = undefined;
+        assert.deepEqual(await c.store.get(hash), bytes);
+      }
     });
 
     it(`reports the required fallback stores with write ${write}`, async () => {

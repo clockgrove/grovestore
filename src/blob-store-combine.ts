@@ -9,7 +9,8 @@ import {
   type StoreBackend,
   type StoreDescription,
   StoreError,
-  StreamAlreadyRead,
+  isSingleUse,
+  replayFile,
   type StoreErrorKind,
   type StoreOperation,
   type StoreEntry,
@@ -220,12 +221,12 @@ export function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapt
 
   async function writeTo(
     signal: AbortSignal | undefined,
-    send: (store: BlobStore) => Promise<unknown>,
+    send: (store: BlobStore, index: number) => Promise<unknown>,
   ): Promise<void> {
     for (const [index, store] of stores.entries()) {
       signal?.throwIfAborted();
       try {
-        await send(store);
+        await send(store, index);
       } catch (error) {
         if (index < requiredWrites) throw error;
         signal?.throwIfAborted();
@@ -314,24 +315,44 @@ export function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapt
           firstThatAnswers(stores, (s) => s.stat(hash, { signal: callOptions?.signal })),
         async putStream(hash, source, putOptions: PutStreamOptions) {
           const { size, signal, refresh } = putOptions;
-          await writeTo(signal, async (store) => {
-            let body: ReadableStream<Uint8Array>;
-            try {
-              body = source();
-            } catch (error) {
-              // Direct putStream has only one reader. The main store has now accepted its bytes.
-              if (!(error instanceof StreamAlreadyRead)) throw error;
-              body = await main.getStream(hash, { signal });
-            }
-            try {
-              await store.putStream(hash, body, { size, signal, refresh });
-            } catch (error) {
-              // A store can refuse a write before taking a reader.
-              void body.cancel().catch(() => {});
-              throw error;
-            }
-          });
-          signal?.throwIfAborted();
+          const once = stores.length > 1 && isSingleUse(source);
+          const file = once ? await replayFile() : undefined;
+          async function open(index: number): Promise<ReadableStream<Uint8Array>> {
+            if (!once) return source();
+            // Without a filesystem the accepted main blob is the only replayable copy.
+            if (index > 0) return file ? file.read() : main.getStream(hash, { signal });
+            if (!file) return source();
+            // Backpressure from either write bounds the amount read ahead.
+            let written = 0;
+            return source().pipeThrough(
+              new TransformStream<Uint8Array, Uint8Array>({
+                async transform(chunk, controller) {
+                  written += chunk.byteLength;
+                  if (written > size)
+                    throw new StoreError("hash_mismatch", "The stream exceeds its size");
+                  await file.write(chunk);
+                  controller.enqueue(chunk);
+                },
+                flush: () => file.close(),
+              }),
+            );
+          }
+          try {
+            await writeTo(signal, async (store, index) => {
+              const body = await open(index);
+              try {
+                await store.putStream(hash, body, { size, signal, refresh });
+              } catch (error) {
+                // A store can refuse a write before taking a reader.
+                void body.cancel().catch(() => {});
+                throw error;
+              }
+            });
+            signal?.throwIfAborted();
+          } finally {
+            await file?.close().catch(() => {});
+            await file?.remove().catch(() => {});
+          }
         },
         getStream: (hash, readOptions) =>
           streamFromFirst(stores, (s) => s.getStream(hash, { signal: readOptions?.signal })),
