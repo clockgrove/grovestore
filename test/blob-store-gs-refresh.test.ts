@@ -40,7 +40,8 @@ async function setup(t: TestContext, bytes: Uint8Array) {
 }
 
 const small = Buffer.from("refresh me");
-const large = new Uint8Array(5 * 1024 * 1024).fill(7);
+// One byte over the size from which the store is asked before the bytes are sent.
+const large = new Uint8Array(5 * 1024 * 1024 + 1).fill(7);
 
 for (const [name, bytes] of [
   ["small", small],
