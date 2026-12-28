@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { it, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { fileAdapter } from "../src/blob-store-file.ts";
+import { fileAdapter, openFileRoot } from "../src/blob-store-file.ts";
 import { openFiles } from "../src/blob-store-files.ts";
 import { StoreRegistry } from "../src/blob-store.ts";
 import { sha256Hex } from "../src/sha256.ts";
@@ -40,9 +40,13 @@ async function setup(t: TestContext, onFlush?: () => void) {
     if (path === target) events.push("rename");
     if (path.startsWith(join(root, "metadata", "names") + sep)) events.push("entry");
   });
-  const run = (signal?: AbortSignal) =>
-    Array.fromAsync(openFiles(store).importOriginals({ prefix: "", signal }));
-  return { run, events, blobs, target };
+  const run = async () => {
+    const results = [];
+    for await (const result of openFiles(store).importOriginals({ prefix: "" }))
+      results.push(result);
+    return results;
+  };
+  return { run, events, blobs, target, root };
 }
 
 it("flushes the copied blob before rename and entry publication", async (t) => {
@@ -66,8 +70,16 @@ it("cleans up an interrupted import when the flush fails", async (t) => {
 it("cleans up an interrupted import when aborted during the flush", async (t) => {
   const controller = new AbortController();
   const reason = new Error("stop");
-  const { run, events, blobs } = await setup(t, () => controller.abort(reason));
-  await assert.rejects(run(controller.signal), reason);
+  const { root, events, blobs } = await setup(t, () => controller.abort(reason));
+  // The registry rejects immediately on abort. Await the adapter itself to observe cleanup.
+  const { originals } = openFileRoot(root);
+  assert.ok(originals);
+  const [item] = (await originals.list("original", {})).items;
+  assert.ok(item);
+  await assert.rejects(
+    originals.copy(item.key, item.identity, sha256Hex("content"), { signal: controller.signal }),
+    reason,
+  );
   assert.deepEqual(events, ["flush"]);
   assert.deepEqual(await fsp.readdir(blobs), []);
 });
