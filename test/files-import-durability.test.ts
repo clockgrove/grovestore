@@ -14,6 +14,7 @@ async function setup(
   t: TestContext,
   onFlush?: () => void,
   onRename?: (path: string, done: boolean) => void,
+  failFolder?: string,
 ) {
   const root = await tempDir("import-flush");
   t.after(() => cleanup(root));
@@ -35,6 +36,15 @@ async function setup(
         await sync();
         events.push("flush");
         onFlush?.();
+      });
+    }
+    if (
+      failFolder &&
+      (path === blobs ? failFolder === "sha256" : path.includes(join("metadata", failFolder) + sep))
+    ) {
+      failFolder = undefined;
+      t.mock.method(handle, "sync", async () => {
+        throw Object.assign(new Error("folder sync failed"), { code: "EIO" });
       });
     }
     return handle;
@@ -168,3 +178,19 @@ it("recovers an abandoned publication claim for the same hash", async (t) => {
   assert.equal(result?.kind, "imported");
   assert.deepEqual(await fsp.readdir(blobs), [hash]);
 });
+
+for (const folder of ["sha256", "names"]) {
+  it(`rolls back an interrupted import when syncing the ${folder} folder fails`, {
+    skip: process.platform === "win32",
+  }, async (t) => {
+    const { run, blobs, store, events } = await setup(t, undefined, undefined, folder);
+    const [result] = await run();
+    assert.equal(result?.kind, "failed");
+    assert.deepEqual(
+      events,
+      folder === "names" ? ["flush", "rename", "entry"] : ["flush", "rename"],
+    );
+    assert.deepEqual(await fsp.readdir(blobs), []);
+    assert.equal(await openFiles(store).latest("original"), undefined);
+  });
+}

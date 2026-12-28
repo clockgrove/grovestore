@@ -140,7 +140,7 @@ async function syncFolder(path: string): Promise<void> {
   if (process.platform === "win32") return;
   let handle: FileHandle | undefined;
   try {
-    handle = await open(path, "r");
+    handle = await fsp.open(path, "r");
     await handle.sync();
   } catch (error) {
     if (["EIO", "ENOSPC", "EDQUOT"].includes(codeOf(error) ?? "")) throw error;
@@ -788,8 +788,11 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
           } catch (error) {
             // Entry rename can succeed even if syncing its folder fails. Keep
             // the blob if we cannot first remove that entry.
-            if (options instanceof ImportCopy && options.entryKey)
+            if (options instanceof ImportCopy && options.entryKey) {
               await records.remove(options.entryKey);
+              // A crash must not restore the entry after its blob is gone.
+              await syncFolder(dirname(pathOf(options.entryKey)));
+            }
             if (!held) await remove(hash);
             throw error;
           }
