@@ -426,6 +426,9 @@ async function openBackend(
       : {}),
   });
 
+  const listPrefix = prefix === "" ? "sha256/" : `${prefix}/sha256/`;
+  const keyOf = (hash: string) => listPrefix + hash;
+
   if (config.conditionalWrites) {
     client.middlewareStack.add(
       (next, middlewareContext) => async (args) => {
@@ -433,6 +436,8 @@ async function openBackend(
         const req = args.request as { headers?: Record<string, string> };
         if (
           (name === "PutObjectCommand" || name === "CompleteMultipartUploadCommand") &&
+          "Key" in args.input &&
+          args.input.Key?.startsWith(listPrefix) &&
           req.headers
         ) {
           req.headers["if-none-match"] = "*";
@@ -462,8 +467,6 @@ async function openBackend(
     );
   }
 
-  const keyOf = (hash: string) => (prefix === "" ? `sha256/${hash}` : `${prefix}/sha256/${hash}`);
-  const listPrefix = prefix === "" ? "sha256/" : `${prefix}/sha256/`;
   const fail = (error: unknown, operation: string, mayBeAbsent = false, signal?: AbortSignal) => {
     if (signal?.aborted) return signal.reason;
     const identity = label ?? current.id;
