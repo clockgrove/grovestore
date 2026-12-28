@@ -752,7 +752,10 @@ export class S3Stub {
             "A header you provided implies functionality that is not implemented",
           );
         }
-        if (headers["if-none-match"] === "*" && this.objects.has(key)) {
+        if (
+          (headers["if-none-match"] === "*" && this.objects.has(key)) ||
+          (headers["if-match"] !== undefined && headers["if-match"] !== this.objects.get(key)?.etag)
+        ) {
           return this.#error(
             412,
             "PreconditionFailed",

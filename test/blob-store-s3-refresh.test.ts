@@ -230,3 +230,37 @@ for (const profile of PROFILES) {
     );
   });
 }
+
+for (const phase of ["last part", "completion"]) {
+  test(`syncStores concurrent multipart renewals collide at ${phase}`, async () => {
+    const { store, stub } = await open("aws", true, { copyMaxBytes: 10, copyPartBytes: 8 });
+    const source = await openBlobStore("memory:");
+    const bytes = data(17, 8);
+    const files = openFiles(source);
+    const entries = [await files.put(bytes, { name: "a" }), await files.put(bytes, { name: "b" })];
+    const { hash, cutoff } = plantOld(stub, bytes);
+    const handle = stub.handle.bind(stub);
+    const renewed = Promise.withResolvers<void>();
+    let paused = false;
+    stub.handle = async (request, options) => {
+      const completing = request.method === "POST" && request.query.uploadId !== undefined;
+      if (!paused && (phase === "completion" ? completing : request.query.partNumber === "3")) {
+        paused = true;
+        await renewed.promise;
+      }
+      const answer = await handle(request, options);
+      if (completing) renewed.resolve();
+      return answer;
+    };
+    await syncStores(source, store);
+    assert.equal(stub.calls("AbortMultipartUpload").length, 1);
+    await assertRefreshed(store, stub, hash, cutoff);
+    for (const entry of entries) {
+      const stream = await openFiles(store).read(entry.id);
+      assert.deepEqual(
+        new Uint8Array(await new Response(stream).arrayBuffer()),
+        new Uint8Array(bytes),
+      );
+    }
+  });
+}
