@@ -4,4 +4,6 @@ The four bulk calls take any iterable or async iterable (`hasMany` and `removeMa
 
 ## Keep two stores in step
 
-`syncStores(source, target)` copies the blobs and named-file entries the target lacks (a file is skipped when `target.has(hash)`); it stores every file before any entry, so an interrupted call leaves no entry without its file and a second call finishes. `mirror: true` (default false) also removes target entries and blobs the source lacks, and fails `invalid_input` on an empty source unless `allowEmptySource: true`. `dryRun: true` returns the `{ plan }` and changes nothing.
+`syncStores(source, target)` copies the blobs and named-file entries the target lacks (a file is skipped when `target.has(hash)`); it stores every file before any entry, so an interrupted call leaves no entry without its file and a second call finishes. `mirror: true` (default false) also removes target entries and blobs the source lacks, and fails `invalid_input` on an empty source unless `allowEmptySource: true`. Before copying any blobs, `syncStores` checks the names of entries the target lacks. If a name breaks a target rule, the whole call rejects with `RuleError`. If the name exceeds the target’s length limit, it rejects with `invalid_input` and `details.reason` set to `"too_long"`.
+
+`dryRun: true` performs the same checks and rejects on the same errors. On success it returns the plan without changing the target.
