@@ -2544,11 +2544,16 @@ function wrapBackendAsStore(
           { details: { operation: "getRange", range } },
         );
       }
+      // Request through EOF when a backend cannot safely compute the range end.
+      const requestLength =
+        length !== undefined && length > Number.MAX_SAFE_INTEGER - offset ? undefined : length;
       const read = await raceAbort(
         signal,
         () =>
           learn("get", () =>
-            guarded(() => getRange.call(backend, hash, { offset, length }, { signal })),
+            guarded(() =>
+              getRange.call(backend, hash, { offset, length: requestLength }, { signal }),
+            ),
           ),
         (late) => late.stream.cancel().catch(noop),
       );

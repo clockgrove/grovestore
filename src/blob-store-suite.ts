@@ -1031,6 +1031,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         const hash = await seed(store, bytes);
         const cases: [ByteRange, Uint8Array][] = [
           [{ offset: 100, length: 50 }, bytes.subarray(100, 150)],
+          [{ offset: 4, length: Number.MAX_SAFE_INTEGER }, bytes.subarray(4)],
           [{ offset: 2990 }, bytes.subarray(2990)],
           [{ offset: 2990, length: 100 }, bytes.subarray(2990)],
           [{ offset: 3000 }, new Uint8Array(0)],
