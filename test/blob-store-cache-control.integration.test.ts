@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { after, before, test } from "node:test";
 import { BlobServiceClient } from "@azure/storage-blob";
 import {
@@ -13,12 +13,12 @@ import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { type Azurite, startAzurite } from "./helpers/azurite.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 import { createS3Stub } from "./helpers/s3-stub.ts";
+import { expectedHash as sha } from "./helpers/store-fixture.ts";
 
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const KEY_ID = "AKIASTUBKEYID0123456";
 const SECRET = "stub/Secret+Key/0123456789";
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const bytesOf = (length: number, seed: number) =>
   Uint8Array.from({ length }, (_, i) => (i * 31 + seed) % 251);
 

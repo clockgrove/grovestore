@@ -14,6 +14,7 @@ import type { IHttpClient } from "@azure/storage-blob";
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { CEILING, measureRoundTrip, SIZES } from "./helpers/memory.ts";
+import { expectedHash as hashOf } from "./helpers/store-fixture.ts";
 
 const uri = "az://account/container/pre";
 const key: CredentialAnswer = {
@@ -361,8 +362,6 @@ test("az does not send a large blob the container holds", async (t) => {
     kind: "hash_mismatch",
   });
 });
-
-const hashOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 test("az abort during putStream rejects with the reason and commits nothing", async (t) => {
   const stub = await azStub(t);

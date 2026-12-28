@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,15 +11,8 @@ import {
 } from "../src/blob-store.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { memoryAdapter } from "../src/blob-store-memory.ts";
+import { expectedHash as sha, uploadBytes as data, pausedToken } from "./helpers/store-fixture.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
-
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
-function data(length: number, seed: number): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
 
 interface Opened {
   store: BlobStore;
@@ -67,21 +59,11 @@ async function withFile<T>(bytes: Uint8Array, run: (path: string, dir: string) =
 }
 
 async function pause(o: Opened, path: string, partSize: number, after: number): Promise<string> {
-  let token = "";
   const controller = new AbortController();
   o.onSend.run = (number) => {
     if (number === after) controller.abort(new Error("paused"));
   };
-  await assert.rejects(
-    o.store.putFile(path, {
-      partSize,
-      signal: controller.signal,
-      onResumeToken: (t) => {
-        token = t;
-      },
-    }),
-    /paused/,
-  );
+  const token = await pausedToken(o.store, path, partSize, controller.signal);
   o.onSend.run = undefined;
   return token;
 }

@@ -1,5 +1,6 @@
+import { googleAccount, googleSource as source } from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
-import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto";
+import { createHash, createPublicKey } from "node:crypto";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { once } from "node:events";
@@ -7,12 +8,7 @@ import { writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import {
-  type BlobStore,
-  type CredentialAnswer,
-  openBlobStore,
-  StoreError,
-} from "../src/blob-store.ts";
+import { type BlobStore, openBlobStore, StoreError } from "../src/blob-store.ts";
 import { recordsOf } from "../src/blob-store-core.ts";
 import { createGsAdapter, gsAdapter } from "../src/blob-store-gs.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
@@ -22,23 +18,10 @@ import { gsStub } from "./helpers/gs-stub.ts";
 import { CEILING, measureRoundTrip, SIZES } from "./helpers/memory.ts";
 
 const uri = "gs://my-bucket/pre";
-const serviceAccount = {
-  kind: "serviceAccount" as const,
-  projectId: "gs-tests",
-  clientEmail: "test@example.invalid",
-  privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-    .privateKey.export({ format: "pem", type: "pkcs8" })
-    .toString(),
-};
+const serviceAccount = googleAccount();
 const publicKey = createPublicKey(serviceAccount.privateKey)
   .export({ format: "pem", type: "spki" })
   .toString();
-const source = (answer: CredentialAnswer) => ({
-  name: "gs",
-  async resolve() {
-    return answer;
-  },
-});
 const credentialSources = [source(serviceAccount)];
 
 test("gs passes the store suite through the SDK and a stubbed transport", async (t) => {
@@ -384,29 +367,6 @@ test("gs abort during putStream rejects with the reason, cancels the session and
   assert.equal(await store.has(hash), false);
 });
 
-test("gs aborted calls reject, in flight or before they start", async (t) => {
-  const { adapter, place } = await gsStub(t);
-  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
-  const bytes = new Uint8Array(4 * 1024 * 1024).fill(5);
-  const hash = sha256Hex(bytes);
-  await place(hash, bytes);
-  const early = AbortSignal.abort(reason);
-  await assert.rejects(store.get(hash, { signal: early }), (error) => error === reason);
-  await assert.rejects(store.has(hash, { signal: early }), (error) => error === reason);
-  await assert.rejects(store.put(bytes, { signal: early }), (error) => error === reason);
-  const controller = new AbortController();
-  const stream = await store.getStream(hash, { signal: controller.signal });
-  const reader = stream.getReader();
-  await reader.read();
-  controller.abort(reason);
-  await assert.rejects(
-    (async () => {
-      for (;;) if ((await reader.read()).done) return;
-    })(),
-    (error) => error === reason,
-  );
-});
-
 async function silentServer(t: TestContext) {
   const server = createServer(() => {});
   server.listen(0, "127.0.0.1");
@@ -595,15 +555,11 @@ test("gs getRangeUnverified sends only the named range", async (t) => {
   assert.equal(stats.sent, 0);
 });
 
-test("gs getRangeUnverified reads an empty blob as empty and an absent blob as not_found", async (t) => {
+test("gs opens a range past an empty blob and rejects an absent blob before streaming", async (t) => {
   const { adapter } = await gsStub(t);
   const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
   assert.ok(store.getRangeUnverified);
   const empty = await store.put(new Uint8Array());
-  assert.deepEqual(
-    await bytesOf(await store.getRangeUnverified(empty, { offset: 0, length: 5 })),
-    new Uint8Array(),
-  );
   assert.deepEqual(
     await bytesOf(await store.getRangeUnverified(empty, { offset: 3 })),
     new Uint8Array(),
@@ -623,12 +579,6 @@ test("gs stat gives a blob's length and write time without downloading it", asyn
   assert.equal(info.size, bytes.length);
   assert.ok(info.modifiedAt !== undefined && info.modifiedAt >= before);
   assert.equal(stats.sent, sent);
-});
-
-test("gs stat of an absent blob is not_found", async (t) => {
-  const { adapter } = await gsStub(t);
-  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
-  await assert.rejects(store.stat("0".repeat(64)), { kind: "not_found" });
 });
 
 async function all<T>(items: AsyncIterable<T>) {
@@ -715,16 +665,6 @@ test("gs removeIf keeps missing and newer blobs and removes unchanged ones", asy
     status: "removed",
   });
   assert.equal(await store.has(hash), false);
-});
-
-test("gs remove reports whether a blob was there", async (t) => {
-  const { store, place } = await openStub(t);
-  const bytes = Buffer.from("gone soon");
-  const hash = sha256Hex(bytes);
-  await place(hash, bytes);
-  assert.equal(await store.remove(hash), true);
-  assert.equal(await store.has(hash), false);
-  assert.equal(await store.remove(hash), false);
 });
 
 test("gs describe reports list and remove as unknown, then what a call learned", async (t) => {

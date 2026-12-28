@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { generateKeyPairSync } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import {
   type BlobStore,
@@ -13,6 +12,7 @@ import { createAzAdapter } from "../src/blob-store-az.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { sha256Hex } from "../src/sha256.ts";
+import { googleAccount } from "./helpers/store-fixture.ts";
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
@@ -80,14 +80,7 @@ const adapters: Record<string, (t: TestContext) => Promise<Opened>> = {
   async gs(t) {
     const stub = await gsStub(t);
     stub.knobs.pageSize = 2;
-    const account = {
-      kind: "serviceAccount" as const,
-      projectId: "gs-tests",
-      clientEmail: "test@example.invalid",
-      privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-        .privateKey.export({ format: "pem", type: "pkcs8" })
-        .toString(),
-    };
+    const account = googleAccount();
     stub.knobs.publicKeys.set(
       account.clientEmail,
       (await import("node:crypto"))

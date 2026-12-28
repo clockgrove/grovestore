@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import {
@@ -11,6 +10,7 @@ import {
   type UploadLink,
 } from "../src/blob-store.ts";
 import { sha256Hex } from "../src/sha256.ts";
+import { googleAccount } from "./helpers/store-fixture.ts";
 import { azStub } from "./helpers/az-stub.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 
@@ -150,14 +150,7 @@ test("az and gs report upload unsupported in describe()", async (t) => {
       {
         name: "gs",
         async resolve() {
-          return {
-            kind: "serviceAccount",
-            projectId: "gs-tests",
-            clientEmail: "test@example.invalid",
-            privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-              .privateKey.export({ format: "pem", type: "pkcs8" })
-              .toString(),
-          };
+          return googleAccount();
         },
       },
     ],

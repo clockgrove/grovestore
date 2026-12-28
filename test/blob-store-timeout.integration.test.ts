@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { test, type TestContext } from "node:test";
@@ -16,6 +15,7 @@ import { createGsAdapter } from "../src/blob-store-gs.ts";
 import { httpsAdapter } from "../src/blob-store-https.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { sha256Hex } from "../src/sha256.ts";
+import { googleAccount } from "./helpers/store-fixture.ts";
 
 const schemes = ["https", "s3", "az", "gs"] as const;
 type Scheme = (typeof schemes)[number];
@@ -29,14 +29,7 @@ const answers: Record<Scheme, CredentialAnswer | undefined> = {
     accountKey: Buffer.alloc(32, 42).toString("base64"),
     identity: "alice",
   },
-  gs: {
-    kind: "serviceAccount",
-    projectId: "gs-tests",
-    clientEmail: "test@example.invalid",
-    privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-      .privateKey.export({ format: "pem", type: "pkcs8" })
-      .toString(),
-  },
+  gs: googleAccount(),
 };
 
 async function listen(t: TestContext, handler: Handler) {

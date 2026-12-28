@@ -1,9 +1,10 @@
+import { googleAccount, googleSource as source } from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
-import { createPublicKey, generateKeyPairSync } from "node:crypto";
+import { createPublicKey } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { type BlobStore, type CredentialAnswer, openBlobStore } from "../src/blob-store.ts";
+import { type BlobStore, openBlobStore } from "../src/blob-store.ts";
 import { contentDispositionFor } from "../src/blob-store-core.ts";
 import { sha256Hex } from "../src/sha256.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
@@ -13,20 +14,7 @@ const uri = "gs://my-bucket/pre";
 const NAME = 'résumé "final"\r\n.pdf';
 const bytes = Buffer.from("shared bytes");
 const hash = sha256Hex(bytes);
-const serviceAccount = {
-  kind: "serviceAccount" as const,
-  projectId: "gs-tests",
-  clientEmail: "test@example.invalid",
-  privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-    .privateKey.export({ format: "pem", type: "pkcs8" })
-    .toString(),
-};
-const source = (answer: CredentialAnswer) => ({
-  name: "gs",
-  async resolve() {
-    return answer;
-  },
-});
+const serviceAccount = googleAccount();
 
 async function openKey(t: TestContext) {
   const stub = await gsStub(t);

@@ -1,22 +1,15 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
+import { expectedHash as sha, uploadBytes as data } from "./helpers/store-fixture.ts";
 import { createS3Stub, type S3Profile, type S3Stub } from "./helpers/s3-stub.ts";
 
 const PROFILES: S3Profile[] = ["aws", "r2"];
 const MIB = 1024 * 1024;
 const HOUR = 3600 * 1000;
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const objectKey = (hash: string) => `pre/fix/sha256/${hash}`;
-
-function data(length: number, seed: number): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
 
 async function open(
   profile: S3Profile,

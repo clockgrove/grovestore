@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto";
+import { createHash, createPublicKey } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -19,19 +19,17 @@ import { fileAdapter } from "../src/blob-store-file.ts";
 import { createGsAdapter } from "../src/blob-store-gs.ts";
 import { httpsAdapter } from "../src/blob-store-https.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
+import {
+  expectedHash as sha,
+  uploadBytes as data,
+  googleAccount,
+} from "./helpers/store-fixture.ts";
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 import { createS3Stub } from "./helpers/s3-stub.ts";
 
 const MIB = 1024 * 1024;
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
-function data(length: number, seed: number): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
 
 const chunked = (bytes: Uint8Array, size = 64 * 1024) => {
   let at = 0;
@@ -93,14 +91,7 @@ const account: CredentialAnswer = {
   accountKey: Buffer.alloc(32, 42).toString("base64"),
   identity: "alice",
 };
-const serviceAccount = {
-  kind: "serviceAccount" as const,
-  projectId: "gs-tests",
-  clientEmail: "test@example.invalid",
-  privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-    .privateKey.export({ format: "pem", type: "pkcs8" })
-    .toString(),
-};
+const serviceAccount = googleAccount();
 const publicKey = createPublicKey(serviceAccount.privateKey)
   .export({ format: "pem", type: "spki" })
   .toString();

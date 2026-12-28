@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +9,7 @@ import {
   StoreRegistry,
 } from "../src/blob-store.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
+import { expectedHash as sha, uploadBytes as data, pausedToken } from "./helpers/store-fixture.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { createS3Stub, type S3Profile, type S3Stub } from "./helpers/s3-stub.ts";
 
@@ -25,14 +25,6 @@ const keySource: CredentialSource = {
 
 const uriFor = (profile: S3Profile) =>
   `s3://bucket/pre/fix${profile === "aws" ? "" : "?endpoint=https://acct.r2.cloudflarestorage.com&region=auto"}`;
-
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
-function data(length: number, seed: number): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
 
 // Each call is a fresh registry, as a later process would have.
 const openStore = (profile: S3Profile, stub: S3Stub): Promise<BlobStore> =>
@@ -54,17 +46,8 @@ async function paused(profile: S3Profile, path: string) {
     if (stub.calls("UploadPart").length === 1) controller.abort(new Error("paused"));
     return answer;
   };
-  let token = "";
-  await assert.rejects(
-    store.putFile(path, {
-      partSize: 5 * MIB,
-      signal: controller.signal,
-      onResumeToken: (t) => {
-        token = t;
-      },
-    }),
-    /paused/,
-  );
+
+  const token = await pausedToken(store, path, 5 * MIB, controller.signal);
   stub.handle = handle;
   return { stub, token };
 }
