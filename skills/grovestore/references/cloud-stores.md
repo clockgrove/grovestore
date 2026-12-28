@@ -137,7 +137,7 @@ On `s3`, `az` and `gs` a request that sends and receives no bytes for 30 s fails
 
 ## Vercel Blob limits and what it cannot do
 
-`vercel-blob` offers `put`, `get`, `has`, `stat`, `list`, `remove` and `removeIf`, streaming both ways in flat memory: one request up to 100 MiB, 8 MiB multipart parts above that, and nothing shows under the key unless the whole upload succeeded. It is registered by the main entry only, not the core (Workers) entry.
+`vercel-blob` offers `put`, `get`, `has`, `stat`, `list`, `remove` and `removeIf`, streaming both ways in flat memory: one request up to 100 MiB (buffered through 8 MiB, then reopened on retry, which fails with `unavailable` for a one-shot `putStream`), 8 MiB multipart parts above 100 MiB, and nothing shows under the key unless the whole upload succeeded. It is registered by the main entry only, not the core (Workers) entry.
 
 - No `share` and no `uploadLink` (`describe()` reports them `unsupported`). Stream the blob through your own route, or use `s3`.
 - Files with names (`openFiles`, the `grovestore` file commands) need a private store; on a public one they fail `unsupported`. Do not split a `sweep` with `from` or `after`: each part lists the store from its start.

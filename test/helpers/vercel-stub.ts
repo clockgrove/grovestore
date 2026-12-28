@@ -37,6 +37,8 @@ export async function vercelStub(
   const knobs = {
     pageSize: 1000,
     unreachable: false,
+    /** Fail after reading a whole PUT or multipart part, before committing it. */
+    uploadFailures: [] as (500 | 503 | "drop" | "refused")[],
     /** Lists from the last name to the first, which the service is not known to do. */
     reverse: false,
     refuse: [] as Refusal[],
@@ -72,8 +74,11 @@ export async function vercelStub(
     const abort = () => new DOMException("This operation was aborted", "AbortError");
     try {
       let stream: ReadableStream<Uint8Array>;
-      if (body instanceof ReadableStream) stream = body;
-      else if (body instanceof Blob) stream = body.stream();
+      if (body instanceof ReadableStream) {
+        if (Readable.isDisturbed(body) || body.locked)
+          throw new TypeError("Response body object should not be disturbed or locked");
+        stream = body;
+      } else if (body instanceof Blob) stream = body.stream();
       else if (typeof body === "string") stream = new Blob([body]).stream();
       else stream = new Blob([(body ?? new Uint8Array()) as Uint8Array<ArrayBuffer>]).stream();
       const reader = stream.getReader();
@@ -100,6 +105,19 @@ export async function vercelStub(
       throw error;
     }
     return { file, size };
+  }
+
+  function uploadFailure() {
+    switch (knobs.uploadFailures.shift()) {
+      case "drop":
+        throw new TypeError("fetch failed", { cause: new Error("connection reset") });
+      case "refused":
+        return apiError(403, "forbidden", "Access denied, please provide a valid token");
+      case 500:
+        return apiError(500, "internal_server_error");
+      case 503:
+        return apiError(503, "service_unavailable");
+    }
   }
 
   function commit(pathname: string, file: string, size: number) {
@@ -137,6 +155,8 @@ export async function vercelStub(
     const sub = url.pathname.replace(/^\/api\/blob/, "");
     if (method === "PUT" && sub === "/") {
       const { file, size } = await receive(init.body, init.signal);
+      const failure = uploadFailure();
+      if (failure) return failure;
       return json(200, describe(pathname, commit(pathname, file, size)));
     }
     if (method === "GET" && url.searchParams.has("url")) {
@@ -185,6 +205,8 @@ export async function vercelStub(
       if (!upload) return apiError(404, "not_found");
       if (action === "upload") {
         const { file, size } = await receive(init.body, init.signal);
+        const failure = uploadFailure();
+        if (failure) return failure;
         const number = Number(headers.get("x-mpu-part-number"));
         const etag = `"p${next()}"`;
         upload.parts.set(number, { file, size, etag });
