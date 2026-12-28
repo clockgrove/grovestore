@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
+import { test } from "node:test";
+import { openBlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
+import { originalsOf, recordsOf } from "../src/blob-store-core.ts";
+import { openFiles } from "../src/blob-store-files.ts";
+import { createR2Adapter } from "../src/blob-store-r2.ts";
+import { createS3Adapter } from "../src/blob-store-s3.ts";
+import { syncStores } from "../src/blob-store-sync.ts";
+import { createS3Stub } from "./helpers/s3-stub.ts";
+import { vercelStub } from "./helpers/vercel-stub.ts";
+
+const unavailable = (error: unknown) =>
+  error instanceof StoreError && error.kind === "unavailable" && error.details.reason === "cursor";
+const credential = async () => ({ kind: "key" as const, id: "test", secret: "test" });
+const uri = "s3://bucket/media";
+
+// Change only the wire response. The SDK still parses the XML and sends follow-up requests.
+async function s3(edit: (xml: string) => string) {
+  const stub = createS3Stub("aws");
+  stub.pageSize = 2;
+  const handle = stub.handle.bind(stub);
+  stub.handle = async (request, options) => {
+    const answer = await handle(request, options);
+    if (request.query?.["list-type"] || request.query?.uploadId) {
+      const xml = await text(answer.response.body);
+      answer.response.body = Readable.from([Buffer.from(edit(xml))]);
+    }
+    return answer;
+  };
+  const adapter = createS3Adapter({ requestHandler: stub });
+  const store = await new StoreRegistry({ builtIns: false })
+    .registerAdapter(adapter)
+    .registerCredentialSource({ name: "keys", resolve: credential })
+    .open(uri);
+  return { store, stub, adapter };
+}
+
+const cut = (xml: string) => xml.replace("<IsTruncated>false", "<IsTruncated>true");
+
+test("incomplete S3 blob, record, original and part pages require a continuation", async () => {
+  const { store, adapter } = await s3(cut);
+  assert.ok(store.list);
+  await assert.rejects(Array.fromAsync(store.list()), unavailable);
+  const records = recordsOf(store);
+  const originals = originalsOf(store);
+  assert.ok(records && originals);
+  await assert.rejects(records.list(""), unavailable);
+  await assert.rejects(originals.list(""), unavailable);
+  const { parts } = await adapter.open(new URL(uri), { credential, fetch });
+  assert.ok(parts);
+  const hash = "a".repeat(64);
+  const id = await parts.begin(hash, 1);
+  await assert.rejects(parts.listParts(hash, id), unavailable);
+});
+
+test("an empty final S3 token ends the listing after one request", async () => {
+  let pages = 0;
+  const { store } = await s3((xml) =>
+    ++pages === 1
+      ? xml.replace(
+          "</ListBucketResult>",
+          "<NextContinuationToken></NextContinuationToken></ListBucketResult>",
+        )
+      : xml,
+  );
+  assert.ok(store.list);
+  const hash = await store.put("one");
+  assert.deepEqual(await Array.fromAsync(store.list()), [hash]);
+  assert.equal(pages, 1);
+});
+
+test("valid pagination follows nonempty S3 tokens even without a truncation flag", async () => {
+  const { store } = await s3((xml) => xml.replace("<IsTruncated>true</IsTruncated>", ""));
+  assert.ok(store.list);
+  const hashes = await Promise.all(["a", "b", "c", "d", "e"].map((value) => store.put(value)));
+  assert.deepEqual(await Array.fromAsync(store.list()), hashes.sort());
+});
+
+test("an incomplete later S3 page leaves every sweep candidate intact", async () => {
+  const { store, stub } = await s3((xml) =>
+    xml.replace("<NextContinuationToken>4:</NextContinuationToken>", ""),
+  );
+  for (const value of ["a", "b", "c", "d", "e"]) await store.put(value);
+  const files = openFiles(store);
+  await assert.rejects(
+    Array.fromAsync(files.sweep({ delete: true, keepWrittenWithinMs: 0 })),
+    unavailable,
+  );
+  assert.equal(stub.calls("DeleteObject").length, 0);
+  assert.equal(stub.objects.size, 5);
+});
+
+test("an incomplete source record page leaves the mirror target intact", async () => {
+  const { store } = await s3(cut);
+  const target = await openBlobStore("memory:");
+  const files = openFiles(target);
+  const entry = await files.put("keep");
+  await assert.rejects(
+    syncStores(store, target, { mirror: true, allowEmptySource: true }),
+    unavailable,
+  );
+  assert.ok(await target.has(entry.hash));
+  assert.equal((await files.get(entry.id)).hash, entry.hash);
+});
+
+test("incomplete R2 blob and record pages reject missing and empty cursors", async () => {
+  for (const cursor of [undefined, ""]) {
+    let calls = 0;
+    const adapter = createR2Adapter({
+      get: async () => null,
+      head: async () => null,
+      put: async () => null,
+      delete: async () => {},
+      list: async () => ({ objects: [], truncated: ++calls === 1, cursor }),
+    });
+    const store = await new StoreRegistry({ builtIns: false })
+      .registerAdapter(adapter)
+      .open("r2://bucket");
+    const records = recordsOf(store);
+    assert.ok(store.list && records);
+    await assert.rejects(Array.fromAsync(store.list()), unavailable);
+    calls = 0;
+    await assert.rejects(records.list(""), unavailable);
+  }
+});
+
+test("incomplete Vercel Blob and record pages reject a missing cursor", async (t) => {
+  const stub = await vercelStub(t);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ blobs: [], hasMore: true }));
+  const store = await openBlobStore("vercel-blob://abc123/media", {
+    credentialSources: [
+      { name: "vercel", resolve: async () => ({ kind: "bearer", token: stub.token }) },
+    ],
+  });
+  const records = recordsOf(store);
+  assert.ok(store.list && records);
+  await assert.rejects(Array.fromAsync(store.list()), unavailable);
+  await assert.rejects(records.list(""), unavailable);
+});
