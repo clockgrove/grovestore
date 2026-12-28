@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createWriteStream, realpathSync } from "node:fs";
+import { once } from "node:events";
+import { constants, createReadStream, createWriteStream, realpathSync } from "node:fs";
 import {
   access,
   chmod,
@@ -26,6 +27,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { fileURLToPath } from "node:url";
 import {
+  backendRange,
   checkRemoveCondition,
   drain,
   type CallOptions,
@@ -736,6 +738,35 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
     },
   };
 
+  async function readBlob(
+    hash: string,
+    signal?: AbortSignal,
+    range?: { start: number; end: number | undefined },
+  ): Promise<ReadableStream<Uint8Array>> {
+    signal?.throwIfAborted();
+    // Validate the range before opening a descriptor. The stream owns it from open to close.
+    const stream = createReadStream(join(dir, hash), range);
+    try {
+      await once(stream, "open");
+    } catch (error) {
+      throw mapError(error, { hash });
+    }
+    try {
+      signal?.throwIfAborted();
+      if (signal) {
+        const onAbort = () => stream.destroy(signal.reason as Error);
+        signal.addEventListener("abort", onAbort, { once: true });
+        stream.once("close", () => signal.removeEventListener("abort", onAbort));
+      }
+      return Readable.toWeb(stream) as ReadableStream<Uint8Array>;
+    } catch (error) {
+      const closed = once(stream, "close");
+      stream.destroy();
+      await closed.catch(() => {});
+      throw error;
+    }
+  }
+
   return {
     records,
     originals,
@@ -821,48 +852,14 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         ? "held"
         : undefined;
     },
-    async getStream(hash, options) {
-      const signal = options?.signal;
-      signal?.throwIfAborted();
-      let handle: FileHandle;
-      try {
-        handle = await open(join(dir, hash), "r");
-      } catch (error) {
-        throw mapError(error, { hash });
-      }
-      if (signal?.aborted) {
-        await handle.close();
-        throw signal.reason;
-      }
-      const stream = handle.createReadStream();
-      if (signal) {
-        const onAbort = () => stream.destroy(signal.reason as Error);
-        signal.addEventListener("abort", onAbort, { once: true });
-        stream.once("close", () => signal.removeEventListener("abort", onAbort));
-      }
-      return Readable.toWeb(stream) as ReadableStream<Uint8Array>;
+    getStream(hash, options) {
+      return readBlob(hash, options?.signal);
     },
-    async getRange(hash, { offset, length }, options) {
-      const signal = options?.signal;
-      signal?.throwIfAborted();
-      let handle: FileHandle;
-      try {
-        handle = await open(join(dir, hash), "r");
-      } catch (error) {
-        throw mapError(error, { hash });
-      }
-      if (signal?.aborted) {
-        await handle.close();
-        throw signal.reason;
-      }
+    async getRange(hash, range, options) {
+      const { offset, length } = backendRange(range);
       const end = length === undefined ? undefined : offset + length - 1;
-      const stream = handle.createReadStream({ start: offset, end });
-      if (signal) {
-        const onAbort = () => stream.destroy(signal.reason as Error);
-        signal.addEventListener("abort", onAbort, { once: true });
-        stream.once("close", () => signal.removeEventListener("abort", onAbort));
-      }
-      return { stream: Readable.toWeb(stream) as ReadableStream<Uint8Array>, start: offset };
+      const stream = await readBlob(hash, options?.signal, { start: offset, end });
+      return { stream, start: offset };
     },
     list,
     resumesList: true,

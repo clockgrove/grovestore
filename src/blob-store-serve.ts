@@ -10,7 +10,7 @@ import {
   streamHead,
 } from "./blob-store-core.ts";
 import { type FileEntry, type FileStore, filesInternals } from "./blob-store-files.ts";
-import { type Claim, isRefusal, isRuleError, rulesOf } from "./blob-store-rules.ts";
+import { type Claim, isRefusal, isRuleError, rulesOf, typeList } from "./blob-store-rules.ts";
 
 /** What a call does: download, list, upload or remove. */
 export type ServeOperation = "get" | "list" | "put" | "remove";
@@ -59,7 +59,7 @@ export interface ServeOptions {
    * read any bytes whose hash it knows, since naming a hash is enough.
    */
   reuseStored?: boolean;
-  /** Called with the original error of every store failure and every 5xx answer. */
+  /** Called with the original error of every store failure, invalid grant content type list and 5xx answer. */
   onError?: (error: unknown) => void;
 }
 
@@ -106,17 +106,6 @@ function base64url(bytes: Uint8Array): string {
 function unbase64url(text: string): Uint8Array {
   const binary = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-}
-
-const mediaTypeOf = (raw: string): string => (raw.split(";")[0] as string).trim().toLowerCase();
-
-function typeAllowed(types: readonly string[], raw: string | undefined): boolean {
-  if (raw === undefined || raw === "") return false;
-  const type = mediaTypeOf(raw);
-  return types.some((entry) => {
-    const allowed = entry.toLowerCase();
-    return allowed.endsWith("/*") ? type.startsWith(allowed.slice(0, -1)) : allowed === type;
-  });
 }
 
 function lengthOf(request: Request): number | undefined {
@@ -215,6 +204,7 @@ export function serveStore(
   }
 
   async function allow(call: ServeCall): Promise<ServeGrant> {
+    const { operation, contentType } = call;
     let answer: Awaited<ReturnType<Authorize>>;
     try {
       answer = await authorize(call);
@@ -226,19 +216,23 @@ export function serveStore(
     }
     if (!answer) throw forbidden("not_allowed");
     const grant = answer === true ? {} : answer;
+    let list: ReturnType<typeof typeList>;
+    try {
+      list = typeList(grant.contentTypes, "contentTypes");
+    } catch (error) {
+      report(error);
+      throw error;
+    }
     if (call.operation !== "list" && !within(grant, call.name)) throw forbidden("outside_prefix");
     if (grant.maxSize !== undefined && call.size !== undefined && call.size > grant.maxSize)
       throw new Failure(413, "invalid_input", "too_large");
+    if (operation === "put" && list && !list.allows(contentType))
+      throw new Failure(415, "invalid_input", "type_not_allowed");
     return grant;
   }
 
   const within = (grant: ServeGrant, text: string) =>
     grant.prefix === undefined || text.startsWith(grant.prefix);
-
-  function checkType(grant: ServeGrant, contentType: string | undefined): void {
-    if (grant.contentTypes && !typeAllowed(grant.contentTypes, contentType))
-      throw new Failure(415, "invalid_input", "type_not_allowed");
-  }
 
   function checkOrigin(request: Request, url: URL): void {
     const origin = request.headers.get("origin");
@@ -467,7 +461,6 @@ export function serveStore(
     const length = lengthOf(request);
     const contentType = request.headers.get("content-type")?.trim() || undefined;
     const grant = await allow({ operation: "put", name, request, size: length, contentType });
-    checkType(grant, contentType);
     const signal = request.signal;
     if (!files) {
       if (length === undefined) throw new Failure(411, "invalid_input", "length_required");
@@ -526,8 +519,7 @@ export function serveStore(
     const contentType = body.contentType;
     if (contentType !== undefined && (typeof contentType !== "string" || contentType === ""))
       throw bad("bad_content_type");
-    const grant = await allow({ operation: "put", name, request, size, contentType });
-    checkType(grant, contentType);
+    await allow({ operation: "put", name, request, size, contentType });
     // The store's rules (withRules) refuse a claim before a link is signed.
     rulesOf(store)?.checkClaim({
       size,
@@ -586,8 +578,7 @@ export function serveStore(
     const contentType = body.contentType;
     if (contentType !== undefined && (typeof contentType !== "string" || contentType === ""))
       throw bad("bad_content_type");
-    const grant = await allow({ operation: "put", name, request, size, contentType });
-    checkType(grant, contentType);
+    await allow({ operation: "put", name, request, size, contentType });
     if (files) await viaStore(async () => files.checkName(name));
     if (!options.reuseStored)
       throw new StoreError("unsupported", "Reusing stored bytes is not turned on", {
@@ -696,8 +687,7 @@ export function serveStore(
     if (claims.k !== name || !(claims.e > Date.now())) throw forbidden("bad_token");
     const { h: hash, s: size } = claims;
     const contentType = claims.c ?? undefined;
-    const grant = await allow({ operation: "put", name, request, size, contentType });
-    checkType(grant, contentType);
+    await allow({ operation: "put", name, request, size, contentType });
     const signal = request.signal;
     const stat = await viaStore(() => store.stat(hash, { signal }));
     let corrupt = false;

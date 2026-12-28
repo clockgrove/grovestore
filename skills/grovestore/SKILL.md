@@ -124,7 +124,7 @@ Every failure is a `StoreError`, except an abort (see [cancel and time out](refe
 | `invalid_input` | A bug or bad user input: a hash that is not 64 lowercase hex, a bad URI, a local path that cannot be written, or an upload stream that broke. |
 | `unauthenticated` | No credential source answered, or the store rejected the credential. |
 | `expired` | The credential lapsed. Get a new one and open the store again. |
-| `credential_failed` | A source threw, or answered with a kind the store does not take. See `error.cause`. |
+| `credential_failed` | If a source threw, check `error.cause`. For a wrong credential kind, check `error.details.kind` and `accepts`. An invalid `expiresAt` gives `store`, `operation` and `identity` in `error.details`, with no `source` or `error.cause`. |
 | `forbidden` | The credential may not do this. On `s3`, `details.mayBeAbsent` means the blob may just be missing and the key cannot list. |
 | `unsupported` | The store lacks the operation, or an SDK package is missing (`details.install`). |
 | `unknown_scheme` | No adapter for the URI's scheme. |

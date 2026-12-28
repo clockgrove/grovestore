@@ -32,7 +32,7 @@ import {
 import { isFolderMarker, REFRESH_HELD } from "./blob-store-core.ts";
 import type { Original, OriginalStore, RecordStore } from "./blob-store-core.ts";
 
-import { missingPackage, uploadParts } from "./blob-store-cloud.ts";
+import { credentialExpiry, missingPackage, uploadParts } from "./blob-store-cloud.ts";
 import { SDK_PACKAGES } from "./sdk.ts";
 
 const ASK_FIRST_BYTES = 5 * 1024 * 1024;
@@ -188,13 +188,13 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         (answer.kind === "serviceAccount" ? answer.clientEmail : "Application Default Credentials");
       const expiresAt = answer.kind === "serviceAccount" ? answer.expiresAt : undefined;
       function checkExpiry(operation: StoreOperation | "open") {
-        if (expiresAt && expiresAt.getTime() <= Date.now()) {
+        const details = { store, operation, identity };
+        const expiry = credentialExpiry(expiresAt, details);
+        if (expiry !== undefined && expiry <= Date.now()) {
           throw new StoreError(
             "expired",
             `The credential for ${store} has expired (${operation} as ${identity})`,
-            {
-              details: { store, operation, identity },
-            },
+            { details },
           );
         }
       }

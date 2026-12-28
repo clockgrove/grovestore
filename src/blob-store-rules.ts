@@ -131,20 +131,43 @@ const bad = (message: string, details: Record<string, unknown> = {}) =>
 
 const TYPE_RULE = /^[a-z0-9!#$&^_.+-]+\/(?:\*|[a-z0-9!#$&^_.+-]+)$/;
 
+export function typeList(entries: readonly string[] | undefined, field: "types" | "contentTypes") {
+  if (entries === undefined) return undefined;
+  const operation = field === "types" ? "withRules" : "serveStore";
+  if (!Array.isArray(entries))
+    throw new StoreError("invalid_input", `${field} is a list of media types`, {
+      details: { operation },
+    });
+  const types: string[] = [];
+  for (const type of entries) {
+    const normalized = typeof type === "string" ? normalType(type) : "";
+    if (!TYPE_RULE.test(normalized))
+      throw new StoreError(
+        "invalid_input",
+        `${field} holds media types such as image/png or image/*`,
+        { details: { operation, type } },
+      );
+    types.push(normalized);
+  }
+  return {
+    types,
+    allows(raw: string | undefined) {
+      if (raw === undefined) return false;
+      const type = normalType(raw);
+      return types.some((rule) =>
+        rule.endsWith("/*") ? type.startsWith(rule.slice(0, -1)) : rule === type,
+      );
+    },
+  };
+}
+
 function checkRules(rules: StoreRules): void {
   if (typeof rules !== "object" || rules === null) throw bad("withRules takes a rules object");
-  const { maxSize, types, matchType, names, checks, maxLinkLifeS, forceDownload } = rules;
+  const { maxSize, matchType, names, checks, maxLinkLifeS, forceDownload } = rules;
   if (maxSize !== undefined && (!Number.isSafeInteger(maxSize) || maxSize < 0))
     throw bad("maxSize is a non-negative integer", { maxSize });
   if (maxLinkLifeS !== undefined && (!Number.isSafeInteger(maxLinkLifeS) || maxLinkLifeS < 1))
     throw bad("maxLinkLifeS is a positive integer", { maxLinkLifeS });
-  if (types !== undefined) {
-    if (!Array.isArray(types)) throw bad("types is a list of media types");
-    for (const type of types) {
-      if (typeof type !== "string" || !TYPE_RULE.test(normalType(type)))
-        throw bad("types holds media types such as image/png or image/*", { type });
-    }
-  }
   if (matchType !== undefined && typeof matchType !== "boolean")
     throw bad("matchType is a boolean");
   if (forceDownload !== undefined && typeof forceDownload !== "boolean")
@@ -159,14 +182,8 @@ function checkRules(rules: StoreRules): void {
 
 function makeRuleSet(rules: StoreRules): OwnRules {
   const { maxSize, matchType, names, maxLinkLifeS } = rules;
-  const types = rules.types?.map(normalType);
+  const list = typeList(rules.types, "types");
   const checks = rules.checks ? [...rules.checks] : [];
-
-  const allowed = (type: string): boolean =>
-    types === undefined ||
-    types.some((rule) =>
-      rule.endsWith("/*") ? type.startsWith(rule.slice(0, -1)) : rule === type,
-    );
 
   const refuseSize = (size: number) =>
     new RuleError("size", "The content is longer than the rules allow", { maxSize, size });
@@ -201,10 +218,9 @@ function makeRuleSet(rules: StoreRules): OwnRules {
       throw refuseType({ type: detected, claimedType, reason: "mismatch" });
     const effective =
       claimedType !== undefined && match !== "mismatch" ? claimedType : (detected ?? claimedType);
-    if (types !== undefined) {
+    if (list !== undefined) {
       if (effective === undefined) throw refuseType({ claimedType, reason: "unknown" });
-      if (!allowed(normalType(effective)))
-        throw refuseType({ type: detected, claimedType, effective });
+      if (!list.allows(effective)) throw refuseType({ type: detected, claimedType, effective });
     }
     return effective;
   }
@@ -240,7 +256,7 @@ function makeRuleSet(rules: StoreRules): OwnRules {
 
   // The types a caller could claim: none, each allowed type, and for a family rule each detectable member and an undetectable one.
   const claims: Array<string | undefined> = [undefined];
-  for (const rule of types ?? []) {
+  for (const rule of list?.types ?? []) {
     if (!rule.endsWith("/*")) claims.push(rule);
     else {
       const family = rule.slice(0, -1);
@@ -273,12 +289,12 @@ function makeRuleSet(rules: StoreRules): OwnRules {
   }
 
   return {
-    needsContent: types !== undefined || matchType === true || checks.length > 0,
+    needsContent: list !== undefined || matchType === true || checks.length > 0,
     refusesBytes,
     checkClaim({ size, type, name }) {
       if (size !== undefined && maxSize !== undefined && size > maxSize) throw refuseSize(size);
       checkName(name);
-      if (type !== undefined && types !== undefined && !allowed(normalType(type)))
+      if (type !== undefined && list !== undefined && !list.allows(type))
         throw refuseType({ claimedType: type });
     },
     checkLink,

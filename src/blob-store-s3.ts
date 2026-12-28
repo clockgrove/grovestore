@@ -34,6 +34,7 @@ import {
   REFRESH_HELD,
   StoreError,
 } from "./blob-store-core.ts";
+import { credentialExpiry } from "./blob-store-cloud.ts";
 import { continuation } from "./listing-continuation.ts";
 
 import { isMissingModule, SDK_PACKAGES, installCommand } from "./sdk.ts";
@@ -334,10 +335,10 @@ async function openBackend(
         details: { store: shown, operation, accepts, kind: answer.kind },
       });
     }
-    if (answer.expiresAt !== undefined && answer.expiresAt.getTime() <= Date.now()) {
-      throw new StoreError("expired", expiredMessage(shown, operation, answer.id), {
-        details: { store: shown, operation, identity: answer.id },
-      });
+    const details = { store: shown, operation, identity: answer.id };
+    const expiry = credentialExpiry(answer.expiresAt, details);
+    if (expiry !== undefined && expiry <= Date.now()) {
+      throw new StoreError("expired", expiredMessage(shown, operation, answer.id), { details });
     }
     return answer;
   };
