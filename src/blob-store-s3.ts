@@ -551,6 +551,29 @@ async function openBackend(
     );
   }
 
+  async function confirmHeldSize(key: string, size: number, signal?: AbortSignal) {
+    let head: { ContentLength?: number };
+    try {
+      head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
+        abortSignal: signal,
+      });
+    } catch (error) {
+      const failure = fail(error, "put", statusOf(error) === 403, signal);
+      if (!signal?.aborted && statusOf(error) === 404 && failure instanceof StoreError) {
+        throw new StoreError(
+          "not_found",
+          `The object ${key} in ${shown} disappeared during the write. Retry the upload.`,
+          {
+            details: failure.details,
+            cause: error,
+          },
+        );
+      }
+      throw failure;
+    }
+    if (head.ContentLength !== size) throw damaged(key, size, head.ContentLength, 412);
+  }
+
   /** Resolves true when the object was already held at this size, false when this call wrote it. */
   async function place(
     hash: string,
@@ -604,16 +627,8 @@ async function openBackend(
         // reset (ECONNRESET, EPIPE) and never the 412: a write that got no answer succeeded if the object is there.
         if (status === undefined && (await storedSize(key, signal)) === size) return true;
         if (status === 412) {
-          let head: { ContentLength?: number };
-          try {
-            head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
-              abortSignal: signal,
-            });
-          } catch (headError) {
-            throw fail(headError, "put", false, signal);
-          }
-          if (head.ContentLength === size) return true;
-          throw damaged(key, size, head.ContentLength, status);
+          await confirmHeldSize(key, size, signal);
+          return true;
         }
         if (status === 409) {
           if (attempt === 1) continue;
@@ -1257,8 +1272,7 @@ async function openBackend(
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
         if (statusOf(error) === 412) {
-          const length = await heldSize(key, signal);
-          if (length !== size) throw damaged(key, size, length, 412);
+          await confirmHeldSize(key, size, signal);
           return finishHeld();
         }
         throw partsFail(error, signal);

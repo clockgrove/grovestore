@@ -53,6 +53,58 @@ async function paused(profile: S3Profile, path: string) {
 }
 
 for (const profile of PROFILES) {
+  for (const method of ["put", "putFile"] as const) {
+    test(`${profile}: ${method} reports a blob deleted after a 412 and suggests a retry`, async (t) => {
+      const stub = createS3Stub(profile);
+      const store = await openStore(profile, stub);
+      const bytes = data(500, 7);
+      const operation = method === "put" ? "PutObject" : "CompleteMultipartUpload";
+      stub.script(operation, { status: 412, code: "PreconditionFailed" });
+      const upload = async () => {
+        if (method === "put") return store.put(bytes);
+        const dir = await tempDir("resume-s3");
+        t.after(() => cleanup(dir));
+        const path = join(dir, "file.bin");
+        await writeFile(path, bytes);
+        return store.putFile(path, { onResumeToken: () => {} });
+      };
+      await assert.rejects(upload(), (error) => {
+        assert.ok(error instanceof StoreError);
+        assert.equal(error.kind, "not_found");
+        assert.equal(error.details.status, 404);
+        assert.match(error.message, /retry/i);
+        assert.doesNotMatch(error.message, /damaged|remove/i);
+        return true;
+      });
+      assert.equal(stub.calls(operation)[0]?.status, 412);
+      assert.equal(stub.calls("HeadObject").at(-1)?.status, 404);
+    });
+  }
+
+  test(`${profile}: resumable putFile reports a different size after a 412`, async (t) => {
+    const stub = createS3Stub(profile);
+    const store = await openStore(profile, stub);
+    const dir = await tempDir("resume-s3");
+    t.after(() => cleanup(dir));
+    const path = join(dir, "file.bin");
+    const bytes = data(500, 7);
+    await writeFile(path, bytes);
+    await assert.rejects(
+      store.putFile(path, {
+        onResumeToken: () => stub.plant(`pre/fix/sha256/${sha(bytes)}`, bytes.subarray(1)),
+      }),
+      (error) => {
+        assert.ok(error instanceof StoreError);
+        assert.equal(error.kind, "hash_mismatch");
+        assert.equal(error.details.status, 412);
+        assert.equal(error.details.size, 500);
+        assert.equal(error.details.actualSize, 499);
+        return true;
+      },
+    );
+    assert.equal(stub.calls("CompleteMultipartUpload")[0]?.status, 412);
+  });
+
   test(`${profile}: a paused upload continues in a new store with only the missing parts`, async () => {
     const dir = await tempDir("resume-s3");
     try {
