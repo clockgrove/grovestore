@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { openBlobStore } from "../src/blob-store.ts";
+import { createAzAdapter } from "../src/blob-store-az.ts";
+import { recordsOf } from "../src/blob-store-core.ts";
+import { readStoreEvents } from "../src/blob-store-events.ts";
+import { receiveStoreEvents } from "../src/blob-store-events-webhook.ts";
+import { createGsAdapter } from "../src/blob-store-gs.ts";
+import { createR2Adapter } from "../src/blob-store-r2.ts";
+import { createS3Adapter } from "../src/blob-store-s3.ts";
+import { azStub } from "./helpers/az-stub.ts";
+import { createS3Stub } from "./helpers/s3-stub.ts";
+import { googleAccount, googleSource } from "./helpers/store-fixture.ts";
+
+const eventTime = "2026-01-01T00:00:00Z";
+const hash = "ab".repeat(32);
+const record = "names/report/@/000000000-0123456789abcdef";
+const stores = {
+  s3: "s3://bucket",
+  r2: "r2://bucket",
+  gs: "gs://bucket",
+  az: "az://account/container",
+};
+type Scheme = keyof typeof stores;
+
+function notification(scheme: Scheme, key: string) {
+  switch (scheme) {
+    case "s3":
+      return {
+        Records: [
+          {
+            eventSource: "aws:s3",
+            eventName: "ObjectCreated:Put",
+            eventTime,
+            s3: {
+              bucket: { name: "bucket" },
+              object: { key: encodeURIComponent(key), sequencer: "1" },
+            },
+          },
+        ],
+      };
+    case "r2":
+      return { action: "PutObject", bucket: "bucket", object: { key }, eventTime };
+    case "gs":
+      return {
+        attributes: {
+          eventType: "OBJECT_FINALIZE",
+          bucketId: "bucket",
+          objectId: key,
+          objectGeneration: "1",
+          eventTime,
+        },
+      };
+    case "az":
+      return {
+        eventType: "Microsoft.Storage.BlobCreated",
+        eventTime,
+        id: "1",
+        topic: "/storageAccounts/account",
+        subject: `/blobServices/default/containers/container/blobs/${key}`,
+      };
+  }
+}
+
+// Capture the name sent by each opened store at the SDK transport or binding boundary.
+async function writeRecord(t: TestContext, scheme: Scheme, uri: string) {
+  let key: string | undefined;
+  const stub = createS3Stub("aws");
+  const azure = await azStub(t);
+  const adapters = {
+    s3: createS3Adapter({ requestHandler: stub }),
+    r2: createR2Adapter({
+      async put(name) {
+        key = name;
+        return null;
+      },
+      async head() {
+        return null;
+      },
+      async get() {
+        return null;
+      },
+      async delete() {},
+      async list() {
+        return { objects: [], truncated: false };
+      },
+    }),
+    az: createAzAdapter({
+      sendRequest(request) {
+        key = decodeURIComponent(new URL(request.url).pathname).slice("/container/".length);
+        return azure.transport.sendRequest(request);
+      },
+    }),
+    gs: createGsAdapter("https://storage.example.invalid"),
+  };
+  const store = await openBlobStore(uri, {
+    adapters: [adapters[scheme]],
+    credentialSources:
+      scheme === "gs"
+        ? [googleSource(googleAccount())]
+        : [
+            {
+              name: "test",
+              resolve: async () =>
+                scheme === "az"
+                  ? { kind: "accountKey", accountKey: Buffer.alloc(32, 42).toString("base64") }
+                  : { kind: "key", id: "AKIASTUBKEYID0123456", secret: "stub-secret" },
+            },
+          ],
+    async fetch(input, init) {
+      const url = new URL(String(input));
+      key = url.searchParams.get("name") ?? undefined;
+      if (init?.body instanceof ReadableStream) await new Response(init.body).arrayBuffer();
+      return Response.json({ name: key, bucket: "bucket", generation: "1" });
+    },
+  });
+  const records = recordsOf(store);
+  assert.ok(records);
+  await records.put(record, new Uint8Array([1]));
+  if (scheme === "s3") key = [...stub.objects.keys()][0];
+  assert.ok(key);
+  return key;
+}
+
+for (const scheme of Object.keys(stores) as Scheme[]) {
+  const base = stores[scheme];
+  test(`${scheme} reports writes under the opened store address`, async (t) => {
+    const store = base + "//discard/../media//./a%20b%2Bc%2Ftail///";
+    const root = (scheme === "az" ? "/" : "") + "media//a b+c/tail/";
+    const key = await writeRecord(t, scheme, store);
+    assert.equal(key, root + "metadata/" + record);
+    const events = readStoreEvents(notification(scheme, key), { store });
+    assert.deepEqual(
+      events.map((e) => e.name),
+      ["report"],
+    );
+    const blobs = readStoreEvents(notification(scheme, root + "sha256/" + hash), { store });
+    assert.deepEqual(
+      blobs.map((e) => e.hash),
+      [hash],
+    );
+  });
+
+  test(`${scheme} keeps distinct prefixes separate`, () => {
+    for (const [address, other] of [
+      ["media//acme", "media/acme"],
+      ["media/./acme", "media/./acme"],
+      ["media/acme", "media//acme"],
+    ] as const) {
+      const store = base + "/" + address;
+      for (const suffix of ["sha256/" + hash, "metadata/" + record]) {
+        assert.deepEqual(
+          readStoreEvents(notification(scheme, other + "/" + suffix), { store }),
+          [],
+          store,
+        );
+      }
+    }
+  });
+}
+
+test("Event Grid webhook reports writes after an empty Azure prefix part", async () => {
+  const store = stores.az + "//a%E2%80%A8b";
+  const key = "a\u2028b/sha256/" + hash;
+  const request = new Request("https://example.invalid/events", {
+    method: "POST",
+    body: JSON.stringify([notification("az", key), notification("az", "/" + key)]),
+  });
+  const result = await receiveStoreEvents(request, { store });
+  assert.deepEqual(
+    result.events.map((e) => e.hash),
+    [hash],
+  );
+});
+
+test("address roots preserve encoded slashes and decode only once", async () => {
+  const { storeAddress } = await import("../src/blob-store-address.ts");
+  for (const [scheme, base] of Object.entries(stores)) {
+    const address = storeAddress(new URL(base + "/%2Fone//%252F%2F/"));
+    assert.equal(address.bucket, scheme === "az" ? "container" : "bucket");
+    assert.equal(address.blobRoot, "/one//%2F//sha256/");
+    assert.equal(address.metadataRoot, "/one//%2F//metadata/");
+  }
+});
