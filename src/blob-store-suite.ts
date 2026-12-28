@@ -7,6 +7,8 @@ import { sha256Hex as sha256 } from "./sha256.ts";
 import {
   type BlobStore,
   type ByteRange,
+  bytesStream,
+  collect as readAll,
   type CredentialSource,
   isStoreError,
   STORE_ERROR_KINDS,
@@ -219,25 +221,6 @@ function dataFor(name: string, length: number): Uint8Array {
     offset += block.length;
   }
   return out;
-}
-
-const streamOf = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
-  new ReadableStream<Uint8Array>({
-    start(controller) {
-      if (bytes.length > 0) controller.enqueue(bytes);
-      controller.close();
-    },
-  });
-
-async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-  const parts: Uint8Array[] = [];
-  const reader = stream.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value);
-  }
-  return new Uint8Array(Buffer.concat(parts));
 }
 
 /** Sends `bytes` in pieces, then runs `before` once most of them are sent and the last is still to come. */
@@ -514,7 +497,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         if (await putSupported(store)) throw new Skip("the store accepts put");
         await rejectsWith("unsupported", "put", () => store.put(dataFor("put unsupported", 8)));
         await rejectsWith("unsupported", "put of a stream", () =>
-          store.put(streamOf(dataFor("put unsupported", 8))),
+          store.put(bytesStream(dataFor("put unsupported", 8))),
         );
       },
     ],
@@ -852,7 +835,7 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
           const hash = sha256(bytes);
           written.add(hash);
           assert(
-            (await store.putStream(hash, streamOf(bytes), { size })) === hash,
+            (await store.putStream(hash, bytesStream(bytes), { size })) === hash,
             `putStream returned a hash other than the sha256 hex for ${size} bytes`,
           );
           assert((await store.has(hash)) === true, `has is false after putStream of ${size} bytes`);
@@ -873,20 +856,20 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         written.add(hash);
         const other = dataFor("stream mismatch B", 64);
         await rejectsWith("hash_mismatch", "putStream of other bytes", () =>
-          store.putStream(hash, streamOf(other), { size: other.length }),
+          store.putStream(hash, bytesStream(other), { size: other.length }),
         );
         assert(
           (await store.has(hash)) === false,
           "the key is visible after a mismatched putStream",
         );
         await rejectsWith("hash_mismatch", "putStream with a wrong size", () =>
-          store.putStream(hash, streamOf(wanted), { size: wanted.length + 1 }),
+          store.putStream(hash, bytesStream(wanted), { size: wanted.length + 1 }),
         );
         assert((await store.has(hash)) === false, "the key is visible after a wrong size");
-        await store.putStream(hash, streamOf(wanted), { size: wanted.length });
+        await store.putStream(hash, bytesStream(wanted), { size: wanted.length });
         const longer = dataFor("stream mismatch C", 96);
         await rejectsWith("hash_mismatch", "putStream of other bytes to a held key", () =>
-          store.putStream(hash, streamOf(longer), { size: longer.length }),
+          store.putStream(hash, bytesStream(longer), { size: longer.length }),
         );
         assert(
           same(await store.get(hash), wanted),
@@ -1157,10 +1140,10 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
             ["put", () => store.put(bytes, { signal })],
             [
               "putStream",
-              () => store.putStream(hash, streamOf(bytes), { size: bytes.length, signal }),
+              () => store.putStream(hash, bytesStream(bytes), { size: bytes.length, signal }),
             ],
             ["putFile", () => store.putFile(join(tmpdir(), "grovestore-never"), { signal })],
-            ["put of a stream", () => store.put(streamOf(bytes), { signal })],
+            ["put of a stream", () => store.put(bytesStream(bytes), { signal })],
           );
         }
         const { getRangeUnverified, list, listEntries, remove, removeIf, share, uploadLink } =

@@ -16,67 +16,13 @@ import {
   type StoreErrorKind,
   type StreamSource,
 } from "./blob-store.ts";
-import { installCommand, SDK_PACKAGES, type SdkPackage } from "./sdk.ts";
+import { missingPackage, uploadParts } from "./blob-store-cloud.ts";
+import { SDK_PACKAGES } from "./sdk.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
 const ONE_REQUEST_BYTES = 100 * 1024 * 1024;
 const PART_BYTES = 8 * 1024 * 1024;
 const MAX_PATHNAME = 950;
-
-/** Splits a stream into parts of PART_BYTES, the last one holding the rest; a part is last only once the stream ended. */
-async function* parts(stream: ReadableStream<Uint8Array>) {
-  const reader = stream.getReader();
-  const held: Uint8Array[] = [];
-  let heldBytes = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value.byteLength === 0) continue;
-      held.push(value);
-      heldBytes += value.byteLength;
-      while (heldBytes > PART_BYTES) {
-        const buffers: Uint8Array[] = [];
-        let need = PART_BYTES;
-        while (need > 0) {
-          const next = held[0] as Uint8Array;
-          if (next.length <= need) {
-            buffers.push(next);
-            held.shift();
-            need -= next.length;
-          } else {
-            buffers.push(next.subarray(0, need));
-            held[0] = next.subarray(need);
-            need = 0;
-          }
-        }
-        heldBytes -= PART_BYTES;
-        yield { buffers, last: false };
-      }
-    }
-    yield { buffers: held, last: true };
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-}
-
-/**
- * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
- * the package is optional.
- */
-function missing(peer: SdkPackage) {
-  return (cause: unknown): never => {
-    const { name, version } = peer;
-    const install = installCommand([peer]);
-    const code = (cause as NodeJS.ErrnoException)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
-    throw new StoreError(
-      "unsupported",
-      `A vercel-blob store needs ${name} ${version}; install it with: ${install}`,
-      { details: { packages: [{ name, version }], install }, cause },
-    );
-  };
-}
 
 function parseUri(uri: URL) {
   const bad = (message: string) => new StoreError("invalid_input", message);
@@ -126,7 +72,9 @@ export const vercelBlobAdapter: StoreAdapter = {
   scheme: "vercel-blob",
   async open(uri, context) {
     const { storeId, access, names, recordNames } = parseUri(uri);
-    const sdk = await import("@vercel/blob").catch(missing(SDK_PACKAGES["vercel-blob"].base[0]));
+    const sdk = await import("@vercel/blob").catch(
+      missingPackage("vercel-blob", SDK_PACKAGES["vercel-blob"].base[0]),
+    );
     const store = uri.href;
     const accepts: ("bearer" | "identity")[] = ["bearer", "identity"];
     const answer = await context.credential({
@@ -393,7 +341,7 @@ export const vercelBlobAdapter: StoreAdapter = {
         }
         const upload = await sdk.createMultipartUpload(key, common);
         const done: { etag: string; partNumber: number }[] = [];
-        for await (const part of parts(source())) {
+        for await (const part of uploadParts(source(), PART_BYTES)) {
           if (part.buffers.length === 0 && done.length > 0) continue;
           done.push(
             await sdk.uploadPart(key, new Blob(part.buffers as Uint8Array<ArrayBuffer>[]), {

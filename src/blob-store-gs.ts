@@ -29,7 +29,8 @@ import {
 } from "./blob-store.ts";
 import type { Original, OriginalStore, RecordStore } from "./blob-store-core.ts";
 
-import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
+import { missingPackage, uploadParts } from "./blob-store-cloud.ts";
+import { SDK_PACKAGES } from "./sdk.ts";
 
 const ASK_FIRST_BYTES = 5 * 1024 * 1024;
 const HASH = /^[0-9a-f]{64}$/;
@@ -41,64 +42,6 @@ const RETRY_WAITS_MS = [200, 1000];
  * bytes within 8 MiB.
  */
 const PART_BYTES = 4 * 1024 * 1024;
-
-/** Splits a stream into parts of PART_BYTES, the last one holding the rest; a part is last only once the stream ended. */
-async function* parts(stream: ReadableStream<Uint8Array>) {
-  const reader = stream.getReader();
-  const held: Buffer[] = [];
-  let heldBytes = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value.byteLength === 0) continue;
-      held.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-      heldBytes += value.byteLength;
-      while (heldBytes > PART_BYTES) {
-        const buffers: Buffer[] = [];
-        let need = PART_BYTES;
-        while (need > 0) {
-          const next = held[0] as Buffer;
-          if (next.length <= need) {
-            buffers.push(next);
-            held.shift();
-            need -= next.length;
-          } else {
-            buffers.push(next.subarray(0, need));
-            held[0] = next.subarray(need);
-            need = 0;
-          }
-        }
-        heldBytes -= PART_BYTES;
-        yield { buffers, bytes: PART_BYTES, last: false };
-      }
-    }
-    yield { buffers: held, bytes: heldBytes, last: true };
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-}
-
-/**
- * Rejects a failed import of `peer` with how to install it. Each import has its own `.catch`, which tells bundlers that
- * the package is optional.
- */
-function missing(peer: SdkPackage) {
-  return (cause: unknown): never => {
-    const { name, version } = peer;
-    const install = installCommand([peer]);
-    const code = (cause as NodeJS.ErrnoException)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
-    throw new StoreError(
-      "unsupported",
-      `A gs store needs ${name} ${version}; install it with: ${install}`,
-      {
-        details: { packages: [{ name, version }], install },
-        cause,
-      },
-    );
-  };
-}
 
 const CACHE_CONTROL_OPTION = "cacheControl=immutable";
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
@@ -215,7 +158,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
       const { prefix, cacheControl } = parsePrefix(uri);
       const store = uri.href;
       const { Storage } = await import("@google-cloud/storage").catch(
-        missing(SDK_PACKAGES.gs.base[0]),
+        missingPackage("gs", SDK_PACKAGES.gs.base[0]),
       );
       const answer = await context.credential({
         accepts: ["serviceAccount", "identity"],
@@ -476,7 +419,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
       }
       async function resolveIdentity(operation: "open" | "put") {
         const { GoogleAuth } = await import("google-auth-library").catch(
-          missing(SDK_PACKAGES.gs.identity),
+          missingPackage("gs", SDK_PACKAGES.gs.identity),
         );
         try {
           // The SDK can refresh ADC between the resumable session POST and any PUT.
@@ -751,7 +694,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           }
           let sent = 0;
           let crc: string | undefined;
-          for await (const { buffers, bytes, last } of parts(source())) {
+          for await (const { buffers, bytes, last } of uploadParts(source(), PART_BYTES)) {
             const partial = last ? {} : { chunkSize: PART_BYTES, isPartialUpload: true };
             const target = file(hash, "put").createWriteStream({
               resumable: true,
