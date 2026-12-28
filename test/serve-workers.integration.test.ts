@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { Miniflare } from "miniflare";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
@@ -15,7 +16,26 @@ const handler = serveStore(files, {
     call.request.headers.get("authorization") === "Bearer ok" && { prefix: "public/", maxSize: 1000 },
 });
 
-export default { fetch: handler };
+export default {
+  async fetch(request) {
+    const limit = request.headers.get("x-test-limit");
+    if (limit === null) return handler(request);
+    const target = request.headers.get("x-test-route") === "files" ? files : store;
+    const errors = [];
+    const upload = serveStore(target, {
+      authorize: () => ({ maxSize: limit === "text" ? "2" : Number(limit) }),
+      onError: (error) => errors.push(String(error)),
+    });
+    const response = await upload(request);
+    const hash = new URL(request.url).pathname.slice(1);
+    return Response.json({
+      status: response.status,
+      body: await response.json(),
+      errors,
+      stored: await store.has(hash),
+    });
+  },
+};
 `;
 
 const auth = { authorization: "Bearer ok" };
@@ -50,6 +70,31 @@ test("serveStore answers uploads, downloads and refusals inside the Workers runt
     const url = "http://localhost/files/public/a.txt";
     const put = (target: string, body: string, headers: Record<string, string> = auth) =>
       mf?.dispatchFetch(target, { method: "PUT", body, headers });
+
+    const hash = createHash("sha256").update("x").digest("hex");
+    for (const route of ["files", "blobs"]) {
+      for (const limit of ["NaN", "-1", "1.5", "text", "0"]) {
+        const result = await put(`http://localhost/${hash}`, "x", {
+          "x-test-route": route,
+          "x-test-limit": limit,
+        });
+        const over = limit === "0";
+        assert.deepEqual(
+          await result?.json(),
+          {
+            status: over ? 413 : 500,
+            body: {
+              error: over ? { kind: "invalid_input", reason: "too_large" } : { kind: "internal" },
+            },
+            errors: over
+              ? []
+              : ["TypeError: authorize must return a non-negative safe integer for maxSize"],
+            stored: false,
+          },
+          `${route} maxSize ${limit}`,
+        );
+      }
+    }
 
     const created = await put(url, "hello workers");
     assert.equal(created?.status, 201, await created?.clone().text());
