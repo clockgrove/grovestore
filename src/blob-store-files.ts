@@ -177,7 +177,6 @@ function positive(value: unknown, what: string): void {
     throw invalid(`${what} is a positive integer`, "invalid");
 }
 
-const NO_EXPIRY = "zzzzzzzzz";
 export const TID = /^[0-9a-z]{9}-[0-9a-z]{16}$/;
 export const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
 const HEX_BOUND = /^[0-9a-f]{0,64}$/;
@@ -222,35 +221,52 @@ const tidTime = (id: string): number => 36 ** 9 - 1 - Number.parseInt(id.slice(0
 const entryKey = ({ tid, encoded }: ParsedId): string =>
   encoded === undefined ? `unnamed/${tid}` : `names/${encoded}/@/${tid}`;
 
-const expOf = (expiresAt: Date | undefined): string =>
-  expiresAt === undefined ? NO_EXPIRY : expiresAt.getTime().toString(36).padStart(9, "0");
+const NO_EXPIRY = "zzzzzzzzz";
+const EXPIRY_RADIX = 36;
+const EXPIRY_LIMIT = Number.parseInt(NO_EXPIRY, EXPIRY_RADIX);
+
+function encodeExpiry(expiresAt: Date | undefined): string {
+  if (expiresAt === undefined) return NO_EXPIRY;
+  const ms = expiresAt instanceof Date ? expiresAt.getTime() : Number.NaN;
+  if (!Number.isSafeInteger(ms) || ms < 0 || ms >= EXPIRY_LIMIT)
+    throw invalid("expiresAt is a valid Date within the marker range", "invalid");
+  return ms.toString(EXPIRY_RADIX).padStart(NO_EXPIRY.length, "0");
+}
+
+function decodeExpiry(field: string): { expiresAt?: Date } | undefined {
+  if (field === NO_EXPIRY) return {};
+  if (field.length !== NO_EXPIRY.length || !/^[0-9a-z]+$/.test(field)) return undefined;
+  return { expiresAt: new Date(Number.parseInt(field, EXPIRY_RADIX)) };
+}
 
 export const markerKey = (hash: string, expiresAt: Date | undefined, id: string): string =>
-  `hashes/${hash}/${expOf(expiresAt)}/${id}`;
+  `hashes/${hash}/${encodeExpiry(expiresAt)}/${id}`;
 
 interface Marker {
   hash: string;
-  exp: string;
+  expiresAt?: Date;
   id: string;
   key: string;
 }
 
 export function parseMarker(key: string): Marker | undefined {
-  const match = /^hashes\/([0-9a-f]{64})\/([0-9a-z]{9})\/(.+)$/.exec(key);
+  const match = /^hashes\/([0-9a-f]{64})\/([^/]+)\/(.+)$/.exec(key);
   if (!match) return undefined;
+  const expiry = decodeExpiry(match[2] as string);
+  if (!expiry) return undefined;
   try {
     parseId(match[3]);
   } catch {
     return undefined;
   }
-  return { hash: match[1] as string, exp: match[2] as string, id: match[3] as string, key };
+  return { hash: match[1] as string, ...expiry, id: match[3] as string, key };
 }
 
 function refOf(marker: Marker): FileRef {
   const { name } = parseId(marker.id);
   const ref: FileRef = { id: marker.id, hash: marker.hash };
   if (name !== undefined) ref.name = name;
-  if (marker.exp !== NO_EXPIRY) ref.expiresAt = new Date(Number.parseInt(marker.exp, 36));
+  if (marker.expiresAt !== undefined) ref.expiresAt = marker.expiresAt;
   return ref;
 }
 
@@ -268,11 +284,7 @@ function checkPutOptions(options: FilePutOptions): void {
       Object.values(metadata).every((value) => typeof value === "string");
     if (!ok) throw invalid("metadata maps strings to strings", "invalid");
   }
-  if (expiresAt !== undefined) {
-    const ms = expiresAt instanceof Date ? expiresAt.getTime() : Number.NaN;
-    if (!Number.isSafeInteger(ms) || ms < 0 || ms >= 36 ** 9)
-      throw invalid("expiresAt is a valid Date", "invalid");
-  }
+  encodeExpiry(expiresAt);
 }
 
 function knownSize(source: PutSource): number | undefined {
@@ -1017,7 +1029,7 @@ export function openFiles(store: BlobStore): FileStore {
 
         let live = 0;
         for (const item of group) {
-          if (item.exp !== NO_EXPIRY && Number.parseInt(item.exp, 36) < now) {
+          if (item.expiresAt !== undefined && item.expiresAt.getTime() < now) {
             const candidate = { kind: "expired", marker: item } as const;
             if (pending) pending.push(candidate);
             else yield await finish(candidate);

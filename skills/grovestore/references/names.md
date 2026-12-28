@@ -6,6 +6,8 @@ Backends without `records` fail with `unsupported`. These include `https`, a pub
 
 ## Save and find entries
 
+For a dated file, pass `expiresAt` as a `Date` from the Unix epoch through `5188-04-22T11:04:28.414Z` inclusive. Dates outside this range fail with `invalid_input`. Omit `expiresAt` for a file that never expires.
+
 `put` returns an entry with its own `id` and `hash`. Saving a name again adds an entry and never replaces one. Use `get` with the id for a particular save.
 
 `byName`, `find({ prefix })`, `find({ pattern })` and `withHash` return every match as an async iterable. Pages load as you read. Use `for await` and `break` when you have enough, or `Array.fromAsync` to collect all matches.
