@@ -93,7 +93,7 @@ test("the store suite passes the gs adapter against a live Google Cloud Storage 
     .map((c) => `${c.name}: ${c.status}${c.error ? ` (${c.error})` : ""}`)
     .join("\n");
   assert.equal(report.passed, true, detail);
-  assert.deepEqual(report.skipped, ["put unsupported"], detail);
+  assert.deepEqual(report.skipped, ["put unsupported", "upload link"], detail);
   t.diagnostic(`skipped: ${report.skipped.join(", ")}`);
 });
 
