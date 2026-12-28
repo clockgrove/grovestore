@@ -651,12 +651,7 @@ async function openBackend(
   }
 
   /** Copies the held object onto itself with its attributes re-sent, which makes its write time current. False when it is gone. */
-  async function touch(
-    hash: string,
-    size: number,
-    signal?: AbortSignal,
-    multipart = false,
-  ): Promise<boolean> {
+  async function touch(hash: string, size: number, signal?: AbortSignal): Promise<boolean> {
     const key = keyOf(hash);
     try {
       const head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
@@ -680,7 +675,7 @@ async function openBackend(
         ...(head.SSEKMSKeyId !== undefined ? { SSEKMSKeyId: head.SSEKMSKeyId } : {}),
         ...(head.BucketKeyEnabled !== undefined ? { BucketKeyEnabled: head.BucketKeyEnabled } : {}),
       };
-      if (multipart && length > copyLimits.maxBytes) {
+      if (length > copyLimits.maxBytes) {
         const ifMatch = { CopySourceIfMatch: writeIdentity(head, "put").etag };
         try {
           await copyInParts(source, ifMatch, hash, length, signal, attributes);
@@ -690,13 +685,6 @@ async function openBackend(
           throw error;
         }
         return true;
-      }
-      if (length > COPY_MAX_BYTES) {
-        throw new StoreError(
-          "unsupported",
-          `The object ${key} in ${shown} is over 5 GiB, so it cannot be refreshed`,
-          { details: { store: shown, operation: "put", identity: current.id, size: length } },
-        );
       }
       await client.send(
         new sdk.s3.CopyObjectCommand({
@@ -1617,7 +1605,7 @@ async function openBackend(
         yield { hash, identity: writeIdentity(item, "list"), size: item.Size };
       }
     },
-    [REFRESH_HELD]: (hash, size, signal) => touch(hash, size, signal, true),
+    [REFRESH_HELD]: touch,
     writeIdentity: (hash, options) => currentIdentity(hash, options?.signal),
     [prepareRemoval]: (hash, condition, signal) => prepareDelete(hash, condition, signal, true),
     async removeIf(hash, condition, { signal } = {}) {

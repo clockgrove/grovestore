@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
+import { type BlobStore, type StoreBackend, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { openBlobStore, openFiles, syncStores } from "../src/index.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { expectedHash as sha, uploadBytes as data } from "./helpers/store-fixture.ts";
@@ -16,10 +16,18 @@ async function open(
   profile: S3Profile,
   conditionalWrites = true,
   limits: { copyMaxBytes?: number; copyPartBytes?: number } = {},
-): Promise<{ stub: S3Stub; store: BlobStore }> {
+): Promise<{ stub: S3Stub; store: BlobStore; backend: StoreBackend }> {
   const stub = createS3Stub(profile);
+  const adapter = createS3Adapter({ requestHandler: stub, ...limits });
+  let backend: StoreBackend | undefined;
   const registry = new StoreRegistry({ builtIns: false })
-    .registerAdapter(createS3Adapter({ requestHandler: stub, ...limits }))
+    .registerAdapter({
+      scheme: adapter.scheme,
+      async open(uri, context) {
+        backend = await adapter.open(uri, context);
+        return backend;
+      },
+    })
     .registerCredentialSource({
       name: "keys",
       resolve: async () => ({ kind: "key", id: "AKIASTUBKEYID0123456", secret: "stub-secret" }),
@@ -28,7 +36,9 @@ async function open(
     profile === "aws"
       ? "s3://bucket/pre/fix?"
       : "s3://bucket/pre/fix?endpoint=https://acct.r2.cloudflarestorage.com&region=auto&";
-  return { stub, store: await registry.open(`${base}conditionalWrites=${conditionalWrites}`) };
+  const store = await registry.open(`${base}conditionalWrites=${conditionalWrites}`);
+  assert.ok(backend);
+  return { stub, store, backend };
 }
 
 const attributes = {
@@ -147,29 +157,60 @@ for (const profile of PROFILES) {
     assert.equal(stub.calls("CopyObject").length, 2);
   });
 
-  test(`an object over 5 GiB cannot be refreshed (${profile})`, async () => {
-    const { store, stub } = await open(profile);
-    const bytes = data(64, 7);
-    plantOld(stub, bytes);
-    const handle = stub.handle.bind(stub);
-    let heads = 0;
-    stub.handle = async (request, options) => {
-      const answer = await handle(request, options);
-      if (request.method === "HEAD" && ++heads === 2) {
-        answer.response.headers["content-length"] = String(5 * 1024 ** 3 + 1);
+  for (const method of ["putStream", "resumable completion"]) {
+    test(`${method} renews a held 6 GiB blob (${profile})`, async () => {
+      const { store, stub, backend } = await open(profile);
+      const gib = 1024 ** 3;
+      const size = 6 * gib;
+      const bytes = data(64, 7);
+      const { hash, cutoff } = plantOld(stub, bytes);
+      // Model the size at the SDK boundary. The core would verify all 6 GiB.
+      const handle = stub.handle.bind(stub);
+      stub.handle = async (request, options) => {
+        const answer = await handle(request, options);
+        if (request.method === "HEAD") answer.response.headers["content-length"] = String(size);
+        return answer;
+      };
+      if (method === "putStream") {
+        assert.ok(backend.putStream);
+        const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
+        assert.equal(await backend.putStream(hash, source, { size, refresh: true }), "held");
+      } else {
+        assert.ok(backend.parts);
+        const id = await backend.parts.begin(hash, size);
+        const parts = [
+          { number: 1, size: 3 * gib },
+          { number: 2, size: 3 * gib },
+        ];
+        assert.equal(await backend.parts.complete(hash, id, parts, { refresh: true }), "held");
+        assert.equal(stub.calls("AbortMultipartUpload").length, 1);
       }
-      return answer;
-    };
-    await assert.rejects(
-      store.put(bytes, { refresh: true }),
-      (error) =>
-        error instanceof StoreError &&
-        error.kind === "unsupported" &&
-        error.details.operation === "put" &&
-        error.details.size === 5 * 1024 ** 3 + 1 &&
-        /5 GiB/.test(error.message),
-    );
-    assert.equal(stub.calls("CopyObject").length, 0);
+      assert.equal(stub.calls("CopyObject").length, 0);
+      assert.deepEqual(
+        stub.calls("UploadPartCopy").map((part) => part.headers["x-amz-copy-source-range"]),
+        Array.from({ length: 6 }, (_, i) => `bytes=${i * gib}-${(i + 1) * gib - 1}`),
+      );
+      await assertRefreshed(store, stub, hash, cutoff);
+    });
+  }
+}
+
+for (const method of ["files.put", "putStream"]) {
+  test(`${method} refreshes a held blob above the single-copy limit`, async () => {
+    const { store, stub } = await open("aws", true, { copyMaxBytes: 10, copyPartBytes: 8 });
+    const bytes = data(17, 7);
+    const { hash, cutoff } = plantOld(stub, bytes);
+    if (method === "files.put") {
+      assert.equal((await openFiles(store).put(bytes)).hash, hash);
+    } else {
+      const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
+      assert.equal(
+        await store.putStream(hash, stream, { size: bytes.length, refresh: true }),
+        hash,
+      );
+    }
+    assert.equal(stub.calls("UploadPartCopy").length, 3);
+    await assertRefreshed(store, stub, hash, cutoff);
   });
 }
 
