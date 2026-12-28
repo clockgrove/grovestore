@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import * as nodeModule from "node:module";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { crc32 } from "node:zlib";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
@@ -1122,7 +1122,7 @@ test("S3 renews a rejected AWS login session before its local refresh window", a
   assert.deepEqual(await store.get(sha(bytes)), bytes);
 });
 
-test("S3 renews the SDK identity during multipart put and bounds expiry retries", async (t) => {
+async function platformStore(t: TestContext) {
   const env = process.env;
   const expiry = new Date(Date.now() + 3600000);
   const renewed = new Date(expiry.getTime() + 3600000);
@@ -1140,6 +1140,44 @@ test("S3 renews the SDK identity during multipart put and bounds expiry retries"
   const { stub, store } = await open("aws", {
     source: { name: "platform", resolve: async () => ({ kind: "identity" }) },
   });
+  return { stub, store, expiry, renewed };
+}
+
+for (const step of ["UploadPart", "CompleteMultipartUpload"]) {
+  for (const refusals of [1, 2]) {
+    test(`S3 resumable platform renewal at ${step} with ${refusals} refused`, async (t) => {
+      const { stub, store } = await platformStore(t);
+      const dir = await tempDir("s3-renew");
+      t.after(() => cleanup(dir));
+      const path = join(dir, "file.bin");
+      const bytes = data(500, 7);
+      await writeFile(path, bytes);
+      for (let i = 0; i < refusals; i++) stub.script(step, { status: 400, code: "ExpiredToken" });
+      const handle = stub.handle.bind(stub);
+      stub.handle = async (request, options) => {
+        const reply = await handle(request, options);
+        if (stub.calls(step).length === 1) process.env.AWS_SESSION_TOKEN = "replacement";
+        return reply;
+      };
+      const upload = store.putFile(path, { onResumeToken: () => {} });
+      if (refusals === 2) {
+        await assert.rejects(upload, { kind: "expired" });
+      } else {
+        assert.equal(await upload, sha(bytes));
+        assert.deepEqual(await store.get(sha(bytes)), bytes);
+      }
+      assert.deepEqual(
+        stub.calls(step).map((call) => call.headers["x-amz-security-token"]),
+        [TOKEN, "replacement"],
+      );
+      assert.equal(stub.calls("CreateMultipartUpload").length, 1);
+      if (step === "CompleteMultipartUpload") assert.equal(stub.calls("UploadPart").length, 1);
+    });
+  }
+}
+
+test("S3 renews the SDK identity during multipart put and bounds expiry retries", async (t) => {
+  const { stub, store, expiry, renewed } = await platformStore(t);
   const description = await store.describe();
   assert.equal(description.auth, "identity");
   assert.equal(description.identity, stub.callerArn);

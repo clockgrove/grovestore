@@ -1163,38 +1163,66 @@ async function openBackend(
     }
   }
 
+  async function renewing<T>(
+    signal: AbortSignal | undefined,
+    attempt: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await attempt();
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (
+        !provider ||
+        !(error instanceof StoreError) ||
+        error.kind !== "expired" ||
+        !error.details.code
+      )
+        throw error;
+      // Refresh the SDK signer's memoized credentials before replaying the request.
+      try {
+        const forced = { forceRefresh: true, rejectedAccessKeyId: current.id };
+        await client.config.credentials(forced);
+      } catch (cause) {
+        throw fail(cause, "put", false, signal);
+      }
+      signal?.throwIfAborted();
+      return attempt();
+    }
+  }
+
   const parts: PartUpload = {
     minPartBytes: PART_BYTES,
     maxPartBytes: COPY_MAX_BYTES,
     maxParts: 10000,
     removesParts: true,
-    async begin(hash, _size, { signal } = {}) {
-      signal?.throwIfAborted();
-      const { settle, dispose } = settleAfter(signal);
-      try {
-        const answer = await client.send(
-          new sdk.s3.CreateMultipartUploadCommand({
-            Bucket: bucket,
-            Key: keyOf(hash),
-            ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
-            ...(partChecksums ? { ChecksumAlgorithm: "SHA256" as const } : {}),
-          }),
-          { abortSignal: settle },
-        );
-        if (!answer.UploadId) {
-          throw new StoreError("unavailable", `The store did not answer with an upload id`, {
-            details: { store: shown, operation: "put", identity: current.id },
-          });
+    begin: (hash, _size, { signal } = {}) =>
+      renewing(signal, async () => {
+        signal?.throwIfAborted();
+        const { settle, dispose } = settleAfter(signal);
+        try {
+          const answer = await client.send(
+            new sdk.s3.CreateMultipartUploadCommand({
+              Bucket: bucket,
+              Key: keyOf(hash),
+              ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+              ...(partChecksums ? { ChecksumAlgorithm: "SHA256" as const } : {}),
+            }),
+            { abortSignal: settle },
+          );
+          if (!answer.UploadId) {
+            throw new StoreError("unavailable", `The store did not answer with an upload id`, {
+              details: { store: shown, operation: "put", identity: current.id },
+            });
+          }
+          return answer.UploadId;
+        } catch (error) {
+          throw partsFail(error, signal);
+        } finally {
+          dispose();
         }
-        return answer.UploadId;
-      } catch (error) {
-        throw partsFail(error, signal);
-      } finally {
-        dispose();
-      }
-    },
+      }),
     async listParts(hash, id, { signal } = {}) {
-      const listed = await listAll(hash, id, signal);
+      const listed = await renewing(signal, () => listAll(hash, id, signal));
       return listed.map((part): StoredPart => {
         const md5 = /^"([0-9a-f]{32})"$/.exec(part.etag ?? "")?.[1];
         return {
@@ -1204,83 +1232,86 @@ async function openBackend(
         };
       });
     },
-    async sendPart(hash, id, part, { signal } = {}) {
-      signal?.throwIfAborted();
-      try {
-        await client.send(
-          new sdk.s3.UploadPartCommand({
-            Bucket: bucket,
-            Key: keyOf(hash),
-            UploadId: id,
-            PartNumber: part.number,
-            Body: part.bytes,
-            ContentLength: part.bytes.length,
-            ...(partChecksums
-              ? { ChecksumSHA256: base64(part.sha256) }
-              : { ContentMD5: base64(part.md5) }),
-          }),
-          { abortSignal: signal },
-        );
-      } catch (error) {
-        throw partsFail(error, signal);
-      }
-    },
+    sendPart: (hash, id, part, { signal } = {}) =>
+      renewing(signal, async () => {
+        signal?.throwIfAborted();
+        try {
+          await client.send(
+            new sdk.s3.UploadPartCommand({
+              Bucket: bucket,
+              Key: keyOf(hash),
+              UploadId: id,
+              PartNumber: part.number,
+              Body: part.bytes,
+              ContentLength: part.bytes.length,
+              ...(partChecksums
+                ? { ChecksumSHA256: base64(part.sha256) }
+                : { ContentMD5: base64(part.md5) }),
+            }),
+            { abortSignal: signal },
+          );
+        } catch (error) {
+          throw partsFail(error, signal);
+        }
+      }),
     async complete(hash, id, all, { signal, refresh } = {}) {
       signal?.throwIfAborted();
       const key = keyOf(hash);
       const size = all.reduce((sum, part) => sum + part.size, 0);
-      const finishHeld = async (): Promise<"held"> => {
-        await abortUpload(hash, id, signal).catch(() => false);
-        if (refresh && !(await touch(hash, size, signal))) {
-          throw new StoreError(
-            "unavailable",
-            `The object ${key} in ${shown} was deleted while it was refreshed`,
-            { details: { store: shown, operation: "put", identity: current.id } },
+      const held = await renewing(signal, async () => {
+        if (!config.conditionalWrites) {
+          const held = await heldSize(key, signal);
+          if (held === size) return true;
+          if (held !== undefined) throw damaged(key, size, held);
+        }
+        const listed = await listAll(hash, id, signal);
+        const { settle, dispose } = settleAfter(signal);
+        try {
+          await client.send(
+            new sdk.s3.CompleteMultipartUploadCommand({
+              Bucket: bucket,
+              Key: key,
+              UploadId: id,
+              ...createOnly,
+              MultipartUpload: {
+                Parts: all.map((part) => {
+                  const stored = listed.find((item) => item.number === part.number);
+                  return {
+                    PartNumber: part.number,
+                    ...(stored?.etag === undefined ? {} : { ETag: stored.etag }),
+                    ...(stored?.sha256 === undefined
+                      ? {}
+                      : { ChecksumSHA256: base64(stored.sha256) }),
+                  };
+                }),
+              },
+            }),
+            { abortSignal: settle },
           );
+          return false;
+        } catch (error) {
+          if (signal?.aborted) throw signal.reason;
+          if (statusOf(error) === 412) {
+            await confirmHeldSize(key, size, signal);
+            return true;
+          }
+          throw partsFail(error, signal);
+        } finally {
+          dispose();
         }
-        return "held";
-      };
-      if (!config.conditionalWrites) {
-        const held = await heldSize(key, signal);
-        if (held === size) return finishHeld();
-        if (held !== undefined) throw damaged(key, size, held);
-      }
-      const listed = await listAll(hash, id, signal);
-      const { settle, dispose } = settleAfter(signal);
-      try {
-        await client.send(
-          new sdk.s3.CompleteMultipartUploadCommand({
-            Bucket: bucket,
-            Key: key,
-            UploadId: id,
-            ...createOnly,
-            MultipartUpload: {
-              Parts: all.map((part) => {
-                const stored = listed.find((item) => item.number === part.number);
-                return {
-                  PartNumber: part.number,
-                  ...(stored?.etag === undefined ? {} : { ETag: stored.etag }),
-                  ...(stored?.sha256 === undefined
-                    ? {}
-                    : { ChecksumSHA256: base64(stored.sha256) }),
-                };
-              }),
-            },
-          }),
-          { abortSignal: settle },
+      });
+      if (!held) return;
+      await abortUpload(hash, id, signal).catch(() => false);
+      if (refresh && !(await renewing(signal, () => touch(hash, size, signal)))) {
+        throw new StoreError(
+          "unavailable",
+          `The object ${key} in ${shown} was deleted while it was refreshed`,
+          { details: { store: shown, operation: "put", identity: current.id } },
         );
-      } catch (error) {
-        if (signal?.aborted) throw signal.reason;
-        if (statusOf(error) === 412) {
-          await confirmHeldSize(key, size, signal);
-          return finishHeld();
-        }
-        throw partsFail(error, signal);
-      } finally {
-        dispose();
       }
+      return "held";
     },
-    abandon: (hash, id, { signal } = {}) => abortUpload(hash, id, signal),
+    abandon: (hash, id, { signal } = {}) => renewing(signal, () => abortUpload(hash, id, signal)),
   };
 
   const records: RecordStore = {
@@ -1575,25 +1606,7 @@ async function openBackend(
     },
     async put(hash, bytes, { signal, refresh } = {}) {
       const source = () => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
-      try {
-        return await upload(hash, source, bytes.byteLength, signal, refresh);
-      } catch (error) {
-        if (
-          !provider ||
-          !(error instanceof StoreError) ||
-          error.kind !== "expired" ||
-          !error.details.code
-        )
-          throw error;
-        // Refresh the SDK signer's memoized credentials before replaying the conditional upload.
-        try {
-          const forced = { forceRefresh: true, rejectedAccessKeyId: current.id };
-          await client.config.credentials(forced);
-        } catch (cause) {
-          throw fail(cause, "put", false, signal);
-        }
-        return await upload(hash, source, bytes.byteLength, signal, refresh);
-      }
+      return renewing(signal, () => upload(hash, source, bytes.byteLength, signal, refresh));
     },
     putStream: (hash, source, { size, signal, refresh }) =>
       upload(hash, source, size, signal, refresh),

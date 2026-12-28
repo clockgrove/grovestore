@@ -547,6 +547,24 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           Buffer.from(String(number).padStart(8, "0"), "ascii"),
           Buffer.from(sha256, "hex"),
         ]).toString("base64");
+      async function renewing<T>(
+        signal: AbortSignal | undefined,
+        attempt: () => Promise<T>,
+      ): Promise<T> {
+        try {
+          return await attempt();
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (!federated || !(error instanceof StoreError) || error.kind !== "expired") throw error;
+          // Replace the pipeline too: its cached bearer token was rejected before local expiry.
+          client = await identityClient("put");
+          signal?.throwIfAborted();
+          return attempt();
+        }
+      }
+      const runPart = <T>(signal: AbortSignal | undefined, call: () => Promise<T>) =>
+        renewing(signal, () => run("put", signal, call));
+
       const parts: PartUpload = {
         minPartBytes: 1,
         maxPartBytes: 4000 * 1024 * 1024,
@@ -557,7 +575,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           return Array.from(randomBytes(8), (b) => ID_CHARS[b % ID_CHARS.length]).join("");
         },
         listParts: (hash, id, { signal } = {}) =>
-          run("put", signal, async () => {
+          runPart(signal, async () => {
             let listed: Awaited<ReturnType<ReturnType<typeof blob>["getBlockList"]>>;
             try {
               listed = await blob(hash).getBlockList("uncommitted", { abortSignal: signal });
@@ -576,7 +594,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             return found;
           }),
         sendPart: (hash, id, part, { signal } = {}) =>
-          run("put", signal, async () => {
+          runPart(signal, async () => {
             // Put Block may reject an empty block; complete commits an empty list for an empty file.
             if (part.bytes.byteLength === 0) return;
             await blob(hash).stageBlock(
@@ -587,7 +605,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             );
           }),
         complete: (hash, id, all, { signal, refresh } = {}) =>
-          run("put", signal, async () => {
+          runPart(signal, async () => {
             const ids = [...all]
               .filter((part) => part.size > 0)
               .sort((a, b) => a.number - b.number)
@@ -907,14 +925,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
                 signal: options?.signal,
                 refresh: options?.refresh,
               };
-              try {
-                return await putStream(hash, source, size);
-              } catch (error) {
-                if (!(error instanceof StoreError) || error.kind !== "expired") throw error;
-                // Replace the pipeline too: its cached bearer token was rejected before local expiry.
-                client = await identityClient("put");
-                return await putStream(hash, source, size);
-              }
+              return renewing(options?.signal, () => putStream(hash, source, size));
             }
           : undefined,
       };

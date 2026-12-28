@@ -302,6 +302,30 @@ console.log(JSON.stringify({ accessToken: renewed ? "second" : "first", expires_
   return { stub, expires, dir };
 }
 
+for (const step of ["onBlock", "onCommit"] as const) {
+  for (const refusals of [1, 2]) {
+    test(`az resumable platform renewal at ${step} with ${refusals} refused`, async (t) => {
+      const { stub, dir } = await azureCli(t);
+      const store = await open(stub, { kind: "identity" });
+      const attempts: string[] = [];
+      stub.state[step] = (auth) => attempts.push(auth) <= refusals;
+      const bytes = Uint8Array.of(1, 2, 3);
+      const path = join(dir, "file.bin");
+      await writeFile(path, bytes);
+      const upload = store.putFile(path, { onResumeToken: () => {} });
+      if (refusals === 2) {
+        await assert.rejects(upload, { kind: "expired" });
+      } else {
+        assert.equal(await upload, hashOf(bytes));
+        assert.deepEqual([...(await store.get(hashOf(bytes)))], [...bytes]);
+      }
+      assert.deepEqual(attempts, ["Bearer first", "Bearer second"]);
+      assert.equal(stub.state.commits, refusals === 2 ? 0 : 1);
+      if (step === "onCommit") assert.equal(stub.state.received, bytes.length);
+    });
+  }
+}
+
 test("az describes the CLI provider without attributing an unrelated client ID", async (t) => {
   const { stub } = await azureCli(t);
   const store = await open(stub, { kind: "identity" });
