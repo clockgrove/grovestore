@@ -17,7 +17,7 @@ const store = await openBlobStore(`file://${root}`);
 const files = openFiles(store);
 
 const plan = await Array.fromAsync(files.importOriginals({ prefix: "photos/", dryRun: true }));
-console.log(plan.map((finding) => `${finding.kind} ${finding.key}`).join(", ")); // planned photos/a.txt, planned photos/b.txt
+console.log(plan.map((finding) => finding.key).sort()); // [ 'photos/a.txt', 'photos/b.txt' ]
 console.log((await Array.fromAsync(files.find({ prefix: "photos/" }))).length); // 0
 
 const findings = await Array.fromAsync(files.importOriginals({ prefix: "photos/" }));
@@ -30,6 +30,8 @@ for await (const entry of files.find({ prefix: "photos/" })) {
 }
 console.log((await readdir(join(root, "photos"))).length); // 0
 ```
+
+Findings arrive as each file finishes, not in key order, so the program sorts the plan before printing it.
 
 Check each entry before removing its original: the program reads the blob back by its hash (the store verifies it) and compares it with the original, then removes that original only when they match. A bucket's originals are never removed by GroveStore: after the same check, delete the checked keys with the provider's own tools or SDK.
 
