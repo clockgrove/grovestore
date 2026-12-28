@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  bytesStream,
   checkRemoveCondition,
+  collect,
   type CallOptions,
   type ListOptions,
   type OperationReport,
@@ -21,15 +23,6 @@ interface Held {
 
 const notFound = (hash: string) =>
   new StoreError("not_found", "The blob is not in the store", { details: { hash } });
-
-function streamOf(bytes: Uint8Array): ReadableStream<Uint8Array> {
-  return new ReadableStream({
-    start(controller) {
-      if (bytes.length > 0) controller.enqueue(bytes);
-      controller.close();
-    },
-  });
-}
 
 function openMemory(): StoreBackend {
   const blobs = new Map<string, Held>();
@@ -190,38 +183,19 @@ function openMemory(): StoreBackend {
     async putStream(hash, source, options) {
       const signal = options.signal;
       signal?.throwIfAborted();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      const reader = source().getReader();
-      try {
-        for (;;) {
-          signal?.throwIfAborted();
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          size += value.length;
-        }
-      } finally {
-        reader.releaseLock();
-      }
+      const bytes = await collect(source(), signal);
       signal?.throwIfAborted();
-      const bytes = new Uint8Array(size);
-      let at = 0;
-      for (const chunk of chunks) {
-        bytes.set(chunk, at);
-        at += chunk.length;
-      }
       commit(hash, bytes);
     },
     async getStream(hash, options) {
       options?.signal?.throwIfAborted();
-      return streamOf(held(hash).bytes.slice());
+      return bytesStream(held(hash).bytes.slice());
     },
     async getRange(hash, { offset, length }, options) {
       options?.signal?.throwIfAborted();
       const { bytes } = held(hash);
       const end = length === undefined ? bytes.length : Math.min(bytes.length, offset + length);
-      return { stream: streamOf(bytes.slice(Math.min(offset, end), end)), start: offset };
+      return { stream: bytesStream(bytes.slice(Math.min(offset, end), end)), start: offset };
     },
     list,
     remove,

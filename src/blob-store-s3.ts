@@ -22,6 +22,7 @@ import type {
 import {
   ABORT_SETTLE_MS,
   checkRemoveCondition,
+  collect,
   DEFAULT_IDLE_TIMEOUT_MS,
   drain,
   StoreError,
@@ -284,12 +285,6 @@ async function readText(body: unknown): Promise<string> {
     chunks.push(typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk);
   }
   return Buffer.concat(chunks).toString("utf8");
-}
-
-async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  for await (const chunk of stream as unknown as AsyncIterable<Uint8Array>) chunks.push(chunk);
-  return new Uint8Array(Buffer.concat(chunks));
 }
 
 /** Serves `s3://<bucket>/<prefix>` on AWS's SDK; an `endpoint` option reaches Cloudflare R2. */

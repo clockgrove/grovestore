@@ -148,11 +148,6 @@ async function syncFolder(path: string): Promise<void> {
   }
 }
 
-/** Opens a folder store with a chosen stale age, so tests can use a short one. Not part of the package entry. */
-export function openFileRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
-  return openRoot(root, options);
-}
-
 /** The longest whole path the platform accepts: PATH_MAX less its NUL (4096 Linux, 1024 darwin),
  * or on Windows 32767 UTF-16 units less the `\\?\` prefix and NUL. */
 function pathLimit(): number {
@@ -178,7 +173,8 @@ function countedLength(path: string): number {
   }
 }
 
-function openRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
+/** Opens a folder store with a chosen stale age, so tests can use a short one. Not part of the package entry. */
+export function openFileRoot(root: string, options?: { staleTempMs?: number }): StoreBackend {
   const dir = join(root, "sha256");
   const staleTempMs = options?.staleTempMs ?? STALE_TEMP_MS;
   const beat = staleTempMs / 12;
@@ -883,6 +879,6 @@ export const fileAdapter: StoreAdapter = {
         cause: error,
       });
     }
-    return openRoot(root);
+    return openFileRoot(root);
   },
 };

@@ -597,7 +597,16 @@ export function serveStore(
     if (!(await viaStore(() => store.has(hash, { signal })))) throw new Failure(404, "not_found");
     const stat = await viaStore(() => store.stat(hash, { signal }));
     if (stat.size !== size) throw new Failure(404, "not_found");
-    // Stored bytes meet this claim's rules (withRules) before a name points at them, as an upload's do.
+    return settleFile(name, hash, size, contentType, signal);
+  }
+
+  async function settleFile(
+    name: string,
+    hash: string,
+    size: number,
+    contentType: string | undefined,
+    signal: AbortSignal,
+  ): Promise<Response> {
     const settled = await checkRules(
       hash,
       size,
@@ -708,25 +717,7 @@ export function serveStore(
         await viaStore(async () => store.remove?.(hash)).catch(() => {});
       throw new Failure(422, "hash_mismatch");
     }
-    const settled = await checkRules(
-      hash,
-      size,
-      {
-        ...(contentType === undefined ? {} : { contentType }),
-        ...(files ? { name } : {}),
-      },
-      signal,
-    );
-    if (!files) return json(200, { hash, size });
-    const recordedType = contentType ?? settled;
-    const entry = await viaStore(() =>
-      files.record(hash, size, {
-        name,
-        ...(recordedType === undefined ? {} : { contentType: recordedType }),
-        signal,
-      }),
-    );
-    return json(201, entry);
+    return settleFile(name, hash, size, contentType, signal);
   }
 
   const allowed = "GET, HEAD, PUT, POST, DELETE";
