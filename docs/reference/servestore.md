@@ -17,7 +17,7 @@ Types: `Authorize`, `ServeCall`, `ServeGrant`, `ServeOperation`, `ServeOptions`.
 | `uploadSecret` | A string or `Uint8Array` of at least 32 bytes that signs completion tokens; direct uploads need it |
 | `uploadExpiresInS` | How long an upload link lasts, in seconds; a positive integer, default 900 |
 | `reuseStored` | `true` lets `POST <name>?stored` link bytes the store already holds to a name; default `false`, which answers 501 `no_reuse` |
-| `onError` | Called with the original error of every store failure and every 5xx answer; an error it throws is ignored |
+| `onError` | Called with the original error of every store failure, invalid grant content type list and 5xx answer. Errors it throws are ignored |
 
 ## Routes
 
@@ -64,7 +64,7 @@ An error answer is JSON, `{ "error": { "kind", "reason"? } }`, with `cache-contr
 
 | Status | kind | When |
 | --- | --- | --- |
-| 400 | `invalid_input` | A bad request; reasons `bad_encoding`, `bad_length`, `bad_body`, `bad_size`, `bad_content_type`, `bad_limit`, or a store's own |
+| 400 | `invalid_input` | An invalid grant content type list or a bad request. Request reasons include `bad_encoding`, `bad_length`, `bad_body`, `bad_size`, `bad_content_type`, `bad_limit`, or a store's own |
 | 401 | `unauthenticated` | `authorize` threw `unauthenticated` |
 | 403 | `forbidden` | Reasons `not_allowed`, `outside_prefix`, `cross_origin`, `bad_token` |
 | 404 | `not_found` | A missing name or hash, or a path outside `basePath` |

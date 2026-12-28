@@ -59,7 +59,7 @@ export interface ServeOptions {
    * read any bytes whose hash it knows, since naming a hash is enough.
    */
   reuseStored?: boolean;
-  /** Called with the original error of every store failure and every 5xx answer. */
+  /** Called with the original error of every store failure, invalid grant content type list and 5xx answer. */
   onError?: (error: unknown) => void;
 }
 
@@ -216,7 +216,13 @@ export function serveStore(
     }
     if (!answer) throw forbidden("not_allowed");
     const grant = answer === true ? {} : answer;
-    const list = typeList(grant.contentTypes, "contentTypes");
+    let list: ReturnType<typeof typeList>;
+    try {
+      list = typeList(grant.contentTypes, "contentTypes");
+    } catch (error) {
+      report(error);
+      throw error;
+    }
     if (call.operation !== "list" && !within(grant, call.name)) throw forbidden("outside_prefix");
     if (grant.maxSize !== undefined && call.size !== undefined && call.size > grant.maxSize)
       throw new Failure(413, "invalid_input", "too_large");
