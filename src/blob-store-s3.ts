@@ -10,6 +10,8 @@ import type {
   ByteRange,
   RangeRead,
   RecordStore,
+  PreparedRemoval,
+  RemoveCondition,
   StoreAdapter,
   StoreBackend,
   StoreErrorKind,
@@ -22,6 +24,8 @@ import type {
 } from "./blob-store-core.ts";
 import {
   ABORT_SETTLE_MS,
+  type ListingRemovalBackend,
+  prepareRemoval,
   checkRemoveCondition,
   collect,
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -29,6 +33,7 @@ import {
   REFRESH_HELD,
   StoreError,
 } from "./blob-store-core.ts";
+import { continuation } from "./listing-continuation.ts";
 
 import { isMissingModule, SDK_PACKAGES, installCommand } from "./sdk.ts";
 
@@ -310,7 +315,7 @@ async function openBackend(
     maxBytes: COPY_MAX_BYTES,
     partBytes: COPY_PART_BYTES,
   },
-): Promise<StoreBackend> {
+): Promise<ListingRemovalBackend> {
   const { bucket, blobRoot: listPrefix, metadataRoot: metadataPrefix, shown } = config;
   const accepts: CredentialKind[] = ["key", "profile", "identity"];
   const ask = async (operation: string) => {
@@ -865,11 +870,17 @@ async function openBackend(
       } catch (error) {
         throw fail(error, "list", false, signal);
       }
+      // Some gateways supply a token without the truncation flag.
+      token = continuation(
+        page.IsTruncated || !!page.NextContinuationToken,
+        page.NextContinuationToken,
+        token,
+        { store: shown, identity: current.id },
+      );
       for (const item of page.Contents ?? []) {
         const name = item.Key?.slice(listPrefix.length);
         if (name !== undefined && HASH.test(name)) yield { hash: name, item };
       }
-      token = page.NextContinuationToken;
     } while (token !== undefined);
   }
 
@@ -879,6 +890,47 @@ async function openBackend(
       if (entry.hash === hash) return writeIdentity(entry.item, "remove");
     }
     return undefined;
+  }
+
+  async function prepareDelete(
+    hash: string,
+    condition: RemoveCondition,
+    signal: AbortSignal | undefined,
+    deferred: boolean,
+  ): Promise<PreparedRemoval> {
+    const identity = await currentIdentity(hash, signal);
+    if (!identity) return async () => ({ status: "kept", reason: "missing" });
+    const reason = checkRemoveCondition(identity, condition);
+    if (reason) return async () => ({ status: "kept", reason });
+    return async (signal) => {
+      // A same-content refresh can keep the ETag while other removals run.
+      // HEAD reports whole seconds. Directory buckets check the time on DELETE.
+      if (deferred && !directoryBucket) {
+        const head = await inspect(hash, "remove", signal);
+        if (!head) return { status: "kept", reason: "missing" };
+        const current = writeIdentity("LastModified" in head ? head : {}, "remove");
+        if (Math.floor(current.modifiedAt / 1000) !== Math.floor(identity.modifiedAt / 1000))
+          return { status: "kept", reason: "changed" };
+      }
+      try {
+        await client.send(
+          new sdk.s3.DeleteObjectCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            IfMatch: identity.etag,
+            ...(directoryBucket ? { IfMatchLastModifiedTime: new Date(identity.modifiedAt) } : {}),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        const status = statusOf(error);
+        if (status === 404) return { status: "kept", reason: "missing" };
+        if (status === 412) return { status: "kept", reason: "changed" };
+        throw fail(error, "remove");
+      }
+      return { status: "removed" };
+    };
   }
 
   async function callerArn(signal?: AbortSignal): Promise<string | undefined> {
@@ -1071,8 +1123,12 @@ async function openBackend(
             : { sha256: Buffer.from(part.ChecksumSHA256, "base64").toString("hex") }),
         });
       }
-      if (!page.IsTruncated || page.NextPartNumberMarker === undefined) return out;
-      marker = String(page.NextPartNumberMarker);
+      marker = continuation(page.IsTruncated, page.NextPartNumberMarker, marker, {
+        store: shown,
+        identity: current.id,
+        operation: "put",
+      });
+      if (marker === undefined) return out;
     }
   }
 
@@ -1267,12 +1323,11 @@ async function openBackend(
         if (name === undefined) continue;
         keys.push(name);
       }
-      return {
-        keys,
-        ...(page.IsTruncated && page.NextContinuationToken !== undefined
-          ? { cursor: page.NextContinuationToken }
-          : {}),
-      };
+      const next = continuation(page.IsTruncated, page.NextContinuationToken, cursor, {
+        store: shown,
+        identity: current.id,
+      });
+      return next === undefined ? { keys } : { keys, cursor: next };
     },
     async remove(key, { signal } = {}) {
       try {
@@ -1394,12 +1449,11 @@ async function openBackend(
         if (key.endsWith("/") && item.Size === 0) continue;
         items.push({ key, size: item.Size ?? 0, identity: writeIdentity(item, "list") });
       }
-      return {
-        items,
-        ...(page.IsTruncated && page.NextContinuationToken !== undefined
-          ? { cursor: page.NextContinuationToken }
-          : {}),
-      };
+      const next = continuation(page.IsTruncated, page.NextContinuationToken, cursor, {
+        store: shown,
+        identity: current.id,
+      });
+      return next === undefined ? { items } : { items, cursor: next };
     },
     async read(key, { signal } = {}) {
       let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;
@@ -1549,29 +1603,10 @@ async function openBackend(
     },
     [REFRESH_HELD]: (hash, size, signal) => touch(hash, size, signal, true),
     writeIdentity: (hash, options) => currentIdentity(hash, options?.signal),
+    [prepareRemoval]: (hash, condition, signal) => prepareDelete(hash, condition, signal, true),
     async removeIf(hash, condition, { signal } = {}) {
-      const identity = await currentIdentity(hash, signal);
-      if (!identity) return { status: "kept", reason: "missing" };
-      const reason = checkRemoveCondition(identity, condition);
-      if (reason) return { status: "kept", reason };
-      try {
-        await client.send(
-          new sdk.s3.DeleteObjectCommand({
-            Bucket: bucket,
-            Key: keyOf(hash),
-            IfMatch: identity.etag,
-            ...(directoryBucket ? { IfMatchLastModifiedTime: new Date(identity.modifiedAt) } : {}),
-          }),
-          { abortSignal: signal },
-        );
-      } catch (error) {
-        if (signal?.aborted) throw signal.reason;
-        const status = statusOf(error);
-        if (status === 404) return { status: "kept", reason: "missing" };
-        if (status === 412) return { status: "kept", reason: "changed" };
-        throw fail(error, "remove");
-      }
-      return { status: "removed" };
+      const run = await prepareDelete(hash, condition, signal, false);
+      return run(signal);
     },
     async share(hash, { expiresInS, signal, contentType, contentDisposition }) {
       if (!(await exists(hash, "share", signal))) {
