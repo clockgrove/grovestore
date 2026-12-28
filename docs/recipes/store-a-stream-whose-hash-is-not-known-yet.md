@@ -38,4 +38,4 @@ The stream needs up to its size free in `tempDir` until the call settles. A file
 - Point `tempDir` at a volume with room.
 - A `tempDir` on tmpfs or another RAM-backed folder keeps the bytes in memory, so memory then grows with the stream.
 - A full disk fails `unavailable` with `details.code` `"ENOSPC"`.
-- When the hash and size are known up front, `putStream` needs no local disk at all.
+- When the hash and size are known up front, `putStream` skips the initial hashing pass. A [fallback with multiple stores](../reference/combined-stores.md) uses a temporary file on Node to replay the stream after the main store accepts it.
