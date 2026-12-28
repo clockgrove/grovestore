@@ -654,7 +654,7 @@ export function openFiles(store: BlobStore): FileStore {
       { signal: callSignal }: BulkWorkOptions,
     ): Promise<ImportFinding> => {
       const { key } = original;
-      const encoded = checkRoom(checkName(key, null), undefined) as string;
+      const encoded = checkPutName({ name: key }) as string;
       const recordKey = `imports/${encoded}`;
       const done = await rec.get(recordKey, { signal: callSignal });
       if (done) {
@@ -1137,15 +1137,11 @@ export function openFiles(store: BlobStore): FileStore {
   internals.set(files, {
     store,
     checkName(name) {
-      records();
-      checkRoom(checkName(name, null), undefined);
+      checkPutName({ name });
     },
     async record(hash, size, options) {
-      records();
+      const encoded = checkPutName(options);
       const { name, contentType, signal } = options;
-      const checked = name === undefined ? undefined : checkName(name, null);
-      checkPutOptions({ contentType });
-      const encoded = checkRoom(checked, undefined);
       return writeEntry(hash, size, { name, encoded, contentType, signal }, "held");
     },
   });
@@ -1155,7 +1151,7 @@ export function openFiles(store: BlobStore): FileStore {
 /** What serveStore needs of a file store: its blob store, and a way to write an entry for a blob already stored and checked. */
 export interface FilesInternals {
   store: BlobStore;
-  /** Throws `invalid_input` when the name is malformed or too long for this store's keys. */
+  /** Throws `invalid_input` when the name is malformed, too long or refused by the store's rules. */
   checkName(name: string): void;
   record(
     hash: string,
