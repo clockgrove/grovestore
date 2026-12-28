@@ -55,3 +55,8 @@ export interface SdkPackage {
 export function installCommand(packages: readonly SdkPackage[]) {
   return `npm install ${packages.map(({ name, version }) => `${name}@${version}`).join(" ")}`;
 }
+
+export function isMissingModule(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code;
+  return code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND";
+}

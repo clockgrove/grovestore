@@ -247,7 +247,8 @@ test("az loads the identity peer only on demand and names its install command wh
   const install = `npm install ${name}@${version}`;
   const hooks = registerHooks({
     resolve(specifier, context, next) {
-      if (specifier === name) throw new Error("Missing peer");
+      if (specifier === name)
+        throw Object.assign(new Error("Missing peer"), { code: "ERR_MODULE_NOT_FOUND" });
       return next(specifier, context);
     },
   });

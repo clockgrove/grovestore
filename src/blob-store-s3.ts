@@ -30,7 +30,7 @@ import {
   StoreError,
 } from "./blob-store-core.ts";
 
-import { SDK_PACKAGES, installCommand } from "./sdk.ts";
+import { isMissingModule, SDK_PACKAGES, installCommand } from "./sdk.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
 // Where the SDK switches from one request to a multipart upload.
@@ -92,8 +92,7 @@ async function loadProvider(answer: Federated) {
     const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
     return (options?: RefreshOptions) => defaultProvider({ ignoreCache: true })(options);
   } catch (cause) {
-    const code = (cause as { code?: string } | null)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
+    if (!isMissingModule(cause)) throw cause;
     const { name, version } = SDK_PACKAGES.s3[answer.kind];
     const install = installCommand([{ name, version }]);
     throw new StoreError(
@@ -120,8 +119,7 @@ async function loadSdk(): Promise<Sdk> {
     const presigner = await import("@aws-sdk/s3-request-presigner");
     return { s3, storage, presigner };
   } catch (cause) {
-    const code = (cause as { code?: string } | null)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
+    if (!isMissingModule(cause)) throw cause;
     const packages = SDK_PACKAGES.s3.base;
     const install = installCommand(packages);
     throw new StoreError("unsupported", `An s3 store needs the AWS SDK. Run ${install}`, {
@@ -421,25 +419,8 @@ async function openBackend(
 
   const keyOf = (hash: string) => listPrefix + hash;
 
-  if (config.conditionalWrites) {
-    client.middlewareStack.add(
-      (next, middlewareContext) => async (args) => {
-        const name = middlewareContext.commandName;
-        const req = args.request as { headers?: Record<string, string> };
-        if (
-          (name === "PutObjectCommand" || name === "CompleteMultipartUploadCommand") &&
-          "Key" in args.input &&
-          args.input.Key?.startsWith(listPrefix) &&
-          req.headers &&
-          req.headers["if-match"] === undefined
-        ) {
-          req.headers["if-none-match"] = "*";
-        }
-        return next(args);
-      },
-      { step: "build", name: "grovestoreIfNoneMatch", override: true },
-    );
-  }
+  // Original copies must rewrite even a held blob so sweep sees a fresh write before the entry.
+  const createOnly = config.conditionalWrites ? { IfNoneMatch: "*" } : {};
 
   // The SDK retries a TimeoutError, which would turn one idle period into several. This sits just outside the
   // transport, inside the retry loop, and renames the error to one the retry decider treats as final.
@@ -597,6 +578,7 @@ async function openBackend(
           Key: key,
           Body: body,
           ContentLength: size,
+          ...createOnly,
           ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
         },
         leavePartsOnError: false,
@@ -1194,6 +1176,7 @@ async function openBackend(
             Bucket: bucket,
             Key: key,
             UploadId: id,
+            ...createOnly,
             MultipartUpload: {
               Parts: all.map((part) => {
                 const stored = listed.find((item) => item.number === part.number);
@@ -1365,7 +1348,7 @@ async function openBackend(
             Bucket: bucket,
             Key: key,
             UploadId: id,
-            // A self-copy replaces the held version. Imports still use create-only writes.
+            // Guard a self-copy against replacing a different version. Imports rewrite held blobs.
             ...(renewalAttributes && config.conditionalWrites
               ? { IfMatch: ifMatch.CopySourceIfMatch }
               : {}),
