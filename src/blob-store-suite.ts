@@ -1269,14 +1269,15 @@ export async function runStoreSuite(options: StoreSuiteOptions): Promise<StoreSu
         for (const [name, start] of listings) {
           const controller = new AbortController();
           const reason = new Error(`aborted during ${name}`);
+          const entries = start({ signal: controller.signal })[Symbol.asyncIterator]();
+          // Outside the bound: the first page takes as long as the backend needs.
+          assert(!(await entries.next()).done, `${name} yielded nothing to abort`);
+          controller.abort(reason);
           await within(
             CANCEL_BOUND_MS,
             `an aborted ${name}`,
             rejectsWithReason(reason, `${name} aborted mid-iteration`, async () => {
-              let seen = 0;
-              for await (const _ of start({ signal: controller.signal })) {
-                if (++seen === 1) controller.abort(reason);
-              }
+              while (!(await entries.next()).done);
             }),
           );
         }
