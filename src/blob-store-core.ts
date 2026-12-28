@@ -2591,12 +2591,14 @@ function wrapBackendAsStore(
           { details: { operation: "getRange", range } },
         );
       }
+      // Ask for the tail when adapters cannot safely compute the end. sliceStream still caps it.
+      const request =
+        length !== undefined && length > Number.MAX_SAFE_INTEGER - offset
+          ? { offset }
+          : { offset, length };
       const read = await raceAbort(
         signal,
-        () =>
-          learn("get", () =>
-            guarded(() => getRange.call(backend, hash, { offset, length }, { signal })),
-          ),
+        () => learn("get", () => guarded(() => getRange.call(backend, hash, request, { signal }))),
         (late) => late.stream.cancel().catch(noop),
       );
       return sliceStream(read.stream, offset - checkedStart(read.start, offset), length);
