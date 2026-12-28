@@ -31,17 +31,15 @@ function decide(reports: OperationReport[], order: OperationState[]): OperationR
   for (const report of reports) {
     if (order.indexOf(report.state) < order.indexOf(chosen.state)) chosen = report;
   }
-  const decided: OperationReport = { state: chosen.state, learnedBy: chosen.learnedBy };
-  if (reports.every((r) => r.resumes === true)) decided.resumes = true;
-  return decided;
+  return chosen;
 }
 
-/** The most capable of the reports (allowed, then unknown, denied, unsupported); it keeps `resumes` only when every report has it. */
+/** The most capable of the reports (allowed, then unknown, denied, unsupported). */
 export function bestReport(reports: OperationReport[]): OperationReport {
   return decide(reports, BEST_FIRST);
 }
 
-/** The least capable of the reports (the reverse order of bestReport); it keeps `resumes` only when every report has it. */
+/** The least capable of the reports (the reverse order of bestReport). */
 export function worstReport(reports: OperationReport[]): OperationReport {
   return decide(reports, [...BEST_FIRST].reverse());
 }

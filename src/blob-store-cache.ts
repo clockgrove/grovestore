@@ -169,14 +169,13 @@ export function createCacheAdapter(options: CacheStoreOptions): StoreAdapter {
             StoreDescription,
           ];
           const none: OperationReport = { state: "unsupported", learnedBy: "adapter" };
-          const put = first.operations.put;
           return {
             identity: joinedIdentity([first, second]),
             auth: first.auth,
             operations: {
               get: bestReport([first.operations.get, second.operations.get]),
               has: first.operations.has,
-              put: { state: put.state, learnedBy: put.learnedBy },
+              put: first.operations.put,
               list: first.operations.list,
               remove: first.operations.remove,
               share: none,
