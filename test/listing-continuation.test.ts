@@ -16,6 +16,12 @@ const unavailable = (error: unknown) =>
 const credential = async () => ({ kind: "key" as const, id: "test", secret: "test" });
 const uri = "s3://bucket/media";
 
+async function collect<T>(items: AsyncIterable<T>) {
+  const result: T[] = [];
+  for await (const item of items) result.push(item);
+  return result;
+}
+
 // Change only the wire response. The SDK still parses the XML and sends follow-up requests.
 async function s3(edit: (xml: string) => string) {
   const stub = createS3Stub("aws");
@@ -42,7 +48,7 @@ const cut = (xml: string) => xml.replace("<IsTruncated>false", "<IsTruncated>tru
 test("incomplete S3 blob, record, original and part pages require a continuation", async () => {
   const { store, adapter } = await s3(cut);
   assert.ok(store.list);
-  await assert.rejects(Array.fromAsync(store.list()), unavailable);
+  await assert.rejects(collect(store.list()), unavailable);
   const records = recordsOf(store);
   const originals = originalsOf(store);
   assert.ok(records && originals);
@@ -67,7 +73,7 @@ test("an empty final S3 token ends the listing after one request", async () => {
   );
   assert.ok(store.list);
   const hash = await store.put("one");
-  assert.deepEqual(await Array.fromAsync(store.list()), [hash]);
+  assert.deepEqual(await collect(store.list()), [hash]);
   assert.equal(pages, 1);
 });
 
@@ -75,7 +81,7 @@ test("valid pagination follows nonempty S3 tokens even without a truncation flag
   const { store } = await s3((xml) => xml.replace("<IsTruncated>true</IsTruncated>", ""));
   assert.ok(store.list);
   const hashes = await Promise.all(["a", "b", "c", "d", "e"].map((value) => store.put(value)));
-  assert.deepEqual(await Array.fromAsync(store.list()), hashes.sort());
+  assert.deepEqual(await collect(store.list()), hashes.sort());
 });
 
 test("an incomplete later S3 page leaves every sweep candidate intact", async () => {
@@ -84,12 +90,38 @@ test("an incomplete later S3 page leaves every sweep candidate intact", async ()
   );
   for (const value of ["a", "b", "c", "d", "e"]) await store.put(value);
   const files = openFiles(store);
-  await assert.rejects(
-    Array.fromAsync(files.sweep({ delete: true, keepWrittenWithinMs: 0 })),
-    unavailable,
-  );
+  await assert.rejects(collect(files.sweep({ delete: true, keepWrittenWithinMs: 0 })), unavailable);
   assert.equal(stub.calls("DeleteObject").length, 0);
   assert.equal(stub.objects.size, 5);
+});
+
+test("an incomplete marker listing prevents expired entry and blob deletions", async () => {
+  const { store, stub } = await s3((xml) =>
+    xml.includes("<Prefix>media/metadata/hashes/</Prefix>")
+      ? xml.replace("<NextContinuationToken>4:</NextContinuationToken>", "<NextContinuationToken/>")
+      : xml,
+  );
+  const files = openFiles(store);
+  for (const value of ["a", "b", "c", "d", "e"]) await files.put(value, { expiresAt: new Date(1) });
+  const before = [...stub.objects.keys()];
+  await assert.rejects(collect(files.sweep({ delete: true, keepWrittenWithinMs: 0 })), unavailable);
+  assert.equal(stub.calls("DeleteObject").length, 0);
+  assert.deepEqual([...stub.objects.keys()], before);
+});
+
+test("valid pagination lets a sweep remove expired entries and unused blobs in order", async () => {
+  const { store } = await s3((xml) => xml);
+  const files = openFiles(store);
+  const entry = await files.put("expired", { expiresAt: new Date(1) });
+  const findings = await collect(files.sweep({ delete: true, keepWrittenWithinMs: 0 }));
+  assert.deepEqual(
+    findings.map(({ kind, deleted }) => [kind, deleted]),
+    [
+      ["expired", true],
+      ["unused", true],
+    ],
+  );
+  assert.equal(await store.has(entry.hash), false);
 });
 
 test("an incomplete source record page leaves the mirror target intact", async () => {
@@ -120,10 +152,27 @@ test("incomplete R2 blob and record pages reject missing and empty cursors", asy
       .open("r2://bucket");
     const records = recordsOf(store);
     assert.ok(store.list && records);
-    await assert.rejects(Array.fromAsync(store.list()), unavailable);
+    await assert.rejects(collect(store.list()), unavailable);
     calls = 0;
     await assert.rejects(records.list(""), unavailable);
   }
+});
+
+test("an incomplete R2 page cannot repeat the incoming cursor", async () => {
+  let pages = 0;
+  const adapter = createR2Adapter({
+    get: async () => null,
+    head: async () => null,
+    put: async () => null,
+    delete: async () => {},
+    list: async () => ({ objects: [], truncated: ++pages <= 2, cursor: "same" }),
+  });
+  const store = await new StoreRegistry({ builtIns: false })
+    .registerAdapter(adapter)
+    .open("r2://bucket");
+  assert.ok(store.list);
+  await assert.rejects(collect(store.list()), unavailable);
+  assert.equal(pages, 2);
 });
 
 test("incomplete Vercel Blob and record pages reject a missing cursor", async (t) => {
@@ -136,6 +185,6 @@ test("incomplete Vercel Blob and record pages reject a missing cursor", async (t
   });
   const records = recordsOf(store);
   assert.ok(store.list && records);
-  await assert.rejects(Array.fromAsync(store.list()), unavailable);
+  await assert.rejects(collect(store.list()), unavailable);
   await assert.rejects(records.list(""), unavailable);
 });
