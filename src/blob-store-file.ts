@@ -221,7 +221,12 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
     const target = join(dir, hash);
     let handle: FileHandle | undefined;
     try {
-      handle = await open(target, "r+");
+      handle = await open(target, "r+").catch(async (error: unknown) => {
+        // Windows neither opens a read-only file for writing nor renames another over it.
+        if (process.platform !== "win32" || !REFUSED.includes(codeOf(error) ?? "")) throw error;
+        await chmod(target, 0o600);
+        return open(target, "r+");
+      });
       const digest = createHash("sha256");
       for await (const chunk of handle.createReadStream({ autoClose: false })) {
         signal?.throwIfAborted();
