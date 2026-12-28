@@ -22,6 +22,8 @@ import type {
 } from "./blob-store-core.ts";
 import {
   ABORT_SETTLE_MS,
+  type ListingRemovalBackend,
+  prepareRemoval,
   checkRemoveCondition,
   collect,
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -310,7 +312,7 @@ async function openBackend(
     maxBytes: COPY_MAX_BYTES,
     partBytes: COPY_PART_BYTES,
   },
-): Promise<StoreBackend> {
+): Promise<ListingRemovalBackend> {
   const { bucket, blobRoot: listPrefix, metadataRoot: metadataPrefix, shown } = config;
   const accepts: CredentialKind[] = ["key", "profile", "identity"];
   const ask = async (operation: string) => {
@@ -868,6 +870,37 @@ async function openBackend(
     }
     return undefined;
   }
+
+  const prepareDelete: ListingRemovalBackend[typeof prepareRemoval] = async (
+    hash,
+    condition,
+    signal,
+  ) => {
+    const identity = await currentIdentity(hash, signal);
+    if (!identity) return async () => ({ status: "kept", reason: "missing" });
+    const reason = checkRemoveCondition(identity, condition);
+    if (reason) return async () => ({ status: "kept", reason });
+    return async (signal) => {
+      try {
+        await client.send(
+          new sdk.s3.DeleteObjectCommand({
+            Bucket: bucket,
+            Key: keyOf(hash),
+            IfMatch: identity.etag,
+            ...(directoryBucket ? { IfMatchLastModifiedTime: new Date(identity.modifiedAt) } : {}),
+          }),
+          { abortSignal: signal },
+        );
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        const status = statusOf(error);
+        if (status === 404) return { status: "kept", reason: "missing" };
+        if (status === 412) return { status: "kept", reason: "changed" };
+        throw fail(error, "remove");
+      }
+      return { status: "removed" };
+    };
+  };
 
   async function callerArn(signal?: AbortSignal): Promise<string | undefined> {
     const stsRegion = config.region === "auto" ? "us-east-1" : config.region;
@@ -1529,29 +1562,10 @@ async function openBackend(
       }
     },
     writeIdentity: (hash, options) => currentIdentity(hash, options?.signal),
+    [prepareRemoval]: prepareDelete,
     async removeIf(hash, condition, { signal } = {}) {
-      const identity = await currentIdentity(hash, signal);
-      if (!identity) return { status: "kept", reason: "missing" };
-      const reason = checkRemoveCondition(identity, condition);
-      if (reason) return { status: "kept", reason };
-      try {
-        await client.send(
-          new sdk.s3.DeleteObjectCommand({
-            Bucket: bucket,
-            Key: keyOf(hash),
-            IfMatch: identity.etag,
-            ...(directoryBucket ? { IfMatchLastModifiedTime: new Date(identity.modifiedAt) } : {}),
-          }),
-          { abortSignal: signal },
-        );
-      } catch (error) {
-        if (signal?.aborted) throw signal.reason;
-        const status = statusOf(error);
-        if (status === 404) return { status: "kept", reason: "missing" };
-        if (status === 412) return { status: "kept", reason: "changed" };
-        throw fail(error, "remove");
-      }
-      return { status: "removed" };
+      const run = await prepareDelete(hash, condition, signal);
+      return run(signal);
     },
     async share(hash, { expiresInS, signal, contentType, contentDisposition }) {
       if (!(await exists(hash, "share", signal))) {

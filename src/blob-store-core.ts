@@ -1512,6 +1512,22 @@ type Sender = (
   refresh?: boolean,
 ) => Promise<void>;
 
+// Some backends list objects to obtain the identity for a conditional delete.
+// Finish those reads before a sweep or mirror starts applying removals.
+export type PreparedRemoval = (signal?: AbortSignal) => Promise<RemoveResult>;
+type PrepareRemoval = (
+  hash: string,
+  condition: RemoveCondition,
+  signal?: AbortSignal,
+) => Promise<PreparedRemoval>;
+export const prepareRemoval = Symbol("prepareRemoval");
+export type ListingRemovalBackend = StoreBackend & { [prepareRemoval]: PrepareRemoval };
+const preparers = new WeakMap<object, PrepareRemoval>();
+
+export function removalPreparerOf(store: object) {
+  return preparers.get(store);
+}
+
 const senders = new WeakMap<object, Sender>();
 type FileRecords = RecordStore & Pick<StoreBackend, "writeIdentity">;
 const recordStores = new WeakMap<object, FileRecords>();
@@ -1537,6 +1553,8 @@ export function recordsOf(store: object): FileRecords | undefined {
 
 /** Internal, not exported by the package: lets a wrapper of a store reach the same records. */
 export function shareRecords(from: object, to: object): void {
+  const prepare = preparers.get(from);
+  if (prepare) preparers.set(to, prepare);
   const records = recordStores.get(from);
   if (records) recordStores.set(to, records);
 }
@@ -2679,15 +2697,10 @@ function wrapBackendAsStore(
   if (list) store.list = wrapList(list, (hash) => hash);
   if (listEntries) store.listEntries = wrapList(listEntries, (entry) => entry.hash);
   if (removeIf) {
-    store.removeIf = async (hash, condition, options) => {
-      const signal = options?.signal;
+    const runRemoval = async (run: PreparedRemoval, signal?: AbortSignal) => {
       throwIfAborted(signal);
-      checkHash(hash);
-      const guard = checkedCondition(condition);
       try {
-        const result = await raceAbort(signal, () =>
-          guarded(() => removeIf.call(backend, hash, guard, { signal })),
-        );
+        const result = await raceAbort(signal, () => guarded(() => run(signal)));
         // A kept result may have required only read access.
         if (result.status === "removed") learned.remove = { state: "allowed", learnedBy: "probe" };
         return result;
@@ -2699,6 +2712,25 @@ function wrapBackendAsStore(
         throw error;
       }
     };
+    store.removeIf = async (hash, condition, options) => {
+      throwIfAborted(options?.signal);
+      checkHash(hash);
+      const guard = checkedCondition(condition);
+      return runRemoval(
+        (signal) => removeIf.call(backend, hash, guard, { signal }),
+        options?.signal,
+      );
+    };
+    if (prepareRemoval in backend) {
+      const prepare = (backend as ListingRemovalBackend)[prepareRemoval];
+      preparers.set(store, async (hash, condition, signal) => {
+        throwIfAborted(signal);
+        checkHash(hash);
+        const guard = checkedCondition(condition);
+        const run = await raceAbort(signal, () => guarded(() => prepare(hash, guard, signal)));
+        return (work) => runRemoval(run, work);
+      });
+    }
   }
   if (remove) {
     store.remove = async (hash, options) => {

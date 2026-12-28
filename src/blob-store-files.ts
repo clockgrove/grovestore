@@ -6,6 +6,8 @@ import {
   type Original,
   originalsOf,
   parseHash,
+  type PreparedRemoval,
+  removalPreparerOf,
   type PutSource,
   type PutSourceOptions,
   type ReadOptions,
@@ -932,15 +934,17 @@ export function openFiles(store: BlobStore): FileStore {
         { kind: "expired" | "orphan"; marker: Marker } | Extract<SweepFinding, { kind: "unused" }>;
       const pending: Candidate[] | undefined =
         options.delete && /^(s3|r2|vercel-blob):/.test(store.uri) ? [] : undefined;
-      const finish = async (candidate: Candidate): Promise<SweepFinding> => {
+      const prepare = pending && removalPreparerOf(store);
+      const finish = async (
+        candidate: Candidate,
+        remove?: PreparedRemoval,
+      ): Promise<SweepFinding> => {
         signal?.throwIfAborted();
         if (candidate.kind === "unused") {
           if (options.delete && store.removeIf) {
-            const result = await store.removeIf(
-              candidate.hash,
-              { notWrittenAfter: cutoff },
-              { signal },
-            );
+            const result = remove
+              ? await remove(signal)
+              : await store.removeIf(candidate.hash, { notWrittenAfter: cutoff }, { signal });
             candidate.deleted = result.status === "removed";
           }
           return candidate;
@@ -1013,7 +1017,19 @@ export function openFiles(store: BlobStore): FileStore {
           else yield await finish(finding);
         }
       }
-      if (pending) for (const candidate of pending) yield await finish(candidate);
+      if (pending) {
+        const removals = new Map<Candidate, PreparedRemoval>();
+        if (prepare) {
+          for (const candidate of pending) {
+            if (candidate.kind === "unused")
+              removals.set(
+                candidate,
+                await prepare(candidate.hash, { notWrittenAfter: cutoff }, signal),
+              );
+          }
+        }
+        for (const candidate of pending) yield await finish(candidate, removals.get(candidate));
+      }
     },
 
     zip(items, options = {}) {

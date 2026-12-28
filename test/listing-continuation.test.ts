@@ -188,3 +188,25 @@ test("incomplete Vercel Blob and record pages reject a missing cursor", async (t
   await assert.rejects(collect(store.list()), unavailable);
   await assert.rejects(records.list(""), unavailable);
 });
+
+for (const operation of ["sweep", "mirror"]) {
+  test(`an incomplete second S3 identity lookup prevents every ${operation} deletion`, async () => {
+    let lookups = 0;
+    const { store, stub } = await s3((xml) =>
+      /<Prefix>media\/sha256\/[a-f0-9]{64}<\/Prefix>/.test(xml) && ++lookups === 2 ? cut(xml) : xml,
+    );
+    const files = openFiles(store);
+    for (const value of ["one", "two"]) await files.put(value, { expiresAt: new Date(1) });
+    const before = [...stub.objects.keys()];
+    const source = await openBlobStore("memory:");
+    await assert.rejects(
+      operation === "sweep"
+        ? collect(files.sweep({ delete: true, keepWrittenWithinMs: 0 }))
+        : syncStores(source, store, { mirror: true, allowEmptySource: true, concurrency: 1 }),
+      unavailable,
+    );
+    assert.equal(lookups, 2);
+    assert.equal(stub.calls("DeleteObject").length, 0);
+    assert.deepEqual([...stub.objects.keys()], before);
+  });
+}

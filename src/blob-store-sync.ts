@@ -2,6 +2,8 @@ import { DEFAULT_BULK_CONCURRENCY, runMany } from "./blob-store-bulk.ts";
 import {
   type BlobStore,
   type CallOptions,
+  type PreparedRemoval,
+  removalPreparerOf,
   type RecordStore,
   recordsOf,
   StoreError,
@@ -221,6 +223,13 @@ export async function syncStores(
   }
 
   signal?.throwIfAborted();
+  const prepare = removalPreparerOf(target);
+  const removals = new Map<string, PreparedRemoval>();
+  if (prepare) {
+    await each(steps.removeFiles, async (hash, work) => {
+      removals.set(hash, await prepare(hash, { notWrittenAfter: startedAt }, work));
+    });
+  }
   if (steps.removeEntries.length > 0) {
     const files = openFiles(target);
     await each(steps.removeEntries, (id, work) => files.remove(id, { signal: work }));
@@ -228,7 +237,9 @@ export async function syncStores(
 
   signal?.throwIfAborted();
   await each(steps.removeFiles, async (hash, work) => {
-    if (target.removeIf)
+    const remove = removals.get(hash);
+    if (remove) await remove(work);
+    else if (target.removeIf)
       await target.removeIf(hash, { notWrittenAfter: startedAt }, { signal: work });
     else await target.remove?.(hash, { signal: work });
   });
