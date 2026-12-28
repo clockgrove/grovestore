@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
+import { CRC32C } from "@google-cloud/storage";
 import { openBlobStore } from "../src/blob-store.ts";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import { recordsOf } from "../src/blob-store-core.ts";
@@ -63,16 +64,16 @@ function notification(scheme: Scheme, key: string) {
 }
 
 // Capture the name sent by each opened store at the SDK transport or binding boundary.
-async function writeRecord(t: TestContext, scheme: Scheme, uri: string) {
+async function writeKeys(t: TestContext, scheme: Scheme, uri: string) {
   let key: string | undefined;
   const stub = createS3Stub("aws");
-  const azure = await azStub(t);
+  const azure = scheme === "az" ? await azStub(t) : undefined;
   const adapters = {
     s3: createS3Adapter({ requestHandler: stub }),
     r2: createR2Adapter({
       async put(name) {
         key = name;
-        return null;
+        return { key: name, version: "1", size: 1, etag: "etag", uploaded: new Date(eventTime) };
       },
       async head() {
         return null;
@@ -88,10 +89,11 @@ async function writeRecord(t: TestContext, scheme: Scheme, uri: string) {
     az: createAzAdapter({
       sendRequest(request) {
         key = decodeURIComponent(new URL(request.url).pathname).slice("/container/".length);
+        assert.ok(azure);
         return azure.transport.sendRequest(request);
       },
     }),
-    gs: createGsAdapter("https://storage.example.invalid"),
+    gs: createGsAdapter("http://127.0.0.1:1"),
   };
   const store = await openBlobStore(uri, {
     adapters: [adapters[scheme]],
@@ -109,17 +111,29 @@ async function writeRecord(t: TestContext, scheme: Scheme, uri: string) {
           ],
     async fetch(input, init) {
       const url = new URL(String(input));
+      if (init?.method === "PUT") {
+        const crc = new CRC32C();
+        const bytes = Buffer.from(await new Response(init.body).arrayBuffer());
+        crc.update(bytes);
+        return Response.json({ size: String(bytes.length), crc32c: crc.toString() });
+      }
       key = url.searchParams.get("name") ?? undefined;
       if (init?.body instanceof ReadableStream) await new Response(init.body).arrayBuffer();
+      if (url.searchParams.get("uploadType") === "resumable")
+        return new Response(null, { headers: { location: new URL("/session", url).href } });
       return Response.json({ name: key, bucket: "bucket", generation: "1" });
     },
   });
   const records = recordsOf(store);
   assert.ok(records);
-  await records.put(record, new Uint8Array([1]));
-  if (scheme === "s3") key = [...stub.objects.keys()][0];
-  assert.ok(key);
-  return key;
+  const bytes = new Uint8Array([1]);
+  const digest = await store.put(bytes);
+  const blobKey = scheme === "s3" ? [...stub.objects.keys()][0] : key;
+  assert.ok(blobKey);
+  await records.put(record, bytes);
+  const recordKey = scheme === "s3" ? [...stub.objects.keys()][1] : key;
+  assert.ok(recordKey);
+  return { blobKey, recordKey, digest };
 }
 
 for (const scheme of Object.keys(stores) as Scheme[]) {
@@ -127,17 +141,18 @@ for (const scheme of Object.keys(stores) as Scheme[]) {
   test(`${scheme} reports writes under the opened store address`, async (t) => {
     const store = base + "//discard/../media//./a%20b%2Bc%2Ftail///";
     const root = (scheme === "az" ? "/" : "") + "media//a b+c/tail/";
-    const key = await writeRecord(t, scheme, store);
+    const { blobKey, recordKey: key, digest } = await writeKeys(t, scheme, store);
+    assert.equal(blobKey, root + "sha256/" + digest);
     assert.equal(key, root + "metadata/" + record);
     const events = readStoreEvents(notification(scheme, key), { store });
     assert.deepEqual(
       events.map((e) => e.name),
       ["report"],
     );
-    const blobs = readStoreEvents(notification(scheme, root + "sha256/" + hash), { store });
+    const blobs = readStoreEvents(notification(scheme, blobKey), { store });
     assert.deepEqual(
       blobs.map((e) => e.hash),
-      [hash],
+      [digest],
     );
   });
 
