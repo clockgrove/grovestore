@@ -17,7 +17,7 @@ Types: `EraseOptions`, `EraseResult`, `FileEntry`, `FilePutOptions`, `FileQuery`
 | `find(query, options?)` | an async iterable of every `FileEntry` whose name matches `{ prefix }` or `{ pattern }` | `invalid_input` |
 | `withHash(hash, options?)` | an async iterable of a `FileRef` per entry that holds the hash, read from markers only | `invalid_input` |
 | `read(id \| entry, options?)` | a `ReadableStream` of the original bytes; a gzip entry is unpacked and checked against `originalHash` and `originalSize` | `not_found`, and `hash_mismatch` at the end of the stream |
-| `zip(items, options?)` | a `ReadableStream` of one ZIP; `items` is any iterable or async iterable of `ZipItem` | the stream errors `not_found` for a name with no entry, `invalid_input` for a bad path |
+| `zip(items, options?)` | a `ReadableStream` of one ZIP; `items` is an iterable or async iterable object of `ZipItem` | throws `invalid_input` immediately for a single string or a non-iterable value. The stream errors `not_found` for a name with no entry, `invalid_input` for a bad path |
 | `unzip(source, options?)` | a promise of the `FileEntry` list, in archive order; `source` is a `Blob`, `Uint8Array` or `ArrayBuffer` | `invalid_input` with `details.reason`, `unsupported` |
 | `remove(id, options?)` | `true` when an entry was removed | `invalid_input` |
 | `removeName(name, options?)` | how many entries were removed | `invalid_input` |

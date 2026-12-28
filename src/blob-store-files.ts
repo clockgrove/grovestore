@@ -20,6 +20,7 @@ import {
   type WriteIdentity,
 } from "./blob-store-core.ts";
 import { putGzip, readGzip } from "./blob-store-gzip.ts";
+import { checkedInputs } from "./blob-store-inputs.ts";
 import {
   checkZipPath,
   DEFAULT_ZIP_LIMITS,
@@ -1074,9 +1075,10 @@ export function openFiles(store: BlobStore): FileStore {
     },
 
     zip(items, options = {}) {
+      const list = checkedInputs(items);
       const { signal } = options;
       async function* entries(): AsyncGenerator<ZipSourceEntry> {
-        for await (const item of items) {
+        for await (const item of list) {
           signal?.throwIfAborted();
           const spec = typeof item === "string" ? { name: item } : item;
           if (typeof spec !== "object" || spec === null)
