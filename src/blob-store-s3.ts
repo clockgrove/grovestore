@@ -889,7 +889,7 @@ async function openBackend(
       if (deferred && !directoryBucket) {
         const head = await inspect(hash, "remove", signal);
         if (!head) return { status: "kept", reason: "missing" };
-        const current = writeIdentity(head, "remove");
+        const current = writeIdentity("LastModified" in head ? head : {}, "remove");
         if (Math.floor(current.modifiedAt / 1000) !== Math.floor(identity.modifiedAt / 1000))
           return { status: "kept", reason: "changed" };
       }

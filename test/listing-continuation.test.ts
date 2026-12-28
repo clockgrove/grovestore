@@ -273,7 +273,7 @@ test("an incomplete later Vercel Blob page prevents sweep deletion", async (t) =
   t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
     const response = await fetch(...args);
     if (!String(args[0]).includes("cursor=")) return response;
-    return Response.json({ ...(await response.json()), hasMore: true });
+    return Response.json({ blobs: [], hasMore: true });
   });
   await assert.rejects(
     collect(openFiles(store).sweep({ delete: true, keepWrittenWithinMs: 0 })),
