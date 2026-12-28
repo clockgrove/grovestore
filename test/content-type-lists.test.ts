@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { openBlobStore, openFiles, serveStore, withRules } from "../src/core.ts";
+import { openBlobStore, openFiles, serveStore, StoreError, withRules } from "../src/core.ts";
 
 const csv = new TextEncoder().encode("a,b\n1,2\n");
 
@@ -41,4 +41,20 @@ it("grants and rules reject invalid entries even after a matching type", async (
     assert.equal(response.status, 400);
     assert.deepEqual(await response.json(), { error: { kind: "invalid_input" } });
   }
+});
+
+it("reports rejected grant content types only to onError", async () => {
+  const files = openFiles(await openBlobStore("memory:"));
+  const errors: unknown[] = [];
+  const handler = serveStore(files, {
+    authorize: () => ({ contentTypes: ["csv"] }),
+    onError: (error) => errors.push(error),
+  });
+  const response = await handler(new Request("https://app.test/data.csv"));
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: { kind: "invalid_input" } });
+  assert.equal(errors.length, 1);
+  assert.ok(errors[0] instanceof StoreError);
+  assert.equal(errors[0].kind, "invalid_input");
+  assert.deepEqual(errors[0].details, { operation: "serveStore", type: "csv" });
 });
