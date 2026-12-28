@@ -310,6 +310,29 @@ function justBelow(bound: string): string | undefined {
 
 const READ_CONCURRENCY = 8;
 
+// A deleting sweep may already have passed this hash's markers. Make the blob
+// current on the write itself, or renew it before linking bytes already held.
+export const entryWriteOptions = { refresh: true } as const;
+
+export async function publishEntry(
+  records: NonNullable<ReturnType<typeof recordsOf>>,
+  entry: Pick<FileEntry, "id" | "hash" | "size" | "expiresAt">,
+  key: string,
+  body: Uint8Array,
+  blob: "written" | "held",
+  signal?: AbortSignal,
+  between?: (id: string) => Promise<void>,
+): Promise<void> {
+  const { hash, size, expiresAt, id } = entry;
+  if (blob === "held") await records.refreshBlob(hash, size, signal);
+  signal?.throwIfAborted();
+  await records.put(markerKey(hash, expiresAt, id), new Uint8Array(0), { signal });
+  // A failed or aborted write may still land, so the marker stays for a checkMarkers sweep.
+  signal?.throwIfAborted();
+  await between?.(id);
+  await records.put(key, body, { signal });
+}
+
 /** Opens named files over a store whose backend keeps records. */
 export function openFiles(store: BlobStore): FileStore {
   const records = () => {
@@ -541,6 +564,7 @@ export function openFiles(store: BlobStore): FileStore {
       originalSize?: number;
       signal?: AbortSignal;
     },
+    blob: "written" | "held",
     old?: ParsedId,
     between?: (id: string) => Promise<void>,
   ): Promise<FileEntry> {
@@ -566,13 +590,7 @@ export function openFiles(store: BlobStore): FileStore {
         storedAt: entry.storedAt.toISOString(),
       }),
     );
-    const marker = markerKey(hash, entry.expiresAt, id);
-    signal?.throwIfAborted();
-    await records().put(marker, new Uint8Array(0), { signal });
-    // A failed or aborted write may still land, so the marker stays and a checkMarkers sweep removes it.
-    signal?.throwIfAborted();
-    await between?.(id);
-    await records().put(entryKey(parsed), body, { signal });
+    await publishEntry(records(), entry, entryKey(parsed), body, blob, signal, between);
     if (old) {
       const removal = await removeEntry(old, { signal });
       if (removal) await records().remove(removal.journal, { signal });
@@ -660,6 +678,7 @@ export function openFiles(store: BlobStore): FileStore {
           metadata: read.metadata,
           signal: callSignal,
         },
+        "written",
         undefined,
         async (id) => {
           const record = encoder.encode(JSON.stringify({ identity: read.identity, hash, id }));
@@ -707,13 +726,13 @@ export function openFiles(store: BlobStore): FileStore {
             ? {
                 ...rest,
                 signal,
-                putOptions: { [RULES_CHECKED]: true },
+                putOptions: { ...entryWriteOptions, [RULES_CHECKED]: true },
                 async inspect(content) {
                   const type = await rules.checkContent(content, claim);
                   if (type !== undefined) found.type = type;
                 },
               }
-            : { ...rest, signal },
+            : { ...rest, signal, putOptions: entryWriteOptions },
         );
         hash = packed.hash;
         size = packed.size;
@@ -724,12 +743,12 @@ export function openFiles(store: BlobStore): FileStore {
             ? ({
                 ...rest,
                 signal,
-                refresh: true,
+                ...entryWriteOptions,
                 contentType,
                 name,
                 [FOUND_TYPE]: found,
               } as PutSourceOptions)
-            : { ...rest, signal, refresh: true },
+            : { ...rest, signal, ...entryWriteOptions },
         );
         size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
       }
@@ -751,6 +770,7 @@ export function openFiles(store: BlobStore): FileStore {
             : {}),
           signal,
         },
+        "written",
         old,
       );
     },
@@ -1078,7 +1098,7 @@ export function openFiles(store: BlobStore): FileStore {
       const checked = name === undefined ? undefined : checkName(name, null);
       checkPutOptions({ contentType });
       const encoded = checkRoom(name, checked, undefined);
-      return writeEntry(hash, size, { name, encoded, contentType, signal });
+      return writeEntry(hash, size, { name, encoded, contentType, signal }, "held");
     },
   });
   return files;

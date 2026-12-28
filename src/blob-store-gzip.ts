@@ -31,7 +31,7 @@ export interface GzipOptions extends CallOptions {
   /** Sees the original content before anything is stored, and refuses it by throwing. */
   inspect?: (content: InspectedContent) => Promise<void>;
   /** More options for the store's putStream. */
-  putOptions?: object;
+  putOptions: object;
 }
 
 const gzipOf = (stream: Bytes): Bytes =>
@@ -150,7 +150,7 @@ export async function putGzip(
         ...(signal ? { signal } : {}),
       });
     }
-    const call = { ...putOptions, refresh: true, signal, onProgress };
+    const call = { ...putOptions, signal, onProgress };
     if (seen.gzipSize < seen.originalSize) {
       await store.putStream(seen.gzipHash, gzipOf(open()), { ...call, size: seen.gzipSize });
       return {
