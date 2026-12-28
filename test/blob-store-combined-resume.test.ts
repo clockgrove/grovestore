@@ -11,13 +11,19 @@ import { createTieredAdapter } from "../src/blob-store-tiered.ts";
 import { type BlobStore, type StoreAdapter, openBlobStore } from "../src/blob-store.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
+async function collect(listing: AsyncIterable<string>) {
+  const hashes = [];
+  for await (const hash of listing) hashes.push(hash);
+  return hashes;
+}
+
 async function checkListing(store: BlobStore, resumes: boolean) {
   assert.equal((await store.describe()).operations.list.resumes, resumes || undefined);
   assert.ok(store.list);
   const hashes = [];
   for (const byte of [1, 2]) hashes.push(await store.put(Uint8Array.of(byte)));
   hashes.sort();
-  const later = Array.fromAsync(store.list({ after: hashes[0] }));
+  const later = collect(store.list({ after: hashes[0] }));
   if (resumes) assert.deepEqual(await later, hashes.slice(1));
   else await assert.rejects(later, { kind: "unsupported" });
 }
