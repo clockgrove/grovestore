@@ -664,6 +664,17 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
       }
       // A failed buffered part has already used its retries. Do not replay the whole upload too.
       const failedParts = new WeakSet<StoreError>();
+      async function retryPart(signal: AbortSignal | undefined, send: () => Promise<void>) {
+        try {
+          await retrying(signal, send);
+        } catch (error) {
+          // Leave precondition failures intact for the held-object path.
+          if (!retryable(gsFailure(error).status) && !dropped(error)) throw error;
+          const failure = fail("put", error);
+          failedParts.add(failure);
+          throw failure;
+        }
+      }
       async function sendBufferedPart(
         uri: string,
         buffers: Uint8Array[],
@@ -671,30 +682,24 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         signal?: AbortSignal,
       ) {
         const end = offset + PART_BYTES - 1;
-        try {
-          await retrying(signal, async () => {
-            const response = await scoped(signal, () =>
-              session.bucket.storage.storageTransport.authClient.request({
-                url: uri,
-                method: "PUT",
-                headers: {
-                  "Content-Length": String(PART_BYTES),
-                  "Content-Range": `bytes ${offset}-${end}/*`,
-                  "Content-Type": "application/octet-stream",
-                },
-                data: Readable.from(buffers, { objectMode: false }),
-                validateStatus: (status) => status === 308,
-                retry: false,
-              }),
-            );
-            if (response.headers.get("range") !== `bytes=0-${end}`)
-              throw new Error("Google Cloud did not acknowledge the full upload part");
-          });
-        } catch (error) {
-          const failure = fail("put", error);
-          failedParts.add(failure);
-          throw failure;
-        }
+        await retryPart(signal, async () => {
+          const response = await scoped(signal, () =>
+            session.bucket.storage.storageTransport.authClient.request({
+              url: uri,
+              method: "PUT",
+              headers: {
+                "Content-Length": String(PART_BYTES),
+                "Content-Range": `bytes ${offset}-${end}/*`,
+                "Content-Type": "application/octet-stream",
+              },
+              data: Readable.from(buffers, { objectMode: false }),
+              validateStatus: (status) => status === 308,
+              retry: false,
+            }),
+          );
+          if (response.headers.get("range") !== `bytes=0-${end}`)
+            throw new Error("Google Cloud did not acknowledge the full upload part");
+        });
       }
       async function uploadOnce(
         hash: string,
@@ -747,23 +752,38 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
               sent += PART_BYTES;
               continue;
             }
-            const target = object.createWriteStream({
-              ...options,
-              resumable: true,
-              ...(sessionUri
-                ? { uri: sessionUri, offset: sent, resumeCRC32C: crc.toString() }
-                : {}),
+            const sendFinal = async () => {
+              const target = object.createWriteStream({
+                ...options,
+                resumable: true,
+                ...(sessionUri
+                  ? { uri: sessionUri, offset: sent, resumeCRC32C: crc.toString() }
+                  : {}),
+              });
+              writer = target;
+              target.on("uri", (uri: string) => {
+                sessionUri = uri;
+                if (cancelled) void cancelSession(uri);
+              });
+              await scoped(signal, () =>
+                pipeline(Readable.from(buffers, { objectMode: false }), target, {
+                  ...(signal ? { signal } : {}),
+                }),
+              );
+            };
+            if (!sessionUri) {
+              await sendFinal();
+              continue;
+            }
+            await retryPart(signal, async () => {
+              try {
+                await sendFinal();
+              } catch (error) {
+                // A dropped final response may hide a successful commit.
+                if (dropped(error) && (await holds(hash, size, signal))) return;
+                throw error;
+              }
             });
-            writer = target;
-            target.on("uri", (uri: string) => {
-              sessionUri = uri;
-              if (cancelled) void cancelSession(uri);
-            });
-            await scoped(signal, () =>
-              pipeline(Readable.from(buffers, { objectMode: false }), target, {
-                ...(signal ? { signal } : {}),
-              }),
-            );
           }
         } catch (error) {
           writer?.destroy();
