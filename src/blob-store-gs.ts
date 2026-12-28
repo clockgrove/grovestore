@@ -238,15 +238,12 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
                 } as unknown as RequestInit)
               : init,
           );
-          if (response.body) {
-            Object.defineProperty(response, "body", {
-              value: Readable.toWeb(response.body as unknown as Readable, {
-                strategy: { highWaterMark: 0 },
-              }),
-              configurable: true,
-            });
-          }
-          return response;
+          if (!response.body) return response;
+          // node-fetch still needs its original Node body to destroy it on socket close.
+          const stream = Readable.toWeb(response.body as unknown as Readable, {
+            strategy: { highWaterMark: 0 },
+          });
+          return Object.create(response, { body: { value: stream } });
         }, context.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS);
       }
       /** Gaxios hands node streams to a fetch and reads node streams from it; context.fetch speaks web streams. */

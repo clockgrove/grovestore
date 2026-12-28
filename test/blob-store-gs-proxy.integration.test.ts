@@ -45,14 +45,19 @@ test("gs putStream through a proxy allows a slow caller between parts", async (t
   const { store, seen } = await setup(t);
   const bytes = Buffer.alloc(4 * 1024 * 1024 + 2, 1);
   const hash = sha256Hex(bytes);
-  const body = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      controller.enqueue(bytes.subarray(0, -1));
-      await sleep(2 * idleTimeoutMs);
-      controller.enqueue(bytes.subarray(-1));
-      controller.close();
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, -1));
+      },
+      async pull(controller) {
+        await sleep(2 * idleTimeoutMs);
+        controller.enqueue(bytes.subarray(-1));
+        controller.close();
+      },
     },
-  });
+    { highWaterMark: 0 },
+  );
   assert.equal(await store.putStream(hash, body, { size: bytes.length }), hash);
   assert.ok(seen.length > 0);
   assert.ok(bytes.equals(await store.get(hash)));
