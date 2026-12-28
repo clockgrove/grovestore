@@ -28,6 +28,7 @@ import {
   drain,
   StoreError,
 } from "./blob-store-core.ts";
+import { continuation } from "./listing-continuation.ts";
 
 import { isMissingModule, SDK_PACKAGES, installCommand } from "./sdk.ts";
 
@@ -846,11 +847,17 @@ async function openBackend(
       } catch (error) {
         throw fail(error, "list", false, signal);
       }
+      // Some gateways supply a token without the truncation flag.
+      token = continuation(
+        page.IsTruncated || !!page.NextContinuationToken,
+        page.NextContinuationToken,
+        token,
+        { store: shown, identity: current.id },
+      );
       for (const item of page.Contents ?? []) {
         const name = item.Key?.slice(listPrefix.length);
         if (name !== undefined && HASH.test(name)) yield { hash: name, item };
       }
-      token = page.NextContinuationToken;
     } while (token !== undefined);
   }
 
@@ -1052,8 +1059,12 @@ async function openBackend(
             : { sha256: Buffer.from(part.ChecksumSHA256, "base64").toString("hex") }),
         });
       }
-      if (!page.IsTruncated || page.NextPartNumberMarker === undefined) return out;
-      marker = String(page.NextPartNumberMarker);
+      marker = continuation(page.IsTruncated, page.NextPartNumberMarker, marker, {
+        store: shown,
+        identity: current.id,
+        operation: "put",
+      });
+      if (marker === undefined) return out;
     }
   }
 
@@ -1248,12 +1259,11 @@ async function openBackend(
         if (name === undefined) continue;
         keys.push(name);
       }
-      return {
-        keys,
-        ...(page.IsTruncated && page.NextContinuationToken !== undefined
-          ? { cursor: page.NextContinuationToken }
-          : {}),
-      };
+      const next = continuation(page.IsTruncated, page.NextContinuationToken, cursor, {
+        store: shown,
+        identity: current.id,
+      });
+      return next === undefined ? { keys } : { keys, cursor: next };
     },
     async remove(key, { signal } = {}) {
       try {
@@ -1366,12 +1376,11 @@ async function openBackend(
         if (key.endsWith("/") && item.Size === 0) continue;
         items.push({ key, size: item.Size ?? 0, identity: writeIdentity(item, "list") });
       }
-      return {
-        items,
-        ...(page.IsTruncated && page.NextContinuationToken !== undefined
-          ? { cursor: page.NextContinuationToken }
-          : {}),
-      };
+      const next = continuation(page.IsTruncated, page.NextContinuationToken, cursor, {
+        store: shown,
+        identity: current.id,
+      });
+      return next === undefined ? { items } : { items, cursor: next };
     },
     async read(key, { signal } = {}) {
       let out: import("@aws-sdk/client-s3").GetObjectCommandOutput;

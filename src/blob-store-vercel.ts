@@ -18,6 +18,7 @@ import {
 } from "./blob-store.ts";
 import { missingPackage, uploadParts } from "./blob-store-cloud.ts";
 import { SDK_PACKAGES } from "./sdk.ts";
+import { continuation } from "./listing-continuation.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
 const PART_BYTES = 8 * 1024 * 1024;
@@ -279,11 +280,11 @@ export const vercelBlobAdapter: StoreAdapter = {
         const page = await run("list", signal, () =>
           sdk.list({ prefix: names, cursor, limit: 1000, ...auth, abortSignal: signal }),
         );
+        cursor = continuation(page.hasMore, page.cursor, cursor, { store, identity });
         for (const item of page.blobs) {
           const hash = item.pathname.slice(names.length);
           if (item.pathname.startsWith(names) && HASH.test(hash)) yield { hash, item };
         }
-        cursor = page.hasMore ? page.cursor : undefined;
       } while (cursor !== undefined);
     }
     const putStream = (
@@ -368,8 +369,8 @@ export const vercelBlobAdapter: StoreAdapter = {
         keys.push(key);
         last = key;
       }
-      if (page.hasMore && !page.cursor) throw fail("unavailable", "list", { reason: "cursor" });
-      return { keys, next: page.hasMore ? { last, cursor: page.cursor } : undefined };
+      const cursor = continuation(page.hasMore, page.cursor, from.cursor, { store, identity });
+      return { keys, next: cursor === undefined ? undefined : { last, cursor } };
     };
     const records: RecordStore = {
       maxKeyLength: MAX_PATHNAME - new TextEncoder().encode(recordNames).length,

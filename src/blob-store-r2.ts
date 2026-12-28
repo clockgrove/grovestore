@@ -21,6 +21,7 @@ import {
   type StreamSource,
   type WriteIdentity,
 } from "./blob-store-core.ts";
+import { continuation } from "./listing-continuation.ts";
 
 /** The part of a Workers R2 object the adapter reads. */
 export interface R2ObjectInfo {
@@ -228,13 +229,13 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
             : {}),
         }),
       );
+      cursor = continuation(page.truncated, page.cursor, cursor, { store: shown });
       for (const object of page.objects) {
         signal?.throwIfAborted();
         const hash = object.key.slice(listPrefix.length);
         if (!HASH.test(hash) || isMarker(object)) continue;
         yield { hash, identity: identityOf(object), size: object.size };
       }
-      cursor = page.truncated ? page.cursor : undefined;
     } while (cursor !== undefined);
   }
 
@@ -271,12 +272,8 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
         }),
       );
       const keys = page.objects.map((object) => object.key.slice(recordRoot.length));
-      if (!page.truncated) return { keys };
-      if (page.cursor === undefined)
-        throw new StoreError("unavailable", `The r2 binding for ${shown} cut a listing short`, {
-          details: { store: shown, operation: "list", reason: "cursor" },
-        });
-      return { keys, cursor: page.cursor };
+      const next = continuation(page.truncated, page.cursor, cursor, { store: shown });
+      return next === undefined ? { keys } : { keys, cursor: next };
     },
     remove: (key, { signal } = {}) => call("remove", signal, () => bucket.delete(recordRoot + key)),
   };
