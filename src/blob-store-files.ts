@@ -926,6 +926,33 @@ export function openFiles(store: BlobStore): FileStore {
       const kept = async (hash: string): Promise<boolean> =>
         keep === undefined ? false : typeof keep === "function" ? await keep(hash) : keep.has(hash);
 
+      // A later page can invalidate the scan. Only hold candidates for destructive
+      // sweeps on providers whose listings can be cut short.
+      type Candidate =
+        { kind: "expired" | "orphan"; marker: Marker } | Extract<SweepFinding, { kind: "unused" }>;
+      const pending: Candidate[] | undefined =
+        options.delete && /^(s3|r2|vercel-blob):/.test(store.uri) ? [] : undefined;
+      const finish = async (candidate: Candidate): Promise<SweepFinding> => {
+        signal?.throwIfAborted();
+        if (candidate.kind === "unused") {
+          if (options.delete && store.removeIf) {
+            const result = await store.removeIf(
+              candidate.hash,
+              { notWrittenAfter: cutoff },
+              { signal },
+            );
+            candidate.deleted = result.status === "removed";
+          }
+          return candidate;
+        }
+        const { kind, marker } = candidate;
+        if (options.delete) {
+          if (kind === "expired") await records().remove(entryKey(parseId(marker.id)), { signal });
+          await records().remove(marker.key, { signal });
+        }
+        return { kind, hash: marker.hash, entry: refOf(marker), deleted: options.delete === true };
+      };
+
       const start =
         resumeAfter !== undefined ? `hashes/${resumeAfter}/~` : from ? `hashes/${from}` : undefined;
       const blobsAfter = resumeAfter ?? (from ? justBelow(from) : undefined);
@@ -958,50 +985,35 @@ export function openFiles(store: BlobStore): FileStore {
         let live = 0;
         for (const item of group) {
           if (item.exp !== NO_EXPIRY && Number.parseInt(item.exp, 36) < now) {
-            if (options.delete) {
-              const parsed = parseId(item.id);
-              await records().remove(entryKey(parsed), { signal });
-              await records().remove(item.key, { signal });
-            }
-            yield {
-              kind: "expired",
-              hash,
-              entry: refOf(item),
-              deleted: options.delete === true,
-            };
+            const candidate = { kind: "expired", marker: item } as const;
+            if (pending) pending.push(candidate);
+            else yield await finish(candidate);
             continue;
           }
           if (options.checkMarkers && tidTime(item.id) <= cutoff) {
             const parsed = parseId(item.id);
             if ((await records().get(entryKey(parsed), { signal })) === undefined) {
-              if (options.delete) await records().remove(item.key, { signal });
-              yield {
-                kind: "orphan",
-                hash,
-                entry: refOf(item),
-                deleted: options.delete === true,
-              };
+              const candidate = { kind: "orphan", marker: item } as const;
+              if (pending) pending.push(candidate);
+              else yield await finish(candidate);
               continue;
             }
           }
           live++;
         }
         if (held && live === 0 && held.identity.modifiedAt <= cutoff && !(await kept(hash))) {
-          let deleted = false;
-          if (options.delete && store.removeIf) {
-            const result = await store.removeIf(hash, { notWrittenAfter: cutoff }, { signal });
-            deleted = result.status === "removed";
-          }
           const finding: SweepFinding = {
             kind: "unused",
             hash,
             writtenAt: new Date(held.identity.modifiedAt),
-            deleted,
+            deleted: false,
           };
           if (held.size !== undefined) finding.size = held.size;
-          yield finding;
+          if (pending) pending.push(finding);
+          else yield await finish(finding);
         }
       }
+      if (pending) for (const candidate of pending) yield await finish(candidate);
     },
 
     zip(items, options = {}) {

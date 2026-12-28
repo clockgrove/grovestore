@@ -62,6 +62,8 @@ A failed `put` can leave a marker with no entry. A removal that stops after dele
 
 `sweep` reports by default and deletes only with `delete: true`. A file stored with plain `store.put` has no entry, so a delete sweep removes it unless its hash is in `keep`.
 
+On S3, R2 and Vercel Blob, `sweep({ delete: true })` finishes listing blobs and markers in the requested range before deleting anything. It holds one candidate per finding in memory. Use `from` and `before` to limit the range. An incomplete page without a usable continuation fails with `unavailable`.
+
 Use `sweep({ checkMarkers: true })` to find markers with no entry. Add `delete: true` to remove them. Leave this check off by default because it costs one entry read per marker older than `keepWrittenWithinMs`.
 
 For costs and limits, see [Files with names](https://github.com/clockgrove/grovestore/blob/main/docs/concepts/files-with-names.md).
