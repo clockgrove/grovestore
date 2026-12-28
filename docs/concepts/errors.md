@@ -12,7 +12,7 @@ Every failure is a `StoreError` (an abort is not: see [Cancellation and timeouts
 | `forbidden` | the store refuses this caller the operation |
 | `unsupported` | the store does not offer the operation, or a needed package is not installed |
 | `unavailable` | the store could not be used or reached; any non-`StoreError` an adapter throws becomes this, with the original as `cause` |
-| `credential_failed` | a credential source threw, or answered with a kind the adapter cannot use |
+| `credential_failed` | a source threw or returned an unsupported credential kind, or the credential has an invalid `expiresAt`. For an invalid date, `details` contains `store`, `operation` and `identity`. |
 | `expired` | a credential or session token has lapsed |
 
 ```ts
