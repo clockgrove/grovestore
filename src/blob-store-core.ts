@@ -408,6 +408,18 @@ export interface OriginalRead {
   contentType?: string;
   metadata?: Record<string, string>;
 }
+/** Internal to importOriginals. A local copy can keep rollback in scope through the entry write. */
+export class ImportCopy implements CallOptions {
+  signal: AbortSignal;
+  commit: () => Promise<void>;
+  entryKey?: string;
+
+  constructor(signal: AbortSignal, commit: () => Promise<void>) {
+    this.signal = signal;
+    this.commit = commit;
+  }
+}
+
 /** A backend's view of the objects beside its own, for openFiles' importOriginals. It never changes or removes them. */
 export interface OriginalStore {
   /** One page of the objects whose key starts with `prefix`, ascending by key, leaving out the store's own keys (blobs, records, parts, temporary files). */
@@ -2803,7 +2815,8 @@ function wrapBackendAsStore(
             details: { hash },
           });
         }
-        return raceAbort(options?.signal, () =>
+        const wait = options instanceof ImportCopy ? settleWrite : raceAbort;
+        return wait(options?.signal, () =>
           guarded(() => originals.copy(key, identity, hash, options)),
         );
       },

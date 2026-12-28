@@ -36,6 +36,7 @@ import {
   StoreError,
   type StoreOperation,
 } from "./blob-store.ts";
+import { ImportCopy } from "./blob-store-core.ts";
 import type {
   Original,
   OriginalStore,
@@ -264,6 +265,54 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
     }
   }
 
+  // A put must not renew a blob while an import can still roll it back. Hold the
+  // claim only for renewal or publication, never while consuming an input stream.
+  async function exclusive<T>(
+    hash: string,
+    signal: AbortSignal | undefined,
+    run: () => Promise<T>,
+  ) {
+    const lock = join(dir, `.${hash}.lock`);
+    const owner = join(lock, randomUUID());
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      try {
+        await mkdir(lock);
+        await mkdir(owner);
+        break;
+      } catch (error) {
+        if (codeOf(error) === "ENOENT" && attempt < 100) continue;
+        if (codeOf(error) !== "EEXIST" || attempt >= 100) throw error;
+        // Only remove the observed owner's empty directory. A successor has a
+        // different name and keeps the parent nonempty.
+        if (attempt === 0) {
+          try {
+            const [name] = await readdir(lock);
+            const path = name ? join(lock, name) : lock;
+            if ((await stat(path)).mtimeMs < Date.now() - staleTempMs) {
+              if (name) await fsp.rmdir(path);
+              await fsp.rmdir(lock);
+              continue;
+            }
+          } catch {}
+        }
+        await sleep(Math.min(50, attempt + 1), undefined, { signal });
+      }
+    }
+    const timer = setInterval(() => {
+      const now = new Date();
+      utimes(owner, now, now).catch(() => {});
+    }, beat);
+    timer.unref();
+    try {
+      return await run();
+    } finally {
+      clearInterval(timer);
+      await fsp.rmdir(owner).catch(() => {});
+      await fsp.rmdir(lock).catch(() => {});
+    }
+  }
+
   async function publish(temp: string, hash: string, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     // A copy can inherit read-only permissions. Windows requires write access to flush.
@@ -307,7 +356,7 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
       signal?.throwIfAborted();
       await makeFolder(signal);
       await sweep(temp, signal);
-      if (await renew(hash, signal)) {
+      if (await exclusive(hash, signal, () => renew(hash, signal))) {
         held = true;
         await write();
       } else {
@@ -321,7 +370,7 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         } finally {
           clearInterval(timer);
         }
-        await publish(temp, hash, signal);
+        await exclusive(hash, signal, () => publish(temp, hash, signal));
       }
       await syncFolder(dir);
       return held;
@@ -711,14 +760,31 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         await makeFolder(signal);
         await sweep(temp, signal);
         await copyFile(path, temp, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+        if (process.platform === "win32") await fsp.chmod(temp, 0o600);
         signal?.throwIfAborted();
         const after = await current();
         if (!after || !sameIdentity(after, expected)) {
           await rm(temp, { force: true });
           return "changed";
         }
-        await publish(temp, hash, signal);
-        await syncFolder(dir);
+        await exclusive(hash, signal, async () => {
+          const held = await observe(hash, signal);
+          await publish(temp, hash, signal);
+          try {
+            signal?.throwIfAborted();
+            await syncFolder(dir);
+            signal?.throwIfAborted();
+            if (options instanceof ImportCopy) await options.commit();
+            signal?.throwIfAborted();
+          } catch (error) {
+            // Entry rename can succeed even if syncing its folder fails. Keep
+            // the blob if we cannot first remove that entry.
+            if (options instanceof ImportCopy && options.entryKey)
+              await records.remove(options.entryKey);
+            if (!held) await remove(hash);
+            throw error;
+          }
+        });
         return "copied";
       } catch (error) {
         await rm(temp, { force: true }).catch(() => {});

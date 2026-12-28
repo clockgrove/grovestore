@@ -9,7 +9,11 @@ import { StoreRegistry } from "../src/blob-store.ts";
 import { sha256Hex } from "../src/sha256.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
-async function setup(t: TestContext, onFlush?: () => void) {
+async function setup(
+  t: TestContext,
+  onFlush?: () => void,
+  onRename?: (path: string, done: boolean) => void,
+) {
   const root = await tempDir("import-flush");
   t.after(() => cleanup(root));
   const store = await new StoreRegistry({ builtIns: false })
@@ -35,18 +39,20 @@ async function setup(t: TestContext, onFlush?: () => void) {
     return handle;
   });
   t.mock.method(fsp, "rename", async (...args: Parameters<typeof rename>) => {
-    await rename(...args);
     const path = String(args[1]);
+    onRename?.(path, false);
+    await rename(...args);
+    onRename?.(path, true);
     if (path === target) events.push("rename");
     if (path.startsWith(join(root, "metadata", "names") + sep)) events.push("entry");
   });
-  const run = async () => {
+  const run = async (signal?: AbortSignal) => {
     const results = [];
-    for await (const result of openFiles(store).importOriginals({ prefix: "" }))
+    for await (const result of openFiles(store).importOriginals({ prefix: "", signal }))
       results.push(result);
     return results;
   };
-  return { run, events, blobs, target, root };
+  return { run, events, blobs, target, root, store };
 }
 
 it("flushes the copied blob before rename and entry publication", async (t) => {
@@ -82,4 +88,58 @@ it("cleans up an interrupted import when aborted during the flush", async (t) =>
   );
   assert.deepEqual(events, ["flush"]);
   assert.deepEqual(await fsp.readdir(blobs), []);
+});
+
+it("imports a read-only original on Windows without changing its permissions", async (t) => {
+  const { root, target, run, events } = await setup(t);
+  const path = join(root, "original");
+  await fsp.chmod(path, 0o444);
+  const mode = (await fsp.stat(path)).mode;
+  if (process.platform !== "win32") t.mock.property(process, "platform", "win32");
+  try {
+    const [result] = await run();
+    assert.equal(result?.kind, "imported");
+    assert.deepEqual(events, ["flush", "rename", "entry"]);
+    assert.equal((await fsp.stat(path)).mode, mode);
+    assert.equal(await fsp.readFile(target, "utf8"), "content");
+  } finally {
+    await fsp.chmod(path, 0o600);
+  }
+});
+
+for (const folder of ["hashes", "imports", "names"]) {
+  it(`rolls back an interrupted import when the ${folder} rename fails`, async (t) => {
+    const { run, blobs, events } = await setup(t, undefined, (path, done) => {
+      if (!done && path.includes(join("metadata", folder) + sep))
+        throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    });
+    const [result] = await run();
+    assert.equal(result?.kind, "failed");
+    assert.deepEqual(events, ["flush", "rename"]);
+    assert.deepEqual(await fsp.readdir(blobs), []);
+  });
+}
+
+for (const folder of ["sha256", "names"]) {
+  it(`rolls back an interrupted import aborted after the ${folder} rename`, async (t) => {
+    const controller = new AbortController();
+    const reason = new Error("stop");
+    const { run, blobs, store } = await setup(t, undefined, (path, done) => {
+      if (done && path.includes(sep + folder + sep)) controller.abort(reason);
+    });
+    await assert.rejects(run(controller.signal), reason);
+    assert.deepEqual(await fsp.readdir(blobs), []);
+    assert.equal(await openFiles(store).latest("original"), undefined);
+  });
+}
+
+it("preserves a previously stored hash when recording an import fails", async (t) => {
+  const { run, store, target } = await setup(t, undefined, (path, done) => {
+    if (!done && path.includes(join("metadata", "names") + sep))
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+  });
+  await store.put(new TextEncoder().encode("content"));
+  const [result] = await run();
+  assert.equal(result?.kind, "failed");
+  assert.equal(await fsp.readFile(target, "utf8"), "content");
 });

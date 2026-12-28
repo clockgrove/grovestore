@@ -3,6 +3,7 @@ import { type BulkWorkOptions, runMany } from "./blob-store-bulk.ts";
 import {
   type BlobStore,
   type CallOptions,
+  ImportCopy,
   type Original,
   originalsOf,
   parseHash,
@@ -653,24 +654,38 @@ export function openFiles(store: BlobStore): FileStore {
         reader.releaseLock();
       }
       const hash = sha.digest("hex");
-      if ((await originals.copy(key, read.identity, hash, { signal: callSignal })) === "changed")
+      let entry: FileEntry | undefined;
+      const record = async (local?: ImportCopy) => {
+        // A local write must settle before rollback can remove an entry that landed.
+        const signal = local ? undefined : callSignal;
+        callSignal.throwIfAborted();
+        entry = await writeEntry(
+          hash,
+          size,
+          {
+            name: decode(encoded),
+            encoded,
+            contentType: read.contentType,
+            metadata: read.metadata,
+            signal,
+          },
+          undefined,
+          async (id) => {
+            callSignal.throwIfAborted();
+            const record = encoder.encode(JSON.stringify({ identity: read.identity, hash, id }));
+            await rec.put(recordKey, record, { signal });
+            callSignal.throwIfAborted();
+            if (local) local.entryKey = entryKey(parseId(id));
+          },
+        );
+        return entry;
+      };
+      const copy: ImportCopy = new ImportCopy(callSignal, async () => {
+        await record(copy);
+      });
+      if ((await originals.copy(key, read.identity, hash, copy)) === "changed")
         return { kind: "changed", key };
-      const entry = await writeEntry(
-        hash,
-        size,
-        {
-          name: decode(encoded),
-          encoded,
-          contentType: read.contentType,
-          metadata: read.metadata,
-          signal: callSignal,
-        },
-        undefined,
-        async (id) => {
-          const record = encoder.encode(JSON.stringify({ identity: read.identity, hash, id }));
-          await rec.put(recordKey, record, { signal: callSignal });
-        },
-      );
+      entry ??= await record();
       return { kind: "imported", key, entry };
     };
 
