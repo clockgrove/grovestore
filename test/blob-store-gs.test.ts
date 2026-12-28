@@ -185,10 +185,8 @@ test("gs transfers a blob larger than the memory ceiling in both directions", as
   assert.ok(peak < CEILING, `memory peaked at ${peak} bytes, ceiling ${CEILING}`);
 });
 
-test("gs reports the exact missing identity peer and install command", async (t) => {
+function hideIdentityPeer(t: TestContext) {
   const name = "google-auth-library";
-  const version = "^11.4.1";
-  const install = `npm install ${name}@${version}`;
   const hooks = registerHooks({
     resolve(specifier, context, next) {
       if (specifier === name && context.parentURL?.endsWith("/blob-store-gs.ts")) {
@@ -198,6 +196,25 @@ test("gs reports the exact missing identity peer and install command", async (t)
     },
   });
   t.after(() => hooks.deregister());
+  return name;
+}
+
+test("gs service account operations need only the storage SDK and emit no warnings", async (t) => {
+  hideIdentityPeer(t);
+  const warn = t.mock.method(console, "warn", () => {});
+  const { store } = await openStub(t);
+  const bytes = Buffer.from("service account");
+  const hash = await store.put(bytes);
+  assert.deepEqual(Buffer.from(await store.get(hash)), bytes);
+  const link = await store.share(hash, { expiresInS: 600 });
+  assert.ok(new URL(link.url).searchParams.has("X-Goog-Signature"));
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test("gs reports the exact missing identity peer and install command", async (t) => {
+  const name = hideIdentityPeer(t);
+  const version = "^11.4.1";
+  const install = `npm install ${name}@${version}`;
   await assert.rejects(openBlobStore(uri, { credentialSources: [source({ kind: "identity" })] }), {
     kind: "unsupported",
     message: `A gs store needs ${name} ${version}; install it with: ${install}`,
