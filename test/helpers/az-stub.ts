@@ -134,15 +134,21 @@ export async function azStub(
           .map((k) => k.slice(key.length + 1))
           .filter((name) => name.startsWith(prefix) && name > marker && name >= startFrom)
           .sort();
+        const includeMetadata = url.searchParams.get("include")?.split(",").includes("metadata");
         const page = names.slice(0, limit);
         const items = page.map((name) => {
           const full = `${key}/${name}`;
+          const tags = includeMetadata
+            ? Object.entries(metadata.get(full) ?? {})
+                .map(([key, value]) => `<${key}>${escape(value)}</${key}>`)
+                .join("")
+            : "";
           const size = (objects.get(full) ?? []).reduce((n, b) => n + b.size, 0);
           return (
             `<Blob><Name>${escape(name)}</Name><Properties>` +
             `<Last-Modified>${(modified.get(full) ?? new Date(0)).toUTCString()}</Last-Modified>` +
             `<Etag>${etags.get(full)}</Etag><Content-Length>${size}</Content-Length>` +
-            `<BlobType>BlockBlob</BlobType></Properties></Blob>`
+            `<BlobType>BlockBlob</BlobType></Properties>${tags ? `<Metadata>${tags}</Metadata>` : ""}</Blob>`
           );
         });
         const next = names.length > page.length ? (page[page.length - 1] ?? "") : "";
