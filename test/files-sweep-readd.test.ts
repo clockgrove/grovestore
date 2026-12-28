@@ -33,16 +33,16 @@ async function setup(t: TestContext, scheme: string) {
   async function sweep(old: FileEntry, add?: () => Promise<FileEntry>) {
     let added: FileEntry | undefined;
     // keep runs after the sweep has passed the markers and just before removeIf.
-    const findings = await Array.fromAsync(
-      files.sweep({
-        delete: true,
-        async keep(hash) {
-          assert.equal(hash, old.hash);
-          added = await add?.();
-          return false;
-        },
-      }),
-    );
+    const findings = [];
+    for await (const finding of files.sweep({
+      delete: true,
+      async keep(hash) {
+        assert.equal(hash, old.hash);
+        added = await add?.();
+        return false;
+      },
+    }))
+      findings.push(finding);
     assert.equal(findings.length, 1);
     assert.equal(findings[0]?.kind, "unused");
     if (add) {
@@ -80,6 +80,20 @@ for (const scheme of ["memory", "file"]) {
       old,
       () => post("stored", { hash: old.hash, size: old.size }) as Promise<FileEntry>,
     );
+  });
+
+  it(`reuseStored publishes nothing if deletion wins on ${scheme}`, async (t) => {
+    const { store, files, removed, sweep, post } = await setup(t, scheme);
+    const old = await removed();
+    const stat = store.stat.bind(store);
+    store.stat = async (hash, options) => {
+      const result = await stat(hash, options);
+      await sweep(old);
+      return result;
+    };
+    await post("stored", { hash: old.hash, size: old.size }, 404);
+    assert.equal(await files.latest(name), undefined);
+    for await (const ref of files.withHash(old.hash)) assert.fail(ref.id);
   });
 
   it(`syncStores during a deleting sweep on ${scheme}`, async (t) => {
