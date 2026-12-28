@@ -1,5 +1,5 @@
 import { storeAddress } from "./blob-store-address.ts";
-import { decode, invalid } from "./blob-store-files-names.ts";
+import { decode, invalid, NAME_KEY } from "./blob-store-files-names.ts";
 
 /** What happened to the object: it was written, or it was deleted. */
 export type StoreEventAction = "stored" | "removed";
@@ -43,7 +43,6 @@ type Target = ReturnType<typeof storeAddress>;
 type Obj = Record<string, unknown>;
 
 const HASH_KEY = /^([0-9a-f]{64})$/;
-const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
 const MAX_DEPTH = 8;
 
 const malformed = (message: string) => invalid(message, "malformed_notification");
