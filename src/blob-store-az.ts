@@ -1,3 +1,4 @@
+import { REFRESH_HELD } from "./blob-store-core.ts";
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
@@ -739,6 +740,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             });
             return succeeded;
           }),
+        [REFRESH_HELD]: (hash, _size, signal) => run("put", signal, () => touch(hash, signal)),
         writeIdentity: (hash, { signal } = {}) =>
           run("stat", signal, async () =>
             writeIdentity(await blob(hash).getProperties({ abortSignal: signal }), "stat"),

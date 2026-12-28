@@ -11,6 +11,7 @@ import {
   type RecordStore,
   type StoreAdapter,
   type StoreBackend,
+  REFRESH_HELD,
   StoreError,
   type StoreOperation,
   type WriteIdentity,
@@ -204,6 +205,11 @@ function openMemory(): StoreBackend {
         const blob = blobs.get(hash);
         if (blob) yield { hash, identity: { ...blob.identity }, size: blob.bytes.length };
       }
+    },
+    async [REFRESH_HELD](hash, _size, signal) {
+      signal?.throwIfAborted();
+      commit(hash, held(hash).bytes);
+      return true;
     },
     async writeIdentity(hash, options) {
       options?.signal?.throwIfAborted();

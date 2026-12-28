@@ -1,3 +1,4 @@
+import { REFRESH_HELD } from "./blob-store-core.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomInt } from "node:crypto";
 import { createRequire } from "node:module";
@@ -1262,6 +1263,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             throw fail("remove", error);
           }
         },
+        [REFRESH_HELD]: (hash, _size, signal) => refreshHeld(hash, signal),
         async writeIdentity(hash, { signal } = {}) {
           try {
             const [metadata] = await scoped(signal, () => file(hash, "has").getMetadata());

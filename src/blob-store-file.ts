@@ -1,3 +1,4 @@
+import { REFRESH_HELD } from "./blob-store-core.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream, realpathSync } from "node:fs";
 import {
@@ -853,6 +854,7 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         if (seen) yield { hash, identity: seen.identity, size: seen.size };
       }
     },
+    [REFRESH_HELD]: (hash, _size, signal) => renew(hash, signal),
     writeIdentity: (hash, options) => observe(hash, options?.signal),
     async removeIf(hash, condition, options) {
       const current = await observe(hash, options?.signal);

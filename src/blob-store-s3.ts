@@ -25,6 +25,7 @@ import {
   collect,
   DEFAULT_IDLE_TIMEOUT_MS,
   drain,
+  REFRESH_HELD,
   StoreError,
 } from "./blob-store-core.ts";
 
@@ -1545,6 +1546,7 @@ async function openBackend(
         yield { hash, identity: writeIdentity(item, "list"), size: item.Size };
       }
     },
+    [REFRESH_HELD]: touch,
     writeIdentity: (hash, options) => currentIdentity(hash, options?.signal),
     async removeIf(hash, condition, { signal } = {}) {
       const identity = await currentIdentity(hash, signal);
