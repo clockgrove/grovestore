@@ -44,7 +44,7 @@ Any other method or `POST` form fails 405 `method_not_allowed` with an `allow` h
 
 - `prefix`: every name must start with it, else 403 `outside_prefix`. A list is cut to the prefix; a list that asks for a prefix outside it fails 403 `outside_prefix`.
 - `maxSize`: a declared size above it fails 413 `invalid_input`, reason `too_large`. A body without a declared length is counted as it arrives and fails the same way once it passes the limit.
-- `contentTypes`: media types (`type/subtype` or `type/*`, case-insensitive, parameters ignored). An upload with another type, or none, fails 415 `invalid_input`, reason `type_not_allowed`.
+- `contentTypes`: media types (`type/subtype` or `type/*`, case, surrounding whitespace and parameters ignored). An invalid entry in a grant returned by `authorize` fails 400 `invalid_input`. An upload with another type, or none, fails 415 `invalid_input`, reason `type_not_allowed`.
 
 ## Origins
 
