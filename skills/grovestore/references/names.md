@@ -72,6 +72,8 @@ For costs and limits, see [Files with names](https://github.com/clockgrove/grove
 
 Use `files.importOriginals({ prefix })` on `file`, `s3`, `az` or `gs`. Other backends and a `withRules` store fail with `unsupported`. For `withRules`, import on the store inside.
 
+S3, Google Cloud Storage and Azure imports skip empty objects whose keys end in `/`. Azure also skips blobs with `hdi_isfolder` metadata set to `true`. These folder markers produce no finding, even in a dry run. Ordinary empty files are imported.
+
 Keys count from the bucket root. The import skips the store's own areas. It reads each object once to hash it, copies it inside the store without uploading and makes an entry named after its key. It leaves the original alone.
 
 ### Read findings and retry
