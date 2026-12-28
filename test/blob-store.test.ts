@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import assert from "node:assert/strict";
 import { sha256Hex as sha } from "../src/sha256.ts";
 import { describe, it } from "node:test";
@@ -452,4 +453,11 @@ describe("credential sources", () => {
     });
     assert.deepEqual(out.answer, bearer);
   });
+});
+
+it("a store URI that cannot be parsed is not repeated in the error, as it may hold a key", async () => {
+  const error = await openBlobStore("s3://ID:first/secondSECRET@bucket/x").catch((e: unknown) => e);
+  assert.ok(error instanceof StoreError && error.kind === "invalid_input");
+  assert.deepEqual(error.details, { scheme: "s3" });
+  assert.doesNotMatch(inspect(error, { depth: null }), /secondSECRET/);
 });

@@ -2935,11 +2935,14 @@ export class StoreRegistry {
     let url: URL;
     try {
       url = new URL(uri);
-    } catch (cause) {
-      throw new StoreError("invalid_input", "The store URI cannot be parsed", {
-        details: { uri: publicUriText(uri) },
-        cause,
-      });
+    } catch {
+      // What cannot be parsed may hold a key or password anywhere, and the URL error repeats all of it.
+      const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(uri)?.[1]?.toLowerCase();
+      throw new StoreError(
+        "invalid_input",
+        "The store URI cannot be parsed; percent-encode special characters in each of its parts",
+        scheme === undefined ? {} : { details: { scheme } },
+      );
     }
     const scheme = url.protocol.slice(0, -1).toLowerCase();
     const adapter = this.#adapters.get(scheme);
@@ -3003,10 +3006,6 @@ export class StoreRegistry {
     }
     return undefined;
   }
-}
-
-function publicUriText(text: string): string {
-  return text.replace(/\/\/[^/@\s]*@/, "//");
 }
 
 /** Opens a store by URI with the built-in adapters plus the ones given; needs no server. */
