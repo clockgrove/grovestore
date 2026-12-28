@@ -42,7 +42,7 @@ test("sync enforces the target path limit before copying the blob", {
   const source = await fileStore(t);
   const pathLimit = process.platform === "darwin" ? 1023 : 4095;
   const target = await fileStore(t, pathLimit - 600);
-  const name = ("a".repeat(199) + "/").repeat(4) + "b";
+  const name = ("a".repeat(199) + "/").repeat(3) + "b";
   const entry = await openFiles(source).put("long", { name });
   await assert.rejects(syncStores(source, target), (error: unknown) => {
     assert.ok(error instanceof StoreError);
