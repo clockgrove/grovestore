@@ -157,7 +157,17 @@ export async function hashFile(file: Blob, options: HashOptions = {}): Promise<s
   signal?.throwIfAborted();
   const report = (loaded: number) => onProgress?.({ phase: "hash", loaded, total: file.size });
   const spawned = options.worker === false ? undefined : spawnWorker();
-  if (!spawned) return hashBlob(file, { chunkSize, signal, onProgress: report });
+  async function hashLocally() {
+    try {
+      return await hashBlob(file, { chunkSize, signal, onProgress: report });
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new StoreError("unavailable", error instanceof Error ? error.message : String(error), {
+        cause: error,
+      });
+    }
+  }
+  if (!spawned) return hashLocally();
   const { worker, dispose } = spawned;
   let heard = false;
   return new Promise<string>((resolve, reject) => {
@@ -179,10 +189,7 @@ export async function hashFile(file: Blob, options: HashOptions = {}): Promise<s
     worker.onerror = (event) => {
       // Before the worker has spoken, the browser refused to run it (a CSP's `worker-src`,
       // which Firefox reports here rather than throwing from `new Worker`): hash here instead.
-      if (!heard)
-        return finish(() =>
-          hashBlob(file, { chunkSize, signal, onProgress: report }).then(resolve, reject),
-        );
+      if (!heard) return finish(() => hashLocally().then(resolve, reject));
       finish(() => reject(new StoreError("unavailable", event.message ?? "Hashing failed")));
     };
     worker.postMessage({ type: "file", file, chunkSize });
@@ -317,20 +324,25 @@ export function createFileClient(options: FileClientOptions): FileClient {
     return headers;
   }
 
-  async function send(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
+  async function send(
+    url: string,
+    init: RequestInit,
+    signal?: AbortSignal,
+    allowedStatuses: number[] = [],
+  ): Promise<Response> {
     signal?.throwIfAborted();
+    let response: Response;
     try {
-      return await doFetch(url, { ...init, ...(signal ? { signal } : {}) });
+      response = await doFetch(url, { ...init, ...(signal ? { signal } : {}) });
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       if (error instanceof StoreError) throw error;
       throw new StoreError("unavailable", "The request could not be made", { cause: error });
     }
-  }
-
-  async function ok(response: Response): Promise<Response> {
-    if (response.ok) return response;
-    throw answerError(response.status, await response.text().catch(() => ""));
+    if (response.ok || allowedStatuses.includes(response.status)) return response;
+    const text = await readBody(() => response.text(), signal).catch(() => "");
+    signal?.throwIfAborted();
+    throw answerError(response.status, text);
   }
 
   /** Reads an answer's body: a cancelled read rejects with the signal's reason, a broken one with `unavailable`. */
@@ -425,36 +437,35 @@ export function createFileClient(options: FileClientOptions): FileClient {
           }),
         },
         signal,
+        [404, 405, 501],
       );
       if (response.status === 201) {
         const entry = await json<RemoteFileEntry>(response, signal);
         onProgress?.({ phase: "upload", loaded: size, total: size });
         return finish(entry, true);
       }
-      if (![404, 405, 501].includes(response.status)) await ok(response);
     }
     const headers = await headersFor(
       contentType === undefined ? {} : { "content-type": contentType },
     );
-    let status: number;
     let text: string;
     if (!options.fetch && globals.XMLHttpRequest) {
-      ({ status, text } = await putWithXhr(
+      const result = await putWithXhr(
         url,
         file,
         headers,
         signal,
         onProgress,
         globals.XMLHttpRequest,
-      ));
+      );
+      if (result.status < 200 || result.status >= 300)
+        throw answerError(result.status, result.text);
+      text = result.text;
     } else {
       const response = await send(url, { method: "PUT", headers, body: file }, signal);
-      status = response.status;
       text = await readBody(() => response.text(), signal);
-      if (status >= 200 && status < 300)
-        onProgress?.({ phase: "upload", loaded: size, total: size });
+      onProgress?.({ phase: "upload", loaded: size, total: size });
     }
-    if (status < 200 || status >= 300) throw answerError(status, text);
     let entry: RemoteFileEntry;
     try {
       entry = JSON.parse(text) as RemoteFileEntry;
@@ -468,12 +479,10 @@ export function createFileClient(options: FileClientOptions): FileClient {
 
   async function download(name: string, opts: DownloadOptions = {}): Promise<DownloadResult> {
     const { signal, onProgress } = opts;
-    const response = await ok(
-      await send(
-        `${base}/${encodeName(name)}`,
-        { method: "GET", headers: await headersFor() },
-        signal,
-      ),
+    const response = await send(
+      `${base}/${encodeName(name)}`,
+      { method: "GET", headers: await headersFor() },
+      signal,
     );
     const expected =
       opts.hash ?? response.headers.get("etag")?.replace(/^W\//, "").replace(/"/g, "");
@@ -537,22 +546,18 @@ export function createFileClient(options: FileClientOptions): FileClient {
       const query = new URLSearchParams();
       if (opts.prefix !== undefined) query.set("prefix", opts.prefix);
       if (opts.limit !== undefined) query.set("limit", String(opts.limit));
-      const response = await ok(
-        await send(
-          `${base}/?${query}`,
-          { method: "GET", headers: await headersFor() },
-          opts.signal,
-        ),
+      const response = await send(
+        `${base}/?${query}`,
+        { method: "GET", headers: await headersFor() },
+        opts.signal,
       );
       return json<{ entries: RemoteFileEntry[]; truncated: boolean }>(response, opts.signal);
     },
     async remove(name, opts = {}) {
-      const response = await ok(
-        await send(
-          `${base}/${encodeName(name)}`,
-          { method: "DELETE", headers: await headersFor() },
-          opts.signal,
-        ),
+      const response = await send(
+        `${base}/${encodeName(name)}`,
+        { method: "DELETE", headers: await headersFor() },
+        opts.signal,
       );
       return (await json<{ removed: number }>(response, opts.signal)).removed;
     },
