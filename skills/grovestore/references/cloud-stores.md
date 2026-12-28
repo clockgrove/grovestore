@@ -30,6 +30,8 @@ The path is an optional prefix. Blobs are at `<prefix>/sha256/<hash>`, so a publ
 
 On `s3`, `az` and `gs`, `cacheControl=immutable` (the only value; any other fails `invalid_input`) writes every blob with `Cache-Control: public, max-age=31536000, immutable`, so a CDN may cache it for ever; `gs` takes no other option. Blobs already stored keep their headers, and a `put` or `refresh` of a held blob does not change them. Without the option, writes set no `Cache-Control`.
 
+On `s3`, a write with `refresh: true` renews a held blob by copying it onto itself. Above 5 GiB the store copies it in parts, including for `files.put`, `putStream` and resumable upload completion.
+
 Name the S3 region: without it the store uses `us-east-1`. The `s3` options are `endpoint`, `region`, `forcePathStyle`, `conditionalWrites` and `cacheControl`; any other fails `invalid_input`. By default S3 blob uploads use `If-None-Match: *`. Record writes always allow replacement. Set `conditionalWrites=false` for an S3-compatible service whose writes fail 501 or 400 on `If-None-Match`: the store then checks with a HEAD before each blob upload, so a write that races another of the same blob can replace the object instead of leaving it.
 
 Install the SDK for the store:

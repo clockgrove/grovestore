@@ -195,15 +195,24 @@ for (const profile of PROFILES) {
   }
 }
 
-test("files.put refreshes a held blob above the single-copy limit", async () => {
-  const { store, stub } = await open("aws", true, { copyMaxBytes: 10, copyPartBytes: 8 });
-  const bytes = data(17, 7);
-  const { hash, cutoff } = plantOld(stub, bytes);
-  const entry = await openFiles(store).put(bytes);
-  assert.equal(entry.hash, hash);
-  assert.equal(stub.calls("UploadPartCopy").length, 3);
-  await assertRefreshed(store, stub, hash, cutoff);
-});
+for (const method of ["files.put", "putStream"]) {
+  test(`${method} refreshes a held blob above the single-copy limit`, async () => {
+    const { store, stub } = await open("aws", true, { copyMaxBytes: 10, copyPartBytes: 8 });
+    const bytes = data(17, 7);
+    const { hash, cutoff } = plantOld(stub, bytes);
+    if (method === "files.put") {
+      assert.equal((await openFiles(store).put(bytes)).hash, hash);
+    } else {
+      const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
+      assert.equal(
+        await store.putStream(hash, stream, { size: bytes.length, refresh: true }),
+        hash,
+      );
+    }
+    assert.equal(stub.calls("UploadPartCopy").length, 3);
+    await assertRefreshed(store, stub, hash, cutoff);
+  });
+}
 
 for (const compress of [false, true]) {
   test(`files.put refreshes held ${compress ? "gzip" : "plain"} bytes on S3`, async () => {
