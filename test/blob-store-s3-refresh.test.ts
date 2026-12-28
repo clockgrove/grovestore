@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
+import { openBlobStore, openFiles, syncStores } from "../src/index.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { expectedHash as sha, uploadBytes as data } from "./helpers/store-fixture.ts";
 import { createS3Stub, type S3Profile, type S3Stub } from "./helpers/s3-stub.ts";
@@ -14,10 +15,11 @@ const objectKey = (hash: string) => `pre/fix/sha256/${hash}`;
 async function open(
   profile: S3Profile,
   conditionalWrites = true,
+  limits: { copyMaxBytes?: number; copyPartBytes?: number } = {},
 ): Promise<{ stub: S3Stub; store: BlobStore }> {
   const stub = createS3Stub(profile);
   const registry = new StoreRegistry({ builtIns: false })
-    .registerAdapter(createS3Adapter({ requestHandler: stub }))
+    .registerAdapter(createS3Adapter({ requestHandler: stub, ...limits }))
     .registerCredentialSource({
       name: "keys",
       resolve: async () => ({ kind: "key", id: "AKIASTUBKEYID0123456", secret: "stub-secret" }),
@@ -168,5 +170,59 @@ for (const profile of PROFILES) {
         /5 GiB/.test(error.message),
     );
     assert.equal(stub.calls("CopyObject").length, 0);
+  });
+}
+
+for (const compress of [false, true]) {
+  test(`files.put refreshes held ${compress ? "gzip" : "plain"} bytes on S3`, async () => {
+    const { store, stub } = await open("aws");
+    const files = openFiles(store);
+    const body = "repeated text".repeat(512);
+    const old = await files.put(body, { compress });
+    assert.equal(old.encoding, compress ? "gzip" : undefined);
+    await files.remove(old.id);
+    const { cutoff } = plantOld(stub, await store.get(old.hash));
+    const entry = await files.put(body, { compress });
+    assert.equal(entry.hash, old.hash);
+    await assertRefreshed(store, stub, entry.hash, cutoff);
+    assert.equal(await new Response(await files.read(entry.id)).text(), body);
+  });
+}
+
+test("syncStores refreshes a planned copy that S3 already holds", async () => {
+  const { store, stub } = await open("aws");
+  const source = await openBlobStore("memory:");
+  const bytes = data(64, 9);
+  const entry = await openFiles(source).put(bytes);
+  const { cutoff } = plantOld(stub, bytes);
+  const has = store.has;
+  store.has = async () => false;
+  const { plan } = await syncStores(source, store);
+  assert.deepEqual(plan.copyFiles, [entry.hash]);
+  store.has = has;
+  await assertRefreshed(store, stub, entry.hash, cutoff);
+});
+
+for (const profile of PROFILES) {
+  test(`syncStores renews a held multipart object (${profile})`, async () => {
+    const { store, stub } = await open(profile, true, { copyMaxBytes: 10, copyPartBytes: 8 });
+    const source = await openBlobStore("memory:");
+    const bytes = data(17, 8);
+    const entry = await openFiles(source).put(bytes);
+    const { cutoff } = plantOld(stub, bytes);
+    const etag = stub.objects.get(objectKey(entry.hash))?.etag;
+    const { plan } = await syncStores(source, store);
+    assert.deepEqual(plan.copyFiles, []);
+    const parts = stub.calls("UploadPartCopy");
+    assert.deepEqual(
+      parts.map((part) => part.headers["x-amz-copy-source-range"]),
+      ["bytes=0-7", "bytes=8-15", "bytes=16-16"],
+    );
+    for (const part of parts) assert.equal(part.headers["x-amz-copy-source-if-match"], etag);
+    await assertRefreshed(store, stub, entry.hash, cutoff);
+    assert.deepEqual(
+      new Uint8Array(await new Response(await openFiles(store).read(entry.id)).arrayBuffer()),
+      new Uint8Array(bytes),
+    );
   });
 }

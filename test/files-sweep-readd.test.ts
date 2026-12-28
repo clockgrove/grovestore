@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { utimes } from "node:fs/promises";
+import { chmod, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -69,7 +69,7 @@ async function setup(t: TestContext, scheme: string) {
     assert.equal(response.status, status);
     return response.json();
   }
-  return { store, files, removed, sweep, post };
+  return { dir, store, files, removed, sweep, post };
 }
 
 for (const scheme of ["memory", "file"]) {
@@ -105,6 +105,23 @@ for (const scheme of ["memory", "file"]) {
       assert.deepEqual(plan.copyFiles, []);
       return files.get(entry.id);
     });
+  });
+
+  it(`syncStores restores a blob swept after planning on ${scheme}`, async (t) => {
+    const { store, files, removed, sweep } = await setup(t, scheme);
+    const source = await openBlobStore("memory:");
+    const entry = await openFiles(source).put(content, { name });
+    const old = await removed();
+    const has = store.has.bind(store);
+    store.has = async (hash, options) => {
+      const held = await has(hash, options);
+      store.has = has;
+      await sweep(old);
+      return held;
+    };
+    const { plan } = await syncStores(source, store);
+    assert.deepEqual(plan.copyFiles, []);
+    assert.equal(await new Response(await files.read(entry.id)).text(), content);
   });
 
   it(`gzip during a deleting sweep on ${scheme}`, async (t) => {
@@ -143,3 +160,22 @@ for (const scheme of ["memory", "file"]) {
     await sweep(await removed());
   });
 }
+
+it("reuseStored renews a read-only file during deletion", async (t) => {
+  const { dir, removed, sweep, post } = await setup(t, "file");
+  assert.ok(dir);
+  const old = await removed();
+  await chmod(join(dir, "sha256", old.hash), 0o444);
+  await sweep(old, () => post("stored", { hash: old.hash, size: old.size }) as Promise<FileEntry>);
+});
+
+it("syncStores repairs damaged held bytes on disk", async (t) => {
+  const { dir, store, files, removed } = await setup(t, "file");
+  assert.ok(dir);
+  const old = await removed();
+  await writeFile(join(dir, "sha256", old.hash), new Uint8Array(old.size));
+  const source = await openBlobStore("memory:");
+  const entry = await openFiles(source).put(content, { name });
+  await syncStores(source, store);
+  assert.equal(await new Response(await files.read(entry.id)).text(), content);
+});

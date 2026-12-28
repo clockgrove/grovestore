@@ -320,12 +320,24 @@ export async function publishEntry(
   entry: Pick<FileEntry, "id" | "hash" | "size" | "expiresAt">,
   key: string,
   body: Uint8Array,
-  blob: "written" | "held",
+  blob: "written" | "held" | { restore: () => Promise<void> },
   signal?: AbortSignal,
   between?: (id: string) => Promise<void>,
 ): Promise<void> {
   const { hash, size, expiresAt, id } = entry;
-  if (blob === "held") await records.refreshBlob(hash, size, signal);
+  if (blob !== "written") {
+    try {
+      await records.refreshBlob(hash, size, signal);
+    } catch (error) {
+      if (
+        blob === "held" ||
+        !(error instanceof StoreError) ||
+        (error.kind !== "not_found" && error.kind !== "hash_mismatch")
+      )
+        throw error;
+      await blob.restore();
+    }
+  }
   signal?.throwIfAborted();
   await records.put(markerKey(hash, expiresAt, id), new Uint8Array(0), { signal });
   // A failed or aborted write may still land, so the marker stays for a checkMarkers sweep.

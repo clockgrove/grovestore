@@ -36,7 +36,6 @@ import {
   StoreError,
   type StoreOperation,
 } from "./blob-store.ts";
-import { REFRESH_HELD } from "./blob-store-core.ts";
 import type {
   Original,
   OriginalStore,
@@ -854,7 +853,6 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         if (seen) yield { hash, identity: seen.identity, size: seen.size };
       }
     },
-    [REFRESH_HELD]: (hash, _size, signal) => renew(hash, signal),
     writeIdentity: (hash, options) => observe(hash, options?.signal),
     async removeIf(hash, condition, options) {
       const current = await observe(hash, options?.signal);

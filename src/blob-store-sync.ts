@@ -210,14 +210,15 @@ export async function syncStores(
       if (!result.ok) throw result.error;
   };
 
-  await each(steps.copyFiles, async (hash, work) => {
+  async function copy(hash: string, work: AbortSignal) {
     const { size } = await source.stat(hash, { signal: work });
     await target.putStream(hash, await source.getStream(hash, { signal: work }), {
       ...entryWriteOptions,
       size,
       signal: work,
     });
-  });
+  }
+  await each(steps.copyFiles, copy);
 
   signal?.throwIfAborted();
   const to = recordsOf(target);
@@ -230,7 +231,7 @@ export async function syncStores(
         { ...entry, id },
         key,
         bytes,
-        written.has(entry.hash) ? "written" : "held",
+        written.has(entry.hash) ? "written" : { restore: () => copy(entry.hash, work) },
         work,
       );
     });
