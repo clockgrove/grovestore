@@ -271,6 +271,53 @@ test("gs exchanges ADC again after expiry during put and describes only the rene
   assert.doesNotMatch(JSON.stringify(description), /fixture-|access_token/);
 });
 
+async function resumableFile(t: TestContext) {
+  const dir = await tempDir("gs-parts");
+  t.after(() => cleanup(dir));
+  const path = join(dir, "file");
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  await writeFile(path, bytes);
+  return { path, bytes };
+}
+
+for (const step of ["first part", "compose"]) {
+  test(`gs resumable putFile renews ADC once on a 401 during ${step}`, async (t) => {
+    const { store, adc, knobs } = await openFederated(t);
+    const { path, bytes } = await resumableFile(t);
+    // Allow the existence check and, for compose, both part writes.
+    knobs.failNext = step === "first part" ? [0, 401] : [0, 0, 0, 401];
+    const hash = await store.putFile(path, { partSize: 2 });
+    assert.equal(hash, sha256Hex(bytes));
+    assert.equal(adc.exchanges, 2);
+    assert.equal(knobs.partUploads.length, 2);
+    assert.equal(knobs.composes, 1);
+    assert.deepEqual(await store.get(hash), bytes);
+  });
+}
+
+test("gs resumable putFile reports expired after a second 401", async (t) => {
+  const { store, adc, knobs } = await openFederated(t);
+  const { path } = await resumableFile(t);
+  knobs.failNext = [0, 401, 401];
+  await assert.rejects(store.putFile(path, { partSize: 2 }), { kind: "expired" });
+  assert.equal(adc.exchanges, 2);
+  assert.deepEqual(knobs.failNext, []);
+  assert.equal(knobs.composes, 0);
+});
+
+test("gs resumable putFile reports expired on a fixed key 401", async (t) => {
+  const { adapter, adc, knobs } = await gsStub(t);
+  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
+  const { path } = await resumableFile(t);
+  knobs.failNext = [0, 401];
+  await assert.rejects(store.putFile(path, { partSize: 2 }), {
+    kind: "expired",
+    details: { status: 401, identity: serviceAccount.clientEmail },
+  });
+  assert.equal(adc.exchanges, 0);
+  assert.equal(knobs.requests, 2);
+});
+
 test("gs reports expired with ADC renewal guidance if a new exchange fails", async (t) => {
   const { store, adc, stats } = await openFederated(t, "workload");
   adc.expire = true;
