@@ -512,14 +512,13 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         clientEmail: string;
         privateKey: string;
       }) {
-        const storage = new Storage({
-          ...options,
-          projectId: account.projectId,
-          credentials: { client_email: account.clientEmail, private_key: account.privateKey },
-        });
+        const storage = new Storage({ ...options, projectId: account.projectId });
+        const auth = storage.storageTransport.authClient;
+        // Let Storage create the signer with its default scopes without the deprecated credentials option.
+        auth.jsonContent = { client_email: account.clientEmail, private_key: account.privateKey };
         // A local emulator can authenticate signed requests without a Google token exchange.
-        if (apiEndpoint) storage.storageTransport.authClient.useJWTAccessWithScope = true;
-        route(storage.storageTransport.authClient);
+        if (apiEndpoint) auth.useJWTAccessWithScope = true;
+        route(auth);
         return { bucket: storage.bucket(uri.host), client: undefined };
       }
       let session =

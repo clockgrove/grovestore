@@ -52,10 +52,11 @@ let bucket: ReturnType<Storage["bucket"]> | undefined;
 before(() => {
   if (skip) return;
   const key = JSON.parse(process.env.GCS_SERVICE_ACCOUNT_KEY ?? "{}");
-  const storage = new Storage({
-    projectId: key.project_id,
-    credentials: { client_email: key.client_email, private_key: key.private_key },
-  });
+  const storage = new Storage({ projectId: key.project_id });
+  storage.storageTransport.authClient.jsonContent = {
+    client_email: key.client_email,
+    private_key: key.private_key,
+  };
   bucket = storage.bucket(bucketName);
 });
 
