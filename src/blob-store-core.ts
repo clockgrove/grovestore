@@ -214,6 +214,13 @@ export interface ByteRange {
   length?: number;
 }
 
+/** Ask for the tail when an adapter cannot safely compute the end. */
+export function backendRange({ offset, length }: ByteRange): ByteRange {
+  return length !== undefined && length > Number.MAX_SAFE_INTEGER - offset
+    ? { offset }
+    : { offset, length };
+}
+
 /** What a backend's getRange resolves: the stream and the offset it actually begins at (0 when the server ignored the range). */
 export interface RangeRead {
   stream: ReadableStream<Uint8Array>;
@@ -2602,12 +2609,10 @@ function wrapBackendAsStore(
           { details: { operation: "getRange", range } },
         );
       }
+      const request = backendRange({ offset, length });
       const read = await raceAbort(
         signal,
-        () =>
-          learn("get", () =>
-            guarded(() => getRange.call(backend, hash, { offset, length }, { signal })),
-          ),
+        () => learn("get", () => guarded(() => getRange.call(backend, hash, request, { signal }))),
         (late) => late.stream.cancel().catch(noop),
       );
       return sliceStream(read.stream, offset - checkedStart(read.start, offset), length);
