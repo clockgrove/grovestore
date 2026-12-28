@@ -2008,9 +2008,14 @@ function wrapBackendAsStore(
         const seen = learned[op];
         const said = reported.operations?.[op];
         // What a call or credential answer showed outweighs the adapter's own report.
-        operations[op] = !implemented[op]
+        const report: OperationReport = !implemented[op]
           ? { state: "unsupported", learnedBy: "adapter" }
           : (seen ?? said ?? { state: "unknown", learnedBy: "adapter" });
+        // A child report can describe resume options the opened backend cannot handle.
+        operations[op] =
+          op === "put" || op === "list"
+            ? { state: report.state, learnedBy: report.learnedBy }
+            : report;
         if (op === "share" && implemented[op] && backend.shareMaxExpiresInS !== undefined) {
           operations[op] = { ...operations[op], maxExpiresInS: backend.shareMaxExpiresInS };
         }
