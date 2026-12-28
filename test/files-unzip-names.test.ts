@@ -39,6 +39,7 @@ test("unzip stores nothing when a rule refuses the second prefixed name", async 
   const refusal = { rule: "name" };
   await assert.rejects(files.put("x", { name: "copy/second.txt" }), refusal);
   await assert.rejects(files.unzip(await archive("second.txt"), { prefix: "copy/" }), refusal);
-  assert.deepEqual(await Array.fromAsync(store.list()), []);
-  assert.deepEqual(await Array.fromAsync(files.find({ prefix: "" })), []);
+  assert.ok(store.list);
+  for await (const hash of store.list()) assert.fail(`Unexpected blob ${hash}`);
+  for await (const file of files.find({ prefix: "" })) assert.fail(`Unexpected file ${file.id}`);
 });
