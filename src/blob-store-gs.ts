@@ -239,6 +239,10 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
               : init,
           );
           if (!response.body) return response;
+          // node-fetch exposes an empty stream even when Fetch requires a null body.
+          if (response.status === 204 || response.status === 205 || response.status === 304) {
+            return new Response(null, response);
+          }
           // node-fetch still needs its original Node body to destroy it on socket close.
           const stream = Readable.toWeb(response.body as unknown as Readable, {
             strategy: { highWaterMark: 0 },
