@@ -695,7 +695,8 @@ function checkHash(hash: unknown): string {
   return hash;
 }
 
-function checkUnreadStream(stream: ReadableStream<Uint8Array>, operation: string) {
+/** Internal: check the original source before wrapping it in another stream. */
+export function checkUnreadStream(stream: ReadableStream<Uint8Array>, operation: string) {
   if (!(stream instanceof ReadableStream) || stream.locked || Readable.isDisturbed(stream)) {
     throw new StoreError("invalid_input", `${operation} takes an unread, unlocked ReadableStream`, {
       details: { operation },
