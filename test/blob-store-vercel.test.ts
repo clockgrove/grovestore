@@ -427,6 +427,16 @@ test("the command hides Vercel tokens in its output", (t) => {
   }
 });
 
+test("a token with whitespace around it in the environment is still redacted", (t) => {
+  const before = process.env.BLOB_READ_WRITE_TOKEN;
+  t.after(() => {
+    if (before === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+    else process.env.BLOB_READ_WRITE_TOKEN = before;
+  });
+  process.env.BLOB_READ_WRITE_TOKEN = " vercel_blob_rw_abc123_fake\n";
+  assert.equal(redact("notes-vercel_blob_rw_abc123_fake.txt"), "notes-[redacted].txt");
+});
+
 test("vercel-blob leaves no unhandled rejection when an upload through the real fetch fails or is aborted", {
   timeout: 20_000,
 }, async (t) => {
