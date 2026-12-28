@@ -46,7 +46,8 @@ const SECRET_VARIABLES = [
 export function redact(text: string): string {
   let out = text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1[redacted]@");
   for (const name of SECRET_VARIABLES) {
-    const value = process.env[name];
+    // The Vercel token is used without the whitespace around it, such as a mounted secret file's last newline.
+    const value = process.env[name]?.trim();
     if (!value) continue;
     // A value in a URL's query is percent-encoded: hide that form too.
     for (const form of new Set([value, encodeURIComponent(value)]))
