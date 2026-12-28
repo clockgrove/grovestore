@@ -66,6 +66,7 @@ test("gs putStream through a proxy allows a slow caller between parts", async (t
 test("gs remove through a proxy succeeds on a 204 response", async (t) => {
   const { store, seen } = await setup(t);
   const hash = await store.put(Buffer.from("remove through proxy"));
+  assert.ok(store.remove);
   assert.equal(await store.remove(hash), true);
   assert.ok(seen.length > 0);
   assert.equal(await store.has(hash), false);
