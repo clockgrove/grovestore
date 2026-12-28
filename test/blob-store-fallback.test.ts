@@ -5,6 +5,7 @@ import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createFallbackAdapter, type FallbackStoreOptions } from "../src/blob-store-combine.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
+import { isRuleError, withRules } from "../src/blob-store-rules.ts";
 import { memoryAdapter } from "../src/blob-store-memory.ts";
 import { type FaultCall, runStoreSuite, withStoreFaults } from "../src/blob-store-suite.ts";
 import {
@@ -67,6 +68,97 @@ const unavailable: Fault = () => "unavailable";
 
 describe("fallback store", () => {
   for (const write of ["all", "first"] as const) {
+    for (const input of ["bytes", "File", "putFile", "stream", "putStream"] as const) {
+      it(`refused fallback writes leave no copy for ${input} with write ${write}`, async () => {
+        const main = withRules((await child()).store, { checks: [() => false] });
+        const copy = (await child()).store;
+        const store = await combine([main, copy], { write });
+        const bytes = enc("refused");
+        const hash = sha(bytes);
+        const file = new File([bytes], "input");
+        const path = join(await folder(), file.name);
+        await writeFile(path, bytes);
+        const put = {
+          bytes: () => store.put(bytes),
+          File: () => store.put(file),
+          putFile: () => store.putFile(path),
+          stream: () => store.put(file.stream()),
+          putStream: () => store.putStream(hash, file.stream(), { size: file.size }),
+        };
+        await assert.rejects(put[input](), isRuleError);
+        assert.equal(await store.has(hash), false);
+        assert.equal(await copy.has(hash), false);
+        await assert.rejects(store.get(hash), kindOf("not_found"));
+      });
+    }
+
+    it(`keeps an existing fallback copy untouched with write ${write}`, async () => {
+      const main = withRules((await child()).store, { maxSize: 1 });
+      const copy = await child();
+      const bytes = enc("already present");
+      const hash = await copy.store.put(bytes);
+      const store = await combine([main, copy.store], { write });
+      const calls: string[] = [];
+      copy.fault.on = ({ operation }) => {
+        calls.push(operation);
+        return undefined;
+      };
+      await assert.rejects(
+        store.putStream(hash, new Blob([bytes]).stream(), { size: bytes.length }),
+        isRuleError,
+      );
+      assert.deepEqual(calls, []);
+      assert.deepEqual(await store.get(hash), bytes);
+    });
+
+    it(`sends an accepted fallback stream in order with write ${write}`, async () => {
+      const children = [await child(), await child(), await child()];
+      const store = await combine(
+        children.map((c) => c.store),
+        { write },
+      );
+      const bytes = new Uint8Array(1024 * 1024).fill(42);
+      const hash = sha(bytes);
+      const starts: number[] = [];
+      let offset = 0;
+      for (const c of children) {
+        c.fault.on = ({ operation }) => {
+          if (operation === "put") starts.push(offset);
+          return undefined;
+        };
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(bytes.subarray(offset, offset + 16384));
+          offset += 16384;
+          if (offset === bytes.length) controller.close();
+        },
+      });
+      assert.equal(await store.putStream(hash, stream, { size: bytes.length }), hash);
+      assert.ok((starts[0] ?? bytes.length) < bytes.length);
+      assert.deepEqual(starts.slice(1), [bytes.length, bytes.length]);
+      for (const c of children) assert.deepEqual(await c.store.get(hash), bytes);
+    });
+
+    it(`reports the required fallback stores with write ${write}`, async () => {
+      const main = (await child()).store;
+      const copy = await child();
+      copy.fault.on = ({ operation }) => (operation === "put" ? "forbidden" : undefined);
+      await assert.rejects(copy.store.put(enc("probe")), kindOf("forbidden"));
+      const store = await combine([main, copy.store], { write });
+      assert.equal(
+        (await store.describe()).operations.put.state,
+        write === "all" ? "denied" : "allowed",
+      );
+      const bytes = enc("accepted");
+      const hash = sha(bytes);
+      const result = store.putStream(hash, new Blob([bytes]).stream(), { size: bytes.length });
+      if (write === "all") await assert.rejects(result, kindOf("forbidden"));
+      else assert.equal(await result, hash);
+      assert.equal(await main.has(hash), true);
+      assert.equal(await copy.store.has(hash), false);
+    });
+
     it(`passes the store suite with write ${write}`, async () => {
       const children = [await child(), await child()];
       const adapter = createFallbackAdapter({ stores: children.map((c) => c.store), write });
