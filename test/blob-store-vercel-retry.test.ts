@@ -194,10 +194,12 @@ for (const size of [MiB, 9 * MiB]) {
       const reason = new Error("cancel upload");
       const send = globalThis.fetch;
       let attempts = 0;
+      let requestSignal: AbortSignal | null | undefined;
       if (phase === "after 503") stub.knobs.uploadFailures.push(503);
       globalThis.fetch = async (input, init) => {
         if (init?.method !== "PUT") return send(input, init);
         attempts++;
+        requestSignal = init.signal;
         const response = send(input, init);
         if (phase === "after 503") assert.equal((await response).status, 503);
         stop.abort(reason);
@@ -208,6 +210,7 @@ for (const size of [MiB, 9 * MiB]) {
           store.putStream(blockHash(size), generatedStream(size), { size, signal: stop.signal }),
           (error) => error === reason,
         );
+        assert.equal(requestSignal?.aborted, true);
         assert.equal(attempts, 1);
         if (phase === "after 503") assert.equal(stub.stats.received, size);
         assert.deepEqual(stub.held(), []);
