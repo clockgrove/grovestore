@@ -1,3 +1,4 @@
+import { storeAddress } from "./blob-store-address.ts";
 import {
   type BlobStat,
   type ByteRange,
@@ -81,7 +82,7 @@ const isMarker = (object: R2ObjectInfo) => object.customMetadata?.[MARKER] === "
 const notFound = (hash: string) =>
   new StoreError("not_found", "The blob is not in the store", { details: { hash } });
 
-function parsePrefix(uri: URL): { prefix: string; shown: string } {
+function parseUri(uri: URL) {
   const shown = `r2://${uri.host}${uri.pathname}`;
   const bad = (message: string) =>
     new StoreError("invalid_input", message, { details: { uri: shown } });
@@ -90,13 +91,8 @@ function parsePrefix(uri: URL): { prefix: string; shown: string } {
   }
   if (uri.hash !== "" || uri.href.includes("#")) throw bad("An r2 store URI takes no fragment");
   if (uri.host === "") throw bad("An r2 store URI names a label: r2://<bucket>/<prefix>");
-  const segments = uri.pathname.split("/");
-  let first = 0;
-  let last = segments.length;
-  while (first < last && segments[first] === "") first++;
-  while (last > first && segments[last - 1] === "") last--;
   try {
-    return { prefix: segments.slice(first, last).map(decodeURIComponent).join("/"), shown };
+    return { ...storeAddress(uri), shown };
   } catch {
     throw bad("An r2 store URI's prefix is not valid percent-encoding");
   }
@@ -109,9 +105,8 @@ const identityOf = (object: R2ObjectInfo): WriteIdentity => ({
 });
 
 function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
-  const { prefix, shown } = parsePrefix(uri);
-  const keyOf = (hash: string) => (prefix === "" ? `sha256/${hash}` : `${prefix}/sha256/${hash}`);
-  const listPrefix = prefix === "" ? "sha256/" : `${prefix}/sha256/`;
+  const { blobRoot: listPrefix, metadataRoot: recordRoot, shown } = parseUri(uri);
+  const keyOf = (hash: string) => listPrefix + hash;
 
   async function call<T>(
     operation: string,
@@ -251,7 +246,6 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
     return true;
   }
 
-  const recordRoot = prefix === "" ? "metadata/" : `${prefix}/metadata/`;
   const records: RecordStore = {
     maxKeyLength: MAX_KEY_BYTES - new TextEncoder().encode(recordRoot).length,
     async put(key, bytes, { signal } = {}) {

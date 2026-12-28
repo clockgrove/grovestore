@@ -25,6 +25,9 @@ interface Held {
 const notFound = (hash: string) =>
   new StoreError("not_found", "The blob is not in the store", { details: { hash } });
 
+// Buffer.slice() shares storage. Keep plain Uint8Arrays so every read can safely slice.
+const copyBytes = (bytes: Uint8Array) => new Uint8Array(bytes);
+
 function openMemory(): StoreBackend {
   const blobs = new Map<string, Held>();
   let generation = 0;
@@ -49,7 +52,7 @@ function openMemory(): StoreBackend {
     async put(key, bytes, options) {
       options?.signal?.throwIfAborted();
       if (!recordMap.has(key)) sortedKeys = undefined;
-      recordMap.set(key, bytes.slice());
+      recordMap.set(key, copyBytes(bytes));
     },
     async get(key, options) {
       options?.signal?.throwIfAborted();
@@ -126,7 +129,7 @@ function openMemory(): StoreBackend {
     },
     async sendPart(hash, id, part, options) {
       options?.signal?.throwIfAborted();
-      upload(hash, id).set(part.number, part.bytes.slice());
+      upload(hash, id).set(part.number, copyBytes(part.bytes));
     },
     async complete(hash, id, all, options) {
       options?.signal?.throwIfAborted();
@@ -137,7 +140,7 @@ function openMemory(): StoreBackend {
       }
       const present = blobs.has(hash);
       if (!present || options?.refresh) {
-        commit(hash, new Uint8Array(Buffer.concat(chunks as Uint8Array[])));
+        commit(hash, copyBytes(Buffer.concat(chunks as Uint8Array[])));
       }
       uploads.delete(`${hash}:${id}`);
       if (present && !options?.refresh) return "held";
@@ -179,7 +182,7 @@ function openMemory(): StoreBackend {
     },
     async put(hash, bytes, options) {
       options?.signal?.throwIfAborted();
-      commit(hash, bytes.slice());
+      commit(hash, copyBytes(bytes));
     },
     async putStream(hash, source, options) {
       const signal = options.signal;

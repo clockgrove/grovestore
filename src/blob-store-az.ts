@@ -1,3 +1,4 @@
+import { storeAddress } from "./blob-store-address.ts";
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
@@ -83,12 +84,15 @@ function checkEndpoint(endpoint: string) {
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 function parseUri(uri: URL) {
-  const account = uri.hostname;
-  const path = uri.pathname;
-  let end = path.length;
-  while (end > 1 && path[end - 1] === "/") end--;
-  const [container, ...prefix] = path.slice(1, end).split("/");
+  let address: ReturnType<typeof storeAddress>;
+  try {
+    address = storeAddress(uri);
+  } catch {
+    throw new StoreError("invalid_input", "Invalid az prefix encoding");
+  }
+  const { account, bucket: container, blobRoot, metadataRoot } = address;
   if (
+    !account ||
     !/^[a-z0-9]{3,24}$/.test(account) ||
     !container ||
     !/^[a-z0-9](?:[a-z0-9-]{1,61})[a-z0-9]$/.test(container) ||
@@ -115,17 +119,7 @@ function parseUri(uri: URL) {
   const cacheControl = cacheControlOption === null ? undefined : IMMUTABLE_CACHE_CONTROL;
   const endpoint = uri.searchParams.get("endpoint") ?? undefined;
   if (endpoint !== undefined) checkEndpoint(endpoint);
-  try {
-    return {
-      account,
-      container,
-      endpoint,
-      cacheControl,
-      prefix: [...prefix.map(decodeURIComponent), "sha256"].join("/"),
-    };
-  } catch {
-    throw new StoreError("invalid_input", "Invalid az prefix encoding");
-  }
+  return { account, container, endpoint, cacheControl, blobRoot, metadataRoot };
 }
 
 const IDLE_CODE = "IDLE_TIMEOUT";
@@ -150,7 +144,14 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
   return {
     scheme: "az",
     async open(uri, context) {
-      const { account, container, prefix, endpoint: named, cacheControl } = parseUri(uri);
+      const {
+        account,
+        container,
+        blobRoot,
+        metadataRoot,
+        endpoint: named,
+        cacheControl,
+      } = parseUri(uri);
       const sdk = await import("@azure/storage-blob").catch(missing(SDK_PACKAGES.az.base[0]));
       const store = uri.href;
       const accepts: ("accountKey" | "sas" | "identity")[] = ["accountKey", "sas", "identity"];
@@ -311,8 +312,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
       }
       if (expiry !== undefined && !Number.isFinite(expiry)) throw invalid();
       checkExpiry("open");
-      const blob = (hash: string) => client.getBlockBlobClient(`${prefix}/${hash}`);
-      const metadataRoot = `${prefix.slice(0, -"sha256".length)}metadata/`;
+      const blob = (hash: string) => client.getBlockBlobClient(blobRoot + hash);
       const recordBlob = (key: string) => client.getBlockBlobClient(`${metadataRoot}${key}`);
       function mapError(operation: string, signal: AbortSignal | undefined, error: unknown): never {
         if (signal?.aborted) throw signal.reason;
@@ -370,7 +370,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
         return { modifiedAt, etag };
       };
       async function* blobs(signal: AbortSignal | undefined, after?: string) {
-        const names = `${prefix}/`;
+        const names = blobRoot;
         signal?.throwIfAborted();
         const pages = client
           .listBlobsFlat({
@@ -680,7 +680,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           const expiresOn = new Date(now + granted * 1000);
           const values = {
             containerName: container,
-            blobName: `${prefix}/${hash}`,
+            blobName: blobRoot + hash,
             permissions: sdk.BlobSASPermissions.parse("r"),
             expiresOn,
             ...(contentType === undefined ? {} : { contentType }),
@@ -833,8 +833,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
               const { value } = await pages[Symbol.asyncIterator]().next();
               const items = [];
               for (const item of value?.segment.blobItems ?? []) {
-                if (item.name.startsWith(`${prefix}/`) || item.name.startsWith(metadataRoot))
-                  continue;
+                if (item.name.startsWith(blobRoot) || item.name.startsWith(metadataRoot)) continue;
                 items.push({
                   key: item.name,
                   size: item.properties.contentLength ?? 0,

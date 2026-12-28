@@ -1,3 +1,4 @@
+import { storeAddress } from "./blob-store-address.ts";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type {
@@ -130,9 +131,7 @@ async function loadSdk(): Promise<Sdk> {
   }
 }
 
-interface Config {
-  bucket: string;
-  prefix: string;
+interface Config extends ReturnType<typeof storeAddress> {
   endpoint: string | undefined;
   region: string;
   forcePathStyle: boolean | undefined;
@@ -185,21 +184,14 @@ function parseUri(uri: URL): Config {
     throw bad("The cacheControl option is immutable");
   }
   const region = uri.searchParams.get("region") || (endpoint ? "auto" : "us-east-1");
-  // The URL keeps its path percent-encoded; object keys take the decoded segments.
-  const segments = uri.pathname.split("/");
-  let first = 0;
-  let last = segments.length;
-  while (first < last && segments[first] === "") first++;
-  while (last > first && segments[last - 1] === "") last--;
-  let prefix: string;
+  let address: ReturnType<typeof storeAddress>;
   try {
-    prefix = segments.slice(first, last).map(decodeURIComponent).join("/");
+    address = storeAddress(uri);
   } catch {
     throw bad("An s3 store URI's prefix is not valid percent-encoding");
   }
   return {
-    bucket: uri.host,
-    prefix,
+    ...address,
     endpoint,
     region,
     forcePathStyle: style === null ? undefined : style === "true",
@@ -321,7 +313,7 @@ async function openBackend(
     partBytes: COPY_PART_BYTES,
   },
 ): Promise<StoreBackend> {
-  const { bucket, prefix, shown } = config;
+  const { bucket, blobRoot: listPrefix, metadataRoot: metadataPrefix, shown } = config;
   const accepts: CredentialKind[] = ["key", "profile", "identity"];
   const ask = async (operation: string) => {
     const answer = await context.credential({ accepts, operations: OPERATIONS });
@@ -427,7 +419,6 @@ async function openBackend(
       : {}),
   });
 
-  const listPrefix = prefix === "" ? "sha256/" : `${prefix}/sha256/`;
   const keyOf = (hash: string) => listPrefix + hash;
 
   if (config.conditionalWrites) {
@@ -1233,7 +1224,6 @@ async function openBackend(
     abandon: (hash, id, { signal } = {}) => abortUpload(hash, id, signal),
   };
 
-  const metadataPrefix = prefix === "" ? "metadata/" : `${prefix}/metadata/`;
   const records: RecordStore = {
     maxKeyLength: 1024 - new TextEncoder().encode(metadataPrefix).byteLength,
     async put(key, bytes, { signal } = {}) {

@@ -1,3 +1,4 @@
+import { storeAddress } from "./blob-store-address.ts";
 import { decode, invalid } from "./blob-store-files-names.ts";
 
 /** What happened to the object: it was written, or it was deleted. */
@@ -37,17 +38,12 @@ interface Change {
   size?: number;
 }
 
-interface Target {
-  scheme: string;
-  bucket: string;
-  account?: string;
-  prefix: string;
-}
+type Target = ReturnType<typeof storeAddress>;
 
 type Obj = Record<string, unknown>;
 
-const HASH_KEY = /^sha256\/([0-9a-f]{64})$/;
-const NAME_KEY = /^metadata\/names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
+const HASH_KEY = /^([0-9a-f]{64})$/;
+const NAME_KEY = /^names\/(.+)\/@\/([0-9a-z]{9}-[0-9a-z]{16})$/;
 const MAX_DEPTH = 8;
 
 const malformed = (message: string) => invalid(message, "malformed_notification");
@@ -92,28 +88,19 @@ function json(text: string, where: string): unknown {
 }
 
 function parseStore(uri: unknown): Target {
-  const match = typeof uri === "string" ? /^([a-z0-9]+):\/\/([^/?#]*)([^?#]*)/.exec(uri) : null;
-  if (!match) throw invalid("The store URI cannot be read", "bad_store");
-  const scheme = match[1] as string;
-  if (!["s3", "r2", "gs", "az"].includes(scheme))
-    throw invalid(`Events are not read for a ${scheme} store`, "bad_store");
-  let segments: string[];
+  let target: Target;
   try {
-    segments = (match[3] as string)
-      .split("/")
-      .filter((part) => part !== "")
-      .map(decodeURIComponent);
+    if (typeof uri !== "string") throw new TypeError();
+    target = storeAddress(new URL(uri));
   } catch {
     throw invalid("The store URI cannot be read", "bad_store");
   }
-  const host = match[2] as string;
-  if (host === "") throw invalid("The store URI names no bucket", "bad_store");
-  if (scheme === "az") {
-    const [container, ...rest] = segments;
-    if (!container) throw invalid("An az store URI names an account and a container", "bad_store");
-    return { scheme, bucket: container, account: host.toLowerCase(), prefix: rest.join("/") };
-  }
-  return { scheme, bucket: host, prefix: segments.join("/") };
+  if (!["s3", "r2", "gs", "az"].includes(target.scheme))
+    throw invalid(`Events are not read for a ${target.scheme} store`, "bad_store");
+  if (target.scheme === "az" && (!target.account || !target.bucket))
+    throw invalid("An az store URI names an account and a container", "bad_store");
+  if (!target.bucket) throw invalid("The store URI names no bucket", "bad_store");
+  return target;
 }
 
 function s3Record(record: Obj): Change[] {
@@ -262,7 +249,7 @@ function gcs(message: Obj): Change[] {
   ];
 }
 
-const AZ_SUBJECT = /^\/blobServices\/default\/containers\/([^/]+)\/blobs\/(.+)$/;
+const AZ_SUBJECT = /^\/blobServices\/default\/containers\/([^/]+)\/blobs\/(.+)$/s;
 
 function azure(o: Obj, type: string, timeValue: unknown, origin: unknown): Change[] {
   const where = "An Event Grid event";
@@ -367,15 +354,13 @@ function classify(change: Change, target: Target): StoreEvent | undefined {
   if (!sources[target.scheme]?.includes(change.source)) return undefined;
   if (change.bucket !== target.bucket) return undefined;
   if (target.account && change.account && change.account !== target.account) return undefined;
-  let rest = change.key;
-  if (target.prefix) {
-    if (!rest.startsWith(`${target.prefix}/`)) return undefined;
-    rest = rest.slice(target.prefix.length + 1);
-  }
   const base = { id: change.id, action: change.action, source: change.source, time: change.time };
-  const hash = HASH_KEY.exec(rest)?.[1];
+  const hash = change.key.startsWith(target.blobRoot)
+    ? HASH_KEY.exec(change.key.slice(target.blobRoot.length))?.[1]
+    : undefined;
   if (hash) return { ...base, hash, ...(change.size === undefined ? {} : { size: change.size }) };
-  const named = NAME_KEY.exec(rest);
+  if (!change.key.startsWith(target.metadataRoot)) return undefined;
+  const named = NAME_KEY.exec(change.key.slice(target.metadataRoot.length));
   if (named) {
     const name = decode(named[1] as string);
     if (name !== undefined) return { ...base, name };
