@@ -17,6 +17,7 @@ const writer = `
   const rename = fsp.rename;
   fsp.rename = async (from, to) => {
     if (when === "after") await rename(from, to);
+    if (process.platform === "win32") process.exit(42);
     process.kill(process.pid, "SIGKILL");
   };
   if (method === "put") await store.put(body);
@@ -25,7 +26,7 @@ const writer = `
 
 for (const method of ["put", "import"]) {
   for (const when of ["before", "after"]) {
-    test(`put and import can retry a ${method} killed ${when} rename`, async (t) => {
+    test(`put and import succeed after killing ${method} ${when} rename`, async (t) => {
       for (const retry of ["put", "import"]) {
         const dir = await tempDir("killed");
         t.after(() => cleanup(dir));
@@ -38,7 +39,8 @@ for (const method of ["put", "import"]) {
           ["--input-type=module", "-e", writer, uri, method, when, body],
           { encoding: "utf8" },
         );
-        assert.equal(child.signal, "SIGKILL", child.stderr);
+        if (process.platform === "win32") assert.equal(child.status, 42, child.stderr);
+        else assert.equal(child.signal, "SIGKILL", child.stderr);
         const store = await openBlobStore(uri);
         assert.equal(await store.has(hash), when === "after");
         if (retry === "put") assert.equal(await store.put(body), hash);

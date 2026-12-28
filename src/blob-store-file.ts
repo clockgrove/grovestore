@@ -318,10 +318,10 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         timer.unref();
         try {
           await write(temp);
+          await publish(temp, hash, signal);
         } finally {
           clearInterval(timer);
         }
-        await publish(temp, hash, signal);
       }
       await syncFolder(dir);
       return held;
