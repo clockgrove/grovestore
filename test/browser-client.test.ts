@@ -87,6 +87,36 @@ describe("file client", () => {
     assert.equal(await client.remove("a.txt"), 1);
   });
 
+  it("refuses dot parts before upload, link, download or remove sends a request", async () => {
+    const { client, calls } = await setup();
+    for (const name of [".", "..", "./report", "draft/../report", "draft/./report", "draft/.."]) {
+      for (const run of [
+        () => client.upload(file(), { name, reuse: false }),
+        () => client.upload(file(text, name)),
+        () => client.download(name),
+        () => client.remove(name),
+      ]) {
+        const error = await failure(run());
+        assert.equal(error.kind, "invalid_input");
+        assert.equal(error.message, "A name may not climb");
+        assert.deepEqual(error.details, { reason: "climbs" });
+        assert.deepEqual(calls, []);
+      }
+    }
+  });
+
+  it("preserves literal dots and percent escapes in accepted names", async () => {
+    const { client } = await setup();
+    const name = ".draft/.../%2e%2e/report..txt";
+    const uploaded = await client.upload(file(), { name, reuse: false });
+    assert.equal(uploaded.entry.name, name);
+    const linked = await client.upload(file(), { name });
+    assert.equal(linked.skipped, true);
+    assert.equal(linked.entry.name, name);
+    assert.equal(await (await client.download(name)).blob.text(), text);
+    assert.equal(await client.remove(name), 2);
+  });
+
   it("skips the upload when the server holds the bytes", async () => {
     const { client, calls } = await setup();
     await client.upload(file());

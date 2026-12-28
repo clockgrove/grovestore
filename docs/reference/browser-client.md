@@ -28,6 +28,8 @@
 
 ## Errors
 
+Before sending a request, `upload` (including stored-byte reuse), `download` and `remove` reject a name with a `.` or `..` part as `invalid_input` with `details.reason` set to `climbs`. An empty part gives `empty`. Dots within a part, as in `.config/report.txt`, are literal.
+
 Every failure is a `StoreError` (also exported, with `isStoreError` and `STORE_ERROR_KINDS`). An error answer takes the server's `kind` and carries `details.status` and, when the server gave one, `details.reason`. A server `internal` answer is not a `StoreErrorKind`, so it becomes `unavailable` with `details.kind: "internal"`. An answer without a readable error body takes its kind from the status: 404 `not_found`, 401 `unauthenticated`, 403 `forbidden`, other 4xx `invalid_input`, the rest `unavailable`. A network failure is `unavailable`. An abort rejects with the signal's reason.
 
 ## Framework entry points
