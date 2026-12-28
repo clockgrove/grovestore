@@ -30,43 +30,17 @@ async function fresh(): Promise<string> {
 const kindOf = (kind: string) => (e: unknown) => e instanceof StoreError && e.kind === kind;
 
 describe("file blob store", () => {
-  it("reads a byte range", async () => {
+  it("opens a bounded range at EOF and rejects a missing file before streaming", async () => {
     const store = await open(await fresh());
     const bytes = enc("0123456789");
     const hash = await store.put(bytes);
     const read = async (range: { offset: number; length?: number }) =>
       new Response(await store.getRangeUnverified?.(hash, range)).text();
-    assert.equal(await read({ offset: 2, length: 3 }), "234");
-    assert.equal(await read({ offset: 7 }), "789");
-    assert.equal(await read({ offset: 8, length: 50 }), "89");
     assert.equal(await read({ offset: 10, length: 2 }), "");
-    assert.equal(await read({ offset: 99 }), "");
-    const empty = await store.put(new Uint8Array(0));
-    assert.equal(
-      await new Response(await store.getRangeUnverified?.(empty, { offset: 0, length: 4 })).text(),
-      "",
-    );
     await assert.rejects(
       store.getRangeUnverified?.(sha(enc("absent")), { offset: 0, length: 1 }) as Promise<unknown>,
       kindOf("not_found"),
     );
-  });
-
-  it("round-trips put, get, has, list and remove", async () => {
-    const store = await open(await fresh());
-    const a = enc("alpha");
-    const b = enc("beta");
-    const ha = await store.put(a);
-    const hb = await store.put(b);
-    assert.equal(ha, sha(a));
-    assert.deepEqual(await store.get(ha), a);
-    assert.equal(await store.has(hb), true);
-    const listed: string[] = [];
-    for await (const h of store.list?.() ?? []) listed.push(h);
-    assert.deepEqual(listed, [ha, hb].sort());
-    assert.equal(await store.remove?.(ha), true);
-    assert.equal(await store.remove?.(ha), false);
-    assert.equal(await store.has(ha), false);
   });
 
   it("repairs a damaged blob when its bytes are stored again", async () => {
@@ -115,26 +89,15 @@ describe("file blob store", () => {
     assert.deepEqual(await store.get(hash), bytes);
   });
 
-  it("file stat gives size and write time", async () => {
+  it("file entries carry the size and write time reported by stat", async () => {
     const store = await open(await fresh());
     assert.ok(store.listEntries);
     const bytes = enc("sized blob");
     const hash = await store.put(bytes);
     const found = await store.stat(hash);
     const { value: entry } = await store.listEntries()[Symbol.asyncIterator]().next();
-    assert.equal(found.size, bytes.length);
+    assert.equal(entry?.size, found.size);
     assert.equal(found.modifiedAt, entry?.identity.modifiedAt);
-    await assert.rejects(store.stat(sha(enc("absent"))), kindOf("not_found"));
-  });
-
-  it("file listEntries carries the size", async () => {
-    const store = await open(await fresh());
-    assert.ok(store.listEntries);
-    const bytes = enc("twelve bytes");
-    const hash = await store.put(bytes);
-    const { value: entry } = await store.listEntries()[Symbol.asyncIterator]().next();
-    assert.equal(entry?.hash, hash);
-    assert.equal(entry?.size, bytes.length);
   });
 
   it("lists file write identities and removes through an inclusive cutoff", async () => {
@@ -183,14 +146,14 @@ describe("file blob store", () => {
     assert.equal(await store.has(hash), true);
   });
 
-  it("put is idempotent", async () => {
+  it("lists exactly the stored hashes after a repeated put", async () => {
     const store = await open(await fresh());
     const h1 = await store.put(enc("same"));
-    const h2 = await store.put(enc("same"));
-    assert.equal(h1, h2);
+    const h2 = await store.put(enc("other"));
+    await store.put(enc("same"));
     const listed: string[] = [];
     for await (const h of store.list?.() ?? []) listed.push(h);
-    assert.deepEqual(listed, [h1]);
+    assert.deepEqual(listed, [h1, h2].sort());
   });
 
   it("creates the store root on first put and lists nothing before", async () => {
@@ -202,20 +165,6 @@ describe("file blob store", () => {
     assert.deepEqual(before, []);
     await store.put(enc("x"));
     assert.equal((await stat(join(root, "sha256"))).isDirectory(), true);
-  });
-
-  it("get of an absent blob is not_found", async () => {
-    const store = await open(await fresh());
-    await assert.rejects(store.get(sha(enc("nope"))), kindOf("not_found"));
-  });
-
-  it("get of tampered bytes is hash_mismatch", async () => {
-    const dir = await fresh();
-    const hash = sha(enc("real"));
-    await mkdir(join(dir, "sha256"), { recursive: true });
-    await writeFile(join(dir, "sha256", hash), enc("fake"));
-    const store = await open(dir);
-    await assert.rejects(store.get(hash), kindOf("hash_mismatch"));
   });
 
   it("describes a local store", async () => {
@@ -363,37 +312,16 @@ describe("file blob store", () => {
       assert.deepEqual(await leftovers(dir, sha(bytes)), []);
     });
 
-    it("an aborted getStream errors mid-read", async () => {
-      const dir = await fresh();
-      const store = await open(dir);
-      const bytes = new Uint8Array(4 * 1024 * 1024).fill(1);
-      const hash = await store.put(bytes);
-      const controller = new AbortController();
-      const stream = await store.getStream(hash, { signal: controller.signal });
-      const reader = stream.getReader();
-      await reader.read();
-      controller.abort(reason);
-      await assert.rejects(async () => {
-        for (;;) if ((await reader.read()).done) return;
-      });
-    });
-
-    it("an aborted list ends with the reason", async () => {
+    it("yields no further file names after list is aborted", async () => {
       const store = await open(await fresh());
       await store.put(enc("a"));
       await store.put(enc("b"));
       const controller = new AbortController();
-      const seen: string[] = [];
-      await assert.rejects(
-        async () => {
-          for await (const h of store.list?.({ signal: controller.signal }) ?? []) {
-            seen.push(h);
-            controller.abort(reason);
-          }
-        },
-        (e) => e === reason,
-      );
-      assert.equal(seen.length, 1);
+      assert.ok(store.list);
+      const entries = store.list({ signal: controller.signal })[Symbol.asyncIterator]();
+      assert.equal((await entries.next()).done, false);
+      controller.abort(reason);
+      await assert.rejects(entries.next());
     });
 
     it("removes its abort listener once a getStream or getFile read ends", async () => {

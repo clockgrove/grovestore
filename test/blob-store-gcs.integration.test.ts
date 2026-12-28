@@ -1,5 +1,6 @@
+import { uploadBytes as resumeData, pausedToken } from "./helpers/store-fixture.ts";
+import { sha256Hex as sha256Of } from "../src/sha256.ts";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -110,14 +111,6 @@ test("an erased file is gone by hash, by id and through a link shared before, on
   await assertEraseLeavesNothing(await openStore("erase"));
 });
 
-function resumeData(length: number, seed: number): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
-
-const sha256Of = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
 test("a paused resumable upload continues from its stored parts, then a changed file is refused and abandoned, on Google Cloud Storage", {
   skip,
 }, async () => {
@@ -133,17 +126,8 @@ test("a paused resumable upload continues from its stored parts, then a changed 
       if (response.ok && String(input).includes("/upload/")) controller.abort(new Error("paused"));
       return response;
     };
-    let token = "";
-    await assert.rejects(
-      (await openStore("resume", send)).putFile(path, {
-        partSize: PART,
-        signal: controller.signal,
-        onResumeToken: (value) => {
-          token = value;
-        },
-      }),
-      /paused/,
-    );
+
+    const token = await pausedToken(await openStore("resume", send), path, PART, controller.signal);
     assert.ok((await storedParts()).length >= 1);
     JSON.parse(token);
     assert.doesNotMatch(token, /PRIVATE KEY|Bearer|access_token/i);

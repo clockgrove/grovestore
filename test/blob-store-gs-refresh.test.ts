@@ -1,27 +1,12 @@
+import { googleAccount, googleSource } from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { type BlobStore, openBlobStore } from "../src/blob-store.ts";
 import { sha256Hex } from "../src/sha256.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 
 const uri = "gs://my-bucket/pre";
-const serviceAccount = {
-  kind: "serviceAccount" as const,
-  projectId: "gs-tests",
-  clientEmail: "test@example.invalid",
-  privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-    .privateKey.export({ format: "pem", type: "pkcs8" })
-    .toString(),
-};
-const credentialSources = [
-  {
-    name: "gs",
-    async resolve() {
-      return serviceAccount;
-    },
-  },
-];
+const credentialSources = [googleSource(googleAccount())];
 const planted = {
   contentType: "text/plain",
   storageClass: "NEARLINE",

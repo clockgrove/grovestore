@@ -1,5 +1,6 @@
+import { uploadBytes as data } from "./helpers/store-fixture.ts";
+import { sha256Hex as sha } from "../src/sha256.ts";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { test } from "node:test";
 import {
   type BlobStore,
@@ -30,14 +31,7 @@ const uriFor = (profile: S3Profile, option: string | undefined) => {
   return `s3://bucket/pre/fix${params.length ? `?${params.join("&")}` : ""}`;
 };
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const objectKey = (hash: string) => `pre/fix/sha256/${hash}`;
-
-function data(length: number, seed: number): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
 
 const stream = (bytes: Uint8Array) => new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
 

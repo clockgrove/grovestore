@@ -1,26 +1,11 @@
+import { googleAccount, googleSource } from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 import { openBlobStore } from "../src/blob-store.ts";
 import { sha256Hex } from "../src/sha256.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 
-const serviceAccount = {
-  kind: "serviceAccount" as const,
-  projectId: "gs-tests",
-  clientEmail: "test@example.invalid",
-  privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-    .privateKey.export({ format: "pem", type: "pkcs8" })
-    .toString(),
-};
-const credentialSources = [
-  {
-    name: "gs",
-    async resolve() {
-      return serviceAccount;
-    },
-  },
-];
+const credentialSources = [googleSource(googleAccount())];
 
 test("gs sends every upload request and the read through the caller's fetch", async (t) => {
   const { adapter, stats, endpoint } = await gsStub(t);

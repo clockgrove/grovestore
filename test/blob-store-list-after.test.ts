@@ -1,6 +1,6 @@
+import { googleAccount } from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { generateKeyPairSync } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import {
   type BlobStore,
@@ -80,14 +80,7 @@ const adapters: Record<string, (t: TestContext) => Promise<Opened>> = {
   async gs(t) {
     const stub = await gsStub(t);
     stub.knobs.pageSize = 2;
-    const account = {
-      kind: "serviceAccount" as const,
-      projectId: "gs-tests",
-      clientEmail: "test@example.invalid",
-      privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-        .privateKey.export({ format: "pem", type: "pkcs8" })
-        .toString(),
-    };
+    const account = googleAccount();
     stub.knobs.publicKeys.set(
       account.clientEmail,
       (await import("node:crypto"))

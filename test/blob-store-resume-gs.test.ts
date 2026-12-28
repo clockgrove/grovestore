@@ -1,5 +1,10 @@
+import {
+  uploadBytes as data,
+  googleAccount,
+  googleSource,
+  pausedToken,
+} from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,29 +14,8 @@ import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 
 const uri = "gs://my-bucket/pre";
-const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
-  .privateKey.export({ format: "pem", type: "pkcs8" })
-  .toString();
-const credentialSources = [
-  {
-    name: "gs",
-    async resolve() {
-      return {
-        kind: "serviceAccount" as const,
-        projectId: "gs-tests",
-        clientEmail: "test@example.invalid",
-        privateKey,
-      };
-    },
-  },
-];
+const credentialSources = [googleSource(googleAccount())];
 const PART = 64 * 1024;
-
-function data(length: number, seed: number) {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
 
 async function setup(t: TestContext, bytes: Uint8Array) {
   const stub = await gsStub(t);
@@ -48,27 +32,16 @@ async function pause(
   path: string,
   stub: Awaited<ReturnType<typeof gsStub>>,
 ) {
-  let token = "";
   const controller = new AbortController();
   const before = stub.knobs.partUploads.length;
   const timer = setInterval(() => {
     if (stub.knobs.partUploads.length > before) controller.abort(new Error("paused"));
   }, 1);
   try {
-    await assert.rejects(
-      store.putFile(path, {
-        partSize: PART,
-        signal: controller.signal,
-        onResumeToken: (value) => {
-          token = value;
-        },
-      }),
-      /paused/,
-    );
+    return await pausedToken(store, path, PART, controller.signal);
   } finally {
     clearInterval(timer);
   }
-  return token;
 }
 
 test("gs resumes an upload from a token in a new store", async (t) => {

@@ -1,5 +1,6 @@
+import { uploadBytes as data, googleAccount } from "./helpers/store-fixture.ts";
+import { sha256Hex as sha } from "../src/sha256.ts";
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync } from "node:crypto";
 import { appendFile, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it, type TestContext } from "node:test";
@@ -23,8 +24,6 @@ import { blockHash, CEILING, generatedStream, MiB, SIZES } from "./helpers/memor
 const dirs: string[] = [];
 after(() => cleanup(...dirs));
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
 async function fresh(): Promise<string> {
   const dir = await tempDir("blob-put-source-");
   dirs.push(dir);
@@ -35,12 +34,6 @@ async function open(dir: string): Promise<BlobStore> {
   return new StoreRegistry({ builtIns: false })
     .registerAdapter(fileAdapter)
     .open(pathToFileURL(dir).href);
-}
-
-function data(length: number, seed = 1): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
 }
 
 function chunked(bytes: Uint8Array, chunk: number): ReadableStream<Uint8Array> {
@@ -151,14 +144,7 @@ describe("put of a stream", () => {
     );
 
     const gs = await gsStub(t);
-    const account: CredentialAnswer = {
-      kind: "serviceAccount",
-      projectId: "gs-tests",
-      clientEmail: "test@example.invalid",
-      privateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
-        .privateKey.export({ format: "pem", type: "pkcs8" })
-        .toString(),
-    };
+    const account: CredentialAnswer = googleAccount();
     await check(
       await openBlobStore("gs://my-bucket/pre", {
         adapters: [gs.adapter],

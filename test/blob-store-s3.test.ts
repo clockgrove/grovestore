@@ -1,5 +1,6 @@
+import { uploadBytes as data } from "./helpers/store-fixture.ts";
+import { sha256Hex as sha } from "../src/sha256.ts";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import * as nodeModule from "node:module";
@@ -29,14 +30,7 @@ const MIB = 1024 * 1024;
 const uriFor = (profile: S3Profile) =>
   profile === "aws" ? STORE : `${STORE}?endpoint=https://acct.r2.cloudflarestorage.com&region=auto`;
 
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const objectKey = (hash: string) => `pre/fix/sha256/${hash}`;
-
-function data(length: number, seed: number): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let i = 0; i < length; i++) out[i] = (i * 31 + seed * 7 + (i >> 8)) % 251;
-  return out;
-}
 
 const keySource = (
   answer: Partial<Extract<CredentialAnswer, { kind: "key" }>> = {},
