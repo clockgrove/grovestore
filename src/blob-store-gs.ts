@@ -857,37 +857,32 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           signal: options.signal,
           ...(options.refresh ? { refresh: true } : {}),
         };
-        try {
-          return await upload(hash, source, size);
-        } catch (error) {
-          if (
-            error instanceof IdentityFailure ||
-            !(error instanceof StoreError) ||
-            error.kind !== "expired"
-          )
-            throw error;
+        return renewing(options.signal, () => upload(hash, source, size));
+      }
+      /** Replay a repeatable write operation once if storage rejected the platform token. */
+      async function renewing<T>(
+        signal: AbortSignal | undefined,
+        run: () => Promise<T>,
+      ): Promise<T> {
+        for (let renewed = false; ; renewed = true) {
+          try {
+            return await run();
+          } catch (error) {
+            if (signal?.aborted) throw signal.reason;
+            const failure = fail("put", error);
+            if (
+              renewed ||
+              !session.client ||
+              failure instanceof IdentityFailure ||
+              failure.kind !== "expired"
+            )
+              throw failure;
+            session = await resolveIdentity("put");
+          }
         }
-        session = await resolveIdentity("put");
-        return upload(hash, source, size);
       }
       const PART_DIGITS = 5;
       const partsPrefix = (hash: string, id: string) => `${prefix}.parts/${hash}/${id}/`;
-      /** Runs a part call, resolving the platform identity again once when it expired, as put does. */
-      async function renewing<T>(run: () => Promise<T>): Promise<T> {
-        try {
-          return await run();
-        } catch (error) {
-          if (
-            error instanceof IdentityFailure ||
-            !(error instanceof StoreError) ||
-            error.kind !== "expired" ||
-            !session.client
-          )
-            throw error;
-        }
-        session = await resolveIdentity("put");
-        return run();
-      }
       async function partFiles(hash: string, id: string, signal: AbortSignal | undefined) {
         const found: { name: string; metadata: Record<string, unknown> }[] = [];
         let pageToken: string | undefined;
@@ -952,72 +947,52 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
           return Array.from({ length: 16 }, () => alphabet[randomInt(alphabet.length)]).join("");
         },
         async listParts(hash, id, { signal } = {}) {
-          try {
-            return (await renewing(() => partFiles(hash, id, signal))).map(
-              ({ name, metadata }): StoredPart => ({
-                number: Number(name.slice(name.lastIndexOf("/") + 1)),
-                size: Number(metadata.size),
-                ...(typeof metadata.md5Hash === "string"
-                  ? { md5: Buffer.from(metadata.md5Hash, "base64").toString("hex") }
-                  : {}),
-              }),
-            );
-          } catch (error) {
-            if (signal?.aborted) throw signal.reason;
-            throw fail("put", error);
-          }
+          return (await renewing(signal, () => partFiles(hash, id, signal))).map(
+            ({ name, metadata }): StoredPart => ({
+              number: Number(name.slice(name.lastIndexOf("/") + 1)),
+              size: Number(metadata.size),
+              ...(typeof metadata.md5Hash === "string"
+                ? { md5: Buffer.from(metadata.md5Hash, "base64").toString("hex") }
+                : {}),
+            }),
+          );
         },
         async sendPart(hash, id, part, { signal } = {}) {
           const name = `${partsPrefix(hash, id)}${String(part.number).padStart(PART_DIGITS, "0")}`;
-          try {
-            await renewing(async () => {
-              checkExpiry("put");
-              await retrying(signal, () =>
-                scoped(signal, () =>
-                  session.bucket.file(name).save(Buffer.from(part.bytes), {
-                    resumable: false,
-                    validation: "md5",
-                    metadata: { contentType: "application/octet-stream" },
-                  }),
-                ),
-              );
-            });
-          } catch (error) {
-            if (signal?.aborted) throw signal.reason;
-            throw fail("put", error);
-          }
+          await renewing(signal, async () => {
+            checkExpiry("put");
+            await retrying(signal, () =>
+              scoped(signal, () =>
+                session.bucket.file(name).save(Buffer.from(part.bytes), {
+                  resumable: false,
+                  validation: "md5",
+                  metadata: { contentType: "application/octet-stream" },
+                }),
+              ),
+            );
+          });
         },
         async complete(hash, id, all, { signal, refresh } = {}) {
           let held: "held" | undefined;
-          try {
-            await renewing(async () => {
-              try {
-                await retrying(signal, () => composeParts(hash, id, all.length, signal));
-              } catch (error) {
-                const { status, reason } = gsFailure(error);
-                if (status !== 412 || reason !== "conditionNotMet") throw error;
-                held = "held";
-                if (refresh && !(await refreshHeld(hash, signal))) {
-                  held = undefined;
-                  await composeParts(hash, id, all.length, signal);
-                }
+          await renewing(signal, async () => {
+            try {
+              await retrying(signal, () => composeParts(hash, id, all.length, signal));
+            } catch (error) {
+              const { status, reason } = gsFailure(error);
+              if (status !== 412 || reason !== "conditionNotMet") throw error;
+              held = "held";
+              if (refresh && !(await refreshHeld(hash, signal))) {
+                held = undefined;
+                await composeParts(hash, id, all.length, signal);
               }
-            });
-          } catch (error) {
-            if (signal?.aborted) throw signal.reason;
-            throw fail("put", error);
-          }
+            }
+          });
           await removeParts(hash, id, AbortSignal.timeout(ABORT_SETTLE_MS)).catch(() => {});
           return held;
         },
         async abandon(hash, id, { signal } = {}) {
-          try {
-            await renewing(() => removeParts(hash, id, signal));
-            return true;
-          } catch (error) {
-            if (signal?.aborted) throw signal.reason;
-            throw fail("put", error);
-          }
+          await renewing(signal, () => removeParts(hash, id, signal));
+          return true;
         },
       };
       function shareFailure(error: unknown, signError: unknown) {
