@@ -174,6 +174,23 @@ for (const scheme of Object.keys(stores) as Scheme[]) {
   });
 }
 
+test("Azure account matching ignores case in the reader and webhook", async () => {
+  const store = "az://Account/container";
+  const event = notification("az", "sha256/" + hash);
+  const batch = [event, { ...event, topic: "/storageAccounts/other", id: "2" }];
+  const request = new Request("https://example.invalid/events", {
+    method: "POST",
+    body: JSON.stringify(batch),
+  });
+  const result = await receiveStoreEvents(request, { store });
+  for (const events of [readStoreEvents(batch, { store }), result.events]) {
+    assert.deepEqual(
+      events.map((e) => e.hash),
+      [hash],
+    );
+  }
+});
+
 test("Event Grid webhook reports writes after an empty Azure prefix part", async () => {
   const store = stores.az + "//a%E2%80%A8b";
   const key = "a\u2028b/sha256/" + hash;

@@ -10,7 +10,7 @@ export function storeAddress(uri: URL) {
   let bucket = uri.host;
   let account: string | undefined;
   if (scheme === "az") {
-    account = uri.hostname;
+    account = uri.hostname.toLowerCase();
     const separator = path.indexOf("/", 1);
     bucket = path.slice(1, separator < 0 ? end : separator);
     start = separator < 0 ? end : separator + 1;
