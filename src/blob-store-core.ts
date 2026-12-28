@@ -2697,10 +2697,19 @@ function wrapBackendAsStore(
   if (list) store.list = wrapList(list, (hash) => hash);
   if (listEntries) store.listEntries = wrapList(listEntries, (entry) => entry.hash);
   if (removeIf) {
-    const runRemoval = async (run: PreparedRemoval, signal?: AbortSignal) => {
+    // Route prepared deletes through the observed store method. Only the exact
+    // guard created here can use the lookup, and only on this store.
+    const prepared = new WeakMap<RemoveCondition, PreparedRemoval>();
+    store.removeIf = async (hash, condition, options) => {
+      const signal = options?.signal;
       throwIfAborted(signal);
+      checkHash(hash);
+      const guard = checkedCondition(condition);
+      const run = prepared.get(condition);
       try {
-        const result = await raceAbort(signal, () => guarded(() => run(signal)));
+        const result = await raceAbort(signal, () =>
+          guarded(() => (run ? run(signal) : removeIf.call(backend, hash, guard, { signal }))),
+        );
         // A kept result may have required only read access.
         if (result.status === "removed") learned.remove = { state: "allowed", learnedBy: "probe" };
         return result;
@@ -2712,15 +2721,6 @@ function wrapBackendAsStore(
         throw error;
       }
     };
-    store.removeIf = async (hash, condition, options) => {
-      throwIfAborted(options?.signal);
-      checkHash(hash);
-      const guard = checkedCondition(condition);
-      return runRemoval(
-        (signal) => removeIf.call(backend, hash, guard, { signal }),
-        options?.signal,
-      );
-    };
     if (prepareRemoval in backend) {
       const prepare = (backend as ListingRemovalBackend)[prepareRemoval];
       preparers.set(store, async (hash, condition, signal) => {
@@ -2728,7 +2728,8 @@ function wrapBackendAsStore(
         checkHash(hash);
         const guard = checkedCondition(condition);
         const run = await raceAbort(signal, () => guarded(() => prepare(hash, guard, signal)));
-        return (work) => runRemoval(run, work);
+        prepared.set(guard, run);
+        return (work) => store.removeIf!(hash, guard, { signal: work });
       });
     }
   }

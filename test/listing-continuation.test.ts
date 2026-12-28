@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
 import { openBlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
-import { originalsOf, recordsOf } from "../src/blob-store-core.ts";
+import { originalsOf, recordsOf, type StoreObserver } from "../src/blob-store-core.ts";
 import { openFiles } from "../src/blob-store-files.ts";
 import { createR2Adapter } from "../src/blob-store-r2.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
@@ -23,7 +23,7 @@ async function collect<T>(items: AsyncIterable<T>) {
 }
 
 // Change only the wire response. The SDK still parses the XML and sends follow-up requests.
-async function s3(edit: (xml: string) => string) {
+async function s3(edit: (xml: string) => string, observer?: StoreObserver) {
   const stub = createS3Stub("aws");
   stub.pageSize = 2;
   const handle = stub.handle.bind(stub);
@@ -36,7 +36,7 @@ async function s3(edit: (xml: string) => string) {
     return answer;
   };
   const adapter = createS3Adapter({ requestHandler: stub });
-  const store = await new StoreRegistry({ builtIns: false })
+  const store = await new StoreRegistry({ builtIns: false, observer })
     .registerAdapter(adapter)
     .registerCredentialSource({ name: "keys", resolve: credential })
     .open(uri);
@@ -210,3 +210,19 @@ for (const operation of ["sweep", "mirror"]) {
     assert.deepEqual([...stub.objects.keys()], before);
   });
 }
+
+test("valid pagination preserves conditional mirror deletes and their observer events", async () => {
+  const events: string[] = [];
+  const { store, stub } = await s3(
+    (xml) => xml,
+    (event) => {
+      if (event.operation === "removeIf") events.push(event.phase);
+    },
+  );
+  await store.put("extra");
+  const source = await openBlobStore("memory:");
+  await syncStores(source, store, { mirror: true, allowEmptySource: true });
+  assert.equal(stub.objects.size, 0);
+  assert.ok(stub.calls("DeleteObject")[0]?.headers["if-match"]);
+  assert.deepEqual(events, ["start", "end"]);
+});
