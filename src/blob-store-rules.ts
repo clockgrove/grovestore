@@ -2,6 +2,7 @@ import {
   type BlobHandle,
   type BlobStore,
   type CallOptions,
+  checkPutStream,
   INSPECT,
   type InspectedContent,
   type Inspector,
@@ -381,10 +382,9 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
     ): Promise<string> {
       if ((options as { [RULES_CHECKED]?: boolean } | undefined)?.[RULES_CHECKED])
         return store.putStream(hash, stream, options);
-      const size = options?.size;
-      if (typeof size === "number") set.checkClaim({ size });
-      if (!set.needsContent || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)
-        return store.putStream(hash, stream, options);
+      const { size } = checkPutStream(hash, stream, options);
+      set.checkClaim({ size });
+      if (!set.needsContent) return store.putStream(hash, stream, options);
       const mismatch = (actual?: string, actualSize?: number) =>
         new StoreError("hash_mismatch", "The bytes do not match the hash or size", {
           details: { hash, actual, actualSize },
