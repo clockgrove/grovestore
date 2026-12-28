@@ -26,6 +26,7 @@ import {
   collect,
   DEFAULT_IDLE_TIMEOUT_MS,
   drain,
+  REFRESH_HELD,
   StoreError,
 } from "./blob-store-core.ts";
 
@@ -628,13 +629,46 @@ async function openBackend(
   }
 
   /** Copies the held object onto itself with its attributes re-sent, which makes its write time current. False when it is gone. */
-  async function touch(hash: string, size: number, signal?: AbortSignal): Promise<boolean> {
+  async function touch(
+    hash: string,
+    size: number,
+    signal?: AbortSignal,
+    multipart = false,
+  ): Promise<boolean> {
     const key = keyOf(hash);
     try {
       const head = await client.send(new sdk.s3.HeadObjectCommand({ Bucket: bucket, Key: key }), {
         abortSignal: signal,
       });
       const length = head.ContentLength ?? size;
+      const source = `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`;
+      const attributes = {
+        ...(head.ContentType !== undefined ? { ContentType: head.ContentType } : {}),
+        ...(head.CacheControl !== undefined ? { CacheControl: head.CacheControl } : {}),
+        ...(head.ContentDisposition !== undefined
+          ? { ContentDisposition: head.ContentDisposition }
+          : {}),
+        ...(head.ContentEncoding !== undefined ? { ContentEncoding: head.ContentEncoding } : {}),
+        ...(head.ContentLanguage !== undefined ? { ContentLanguage: head.ContentLanguage } : {}),
+        ...(head.Metadata !== undefined ? { Metadata: head.Metadata } : {}),
+        ...(head.StorageClass !== undefined ? { StorageClass: head.StorageClass } : {}),
+        ...(head.ServerSideEncryption !== undefined
+          ? { ServerSideEncryption: head.ServerSideEncryption }
+          : {}),
+        ...(head.SSEKMSKeyId !== undefined ? { SSEKMSKeyId: head.SSEKMSKeyId } : {}),
+        ...(head.BucketKeyEnabled !== undefined ? { BucketKeyEnabled: head.BucketKeyEnabled } : {}),
+      };
+      if (multipart && length > copyLimits.maxBytes) {
+        const ifMatch = { CopySourceIfMatch: writeIdentity(head, "put").etag };
+        try {
+          await copyInParts(source, ifMatch, hash, length, signal, attributes);
+        } catch (error) {
+          // A competing rewrite renewed the blob, unless deletion has since won.
+          if (!signal?.aborted && statusOf(error) === 412) return exists(hash, "put", signal);
+          throw error;
+        }
+        return true;
+      }
       if (length > COPY_MAX_BYTES) {
         throw new StoreError(
           "unsupported",
@@ -646,24 +680,9 @@ async function openBackend(
         new sdk.s3.CopyObjectCommand({
           Bucket: bucket,
           Key: key,
-          CopySource: `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`,
+          CopySource: source,
           MetadataDirective: "REPLACE",
-          ...(head.ContentType !== undefined ? { ContentType: head.ContentType } : {}),
-          ...(head.CacheControl !== undefined ? { CacheControl: head.CacheControl } : {}),
-          ...(head.ContentDisposition !== undefined
-            ? { ContentDisposition: head.ContentDisposition }
-            : {}),
-          ...(head.ContentEncoding !== undefined ? { ContentEncoding: head.ContentEncoding } : {}),
-          ...(head.ContentLanguage !== undefined ? { ContentLanguage: head.ContentLanguage } : {}),
-          ...(head.Metadata !== undefined ? { Metadata: head.Metadata } : {}),
-          ...(head.StorageClass !== undefined ? { StorageClass: head.StorageClass } : {}),
-          ...(head.ServerSideEncryption !== undefined
-            ? { ServerSideEncryption: head.ServerSideEncryption }
-            : {}),
-          ...(head.SSEKMSKeyId !== undefined ? { SSEKMSKeyId: head.SSEKMSKeyId } : {}),
-          ...(head.BucketKeyEnabled !== undefined
-            ? { BucketKeyEnabled: head.BucketKeyEnabled }
-            : {}),
+          ...attributes,
         }),
         { abortSignal: signal },
       );
@@ -1278,6 +1297,10 @@ async function openBackend(
     hash: string,
     size: number,
     signal: AbortSignal | undefined,
+    renewalAttributes?: Omit<
+      import("@aws-sdk/client-s3").CreateMultipartUploadCommandInput,
+      "Bucket" | "Key"
+    >,
   ): Promise<void> {
     const key = keyOf(hash);
     const partBytes = Math.max(copyLimits.partBytes, Math.ceil(size / COPY_MAX_PARTS));
@@ -1290,7 +1313,8 @@ async function openBackend(
             new sdk.s3.CreateMultipartUploadCommand({
               Bucket: bucket,
               Key: key,
-              ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
+              ...(renewalAttributes ??
+                (config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl })),
             }),
             { abortSignal: settle },
           )
@@ -1330,6 +1354,10 @@ async function openBackend(
             Bucket: bucket,
             Key: key,
             UploadId: id,
+            // Guard a self-copy against replacing a different version. Imports rewrite held blobs.
+            ...(renewalAttributes && config.conditionalWrites
+              ? { IfMatch: ifMatch.CopySourceIfMatch }
+              : {}),
             MultipartUpload: { Parts: done },
           }),
           { abortSignal: settle },
@@ -1519,6 +1547,7 @@ async function openBackend(
         yield { hash, identity: writeIdentity(item, "list"), size: item.Size };
       }
     },
+    [REFRESH_HELD]: (hash, size, signal) => touch(hash, size, signal, true),
     writeIdentity: (hash, options) => currentIdentity(hash, options?.signal),
     async removeIf(hash, condition, { signal } = {}) {
       const identity = await currentIdentity(hash, signal);

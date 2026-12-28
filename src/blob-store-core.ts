@@ -443,6 +443,9 @@ export interface RecordStore {
   remove(key: string, options?: CallOptions): Promise<void>;
 }
 
+/** Internal hook for adapters that can refresh a held blob without streaming it back. */
+export const REFRESH_HELD = Symbol("grovestore.refreshHeld");
+
 /** What an adapter returns from open(); the registry wraps it into a BlobStore. */
 export interface StoreBackend {
   describe(options?: CallOptions): Promise<{
@@ -492,6 +495,8 @@ export interface StoreBackend {
   resumesList?: boolean;
   /** Resumable uploads; without it putFile refuses onResumeToken and resume with unsupported. */
   parts?: PartUpload;
+  /** Make the write time current, returning false if the blob vanished. */
+  [REFRESH_HELD]?(hash: string, size: number, signal?: AbortSignal): Promise<boolean>;
   /** Read the identity removeIf compares, or undefined for a missing blob. Used by immediate named-file erasure. */
   writeIdentity?(hash: string, options?: CallOptions): Promise<WriteIdentity | undefined>;
   /** Present when the adapter can keep records; openFiles needs it. */
@@ -1513,7 +1518,10 @@ type Sender = (
 ) => Promise<void>;
 
 const senders = new WeakMap<object, Sender>();
-type FileRecords = RecordStore & Pick<StoreBackend, "writeIdentity">;
+export type FileRecords = RecordStore &
+  Pick<StoreBackend, "writeIdentity"> & {
+    refreshBlob(hash: string, size: number, signal?: AbortSignal): Promise<void>;
+  };
 const recordStores = new WeakMap<object, FileRecords>();
 const originalStores = new WeakMap<object, OriginalStore>();
 
@@ -2775,6 +2783,22 @@ function wrapBackendAsStore(
   if (records) {
     const lookup = backend.writeIdentity;
     recordStores.set(store, {
+      async refreshBlob(hash, size, signal) {
+        throwIfAborted(signal);
+        checkHash(hash);
+        requireWrite();
+        const refresh = backend[REFRESH_HELD];
+        if (!refresh) {
+          const stream = await store.getStream(hash, { signal });
+          await store.putStream(hash, stream, { size, signal, refresh: true });
+          return;
+        }
+        const held = await settleWrite(signal, () =>
+          learn("put", () => guarded(() => refresh.call(backend, hash, size, signal))),
+        );
+        if (!held)
+          throw new StoreError("not_found", "The blob is not in the store", { details: { hash } });
+      },
       writeIdentity:
         lookup &&
         (async (hash, options) => {

@@ -6,7 +6,15 @@ import {
   recordsOf,
   StoreError,
 } from "./blob-store-core.ts";
-import { entryFrom, markerKey, NAME_KEY, openFiles, parseMarker, TID } from "./blob-store-files.ts";
+import {
+  entryFrom,
+  entryWriteOptions,
+  publishEntry,
+  NAME_KEY,
+  openFiles,
+  parseMarker,
+  TID,
+} from "./blob-store-files.ts";
 
 export interface SyncOptions extends CallOptions {
   /** Remove target entries and files the source lacks; default false. */
@@ -36,6 +44,7 @@ interface SourceEntry {
   key: string;
   bytes: Uint8Array;
   hash: string;
+  size: number;
   expiresAt: Date | undefined;
 }
 
@@ -113,8 +122,8 @@ async function plan(
       async ([, key]) => {
         const bytes = await from.get(key, { signal });
         if (bytes === undefined) return undefined;
-        const { hash, expiresAt } = entryFrom(bytes);
-        return { key, bytes, hash, expiresAt } satisfies SourceEntry;
+        const { hash, size, expiresAt } = entryFrom(bytes);
+        return { key, bytes, hash, size, expiresAt } satisfies SourceEntry;
       },
       { concurrency, signal },
     );
@@ -201,22 +210,30 @@ export async function syncStores(
       if (!result.ok) throw result.error;
   };
 
-  await each(steps.copyFiles, async (hash, work) => {
+  async function copy(hash: string, work: AbortSignal) {
     const { size } = await source.stat(hash, { signal: work });
     await target.putStream(hash, await source.getStream(hash, { signal: work }), {
+      ...entryWriteOptions,
       size,
       signal: work,
     });
-  });
+  }
+  await each(steps.copyFiles, copy);
 
   signal?.throwIfAborted();
   const to = recordsOf(target);
   if (steps.copyEntries.length > 0 && to) {
-    // The entry is written as the plan read it, marker first as FileStore.put does.
+    const written = new Set(steps.copyFiles);
     await each(steps.copyEntries, async (id, work) => {
-      const { key, bytes, hash, expiresAt } = entries.get(id) as SourceEntry;
-      await to.put(markerKey(hash, expiresAt, id), new Uint8Array(0), { signal: work });
-      await to.put(key, bytes, { signal: work });
+      const { key, bytes, ...entry } = entries.get(id) as SourceEntry;
+      await publishEntry(
+        to,
+        { ...entry, id },
+        key,
+        bytes,
+        written.has(entry.hash) ? "written" : { restore: () => copy(entry.hash, work) },
+        work,
+      );
     });
   }
 

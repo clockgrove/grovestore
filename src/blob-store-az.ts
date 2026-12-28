@@ -6,6 +6,7 @@ import type { Socket } from "node:net";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
+import { REFRESH_HELD } from "./blob-store-core.ts";
 import type {
   ByteRange,
   CallOptions,
@@ -740,6 +741,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             });
             return succeeded;
           }),
+        [REFRESH_HELD]: (hash, _size, signal) => run("put", signal, () => touch(hash, signal)),
         writeIdentity: (hash, { signal } = {}) =>
           run("stat", signal, async () =>
             writeIdentity(await blob(hash).getProperties({ abortSignal: signal }), "stat"),

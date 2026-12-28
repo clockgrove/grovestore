@@ -3,6 +3,7 @@ import { type BulkWorkOptions, runMany } from "./blob-store-bulk.ts";
 import {
   type BlobStore,
   type CallOptions,
+  type FileRecords,
   type Original,
   originalsOf,
   parseHash,
@@ -313,6 +314,41 @@ function justBelow(bound: string): string | undefined {
 
 const READ_CONCURRENCY = 8;
 
+// A deleting sweep may already have passed this hash's markers. Make the blob
+// current on the write itself, or renew it before linking bytes already held.
+export const entryWriteOptions = { refresh: true } as const;
+
+export async function publishEntry(
+  records: FileRecords,
+  entry: Pick<FileEntry, "id" | "hash" | "size" | "expiresAt">,
+  key: string,
+  body: Uint8Array,
+  blob: "written" | "held" | { restore: () => Promise<void> },
+  signal?: AbortSignal,
+  between?: (id: string) => Promise<void>,
+): Promise<void> {
+  const { hash, size, expiresAt, id } = entry;
+  if (blob !== "written") {
+    try {
+      await records.refreshBlob(hash, size, signal);
+    } catch (error) {
+      if (
+        blob === "held" ||
+        !(error instanceof StoreError) ||
+        (error.kind !== "not_found" && error.kind !== "hash_mismatch")
+      )
+        throw error;
+      await blob.restore();
+    }
+  }
+  signal?.throwIfAborted();
+  await records.put(markerKey(hash, expiresAt, id), new Uint8Array(0), { signal });
+  // A failed or aborted write may still land, so the marker stays for a checkMarkers sweep.
+  signal?.throwIfAborted();
+  await between?.(id);
+  await records.put(key, body, { signal });
+}
+
 /** Opens named files over a store whose backend keeps records. */
 export function openFiles(store: BlobStore): FileStore {
   const records = () => {
@@ -546,6 +582,7 @@ export function openFiles(store: BlobStore): FileStore {
       originalSize?: number;
       signal?: AbortSignal;
     },
+    blob: "written" | "held",
     old?: ParsedId,
     between?: (id: string) => Promise<void>,
   ): Promise<FileEntry> {
@@ -571,13 +608,7 @@ export function openFiles(store: BlobStore): FileStore {
         storedAt: entry.storedAt.toISOString(),
       }),
     );
-    const marker = markerKey(hash, entry.expiresAt, id);
-    signal?.throwIfAborted();
-    await records().put(marker, new Uint8Array(0), { signal });
-    // A failed or aborted write may still land, so the marker stays and a checkMarkers sweep removes it.
-    signal?.throwIfAborted();
-    await between?.(id);
-    await records().put(entryKey(parsed), body, { signal });
+    await publishEntry(records(), entry, entryKey(parsed), body, blob, signal, between);
     if (old) {
       const removal = await removeEntry(old, { signal });
       if (removal) await records().remove(removal.journal, { signal });
@@ -665,6 +696,7 @@ export function openFiles(store: BlobStore): FileStore {
           metadata: read.metadata,
           signal: callSignal,
         },
+        "written",
         undefined,
         async (id) => {
           const record = encoder.encode(JSON.stringify({ identity: read.identity, hash, id }));
@@ -698,6 +730,7 @@ export function openFiles(store: BlobStore): FileStore {
       let packed: Awaited<ReturnType<typeof putGzip>> | undefined;
       const found: FoundType = {};
       const rules = rulesOf(store);
+      const write = { ...rest, signal, ...entryWriteOptions };
       if (compress) {
         // The rules judge the claim and the original bytes; the gzip they become is then stored unchecked.
         const claim = {
@@ -710,15 +743,14 @@ export function openFiles(store: BlobStore): FileStore {
           source,
           rules
             ? {
-                ...rest,
-                signal,
+                ...write,
                 putOptions: { [RULES_CHECKED]: true },
                 async inspect(content) {
                   const type = await rules.checkContent(content, claim);
                   if (type !== undefined) found.type = type;
                 },
               }
-            : { ...rest, signal },
+            : write,
         );
         hash = packed.hash;
         size = packed.size;
@@ -727,14 +759,12 @@ export function openFiles(store: BlobStore): FileStore {
           source,
           rules
             ? ({
-                ...rest,
-                signal,
-                refresh: true,
+                ...write,
                 contentType,
                 name,
                 [FOUND_TYPE]: found,
               } as PutSourceOptions)
-            : { ...rest, signal, refresh: true },
+            : write,
         );
         size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
       }
@@ -756,6 +786,7 @@ export function openFiles(store: BlobStore): FileStore {
             : {}),
           signal,
         },
+        "written",
         old,
       );
     },
@@ -1083,7 +1114,7 @@ export function openFiles(store: BlobStore): FileStore {
       const checked = name === undefined ? undefined : checkName(name, null);
       checkPutOptions({ contentType });
       const encoded = checkRoom(checked, undefined);
-      return writeEntry(hash, size, { name, encoded, contentType, signal });
+      return writeEntry(hash, size, { name, encoded, contentType, signal }, "held");
     },
   });
   return files;

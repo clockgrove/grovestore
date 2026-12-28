@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
+import { openBlobStore, openFiles, syncStores } from "../src/index.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { expectedHash as sha, uploadBytes as data } from "./helpers/store-fixture.ts";
 import { createS3Stub, type S3Profile, type S3Stub } from "./helpers/s3-stub.ts";
@@ -14,10 +15,11 @@ const objectKey = (hash: string) => `pre/fix/sha256/${hash}`;
 async function open(
   profile: S3Profile,
   conditionalWrites = true,
+  limits: { copyMaxBytes?: number; copyPartBytes?: number } = {},
 ): Promise<{ stub: S3Stub; store: BlobStore }> {
   const stub = createS3Stub(profile);
   const registry = new StoreRegistry({ builtIns: false })
-    .registerAdapter(createS3Adapter({ requestHandler: stub }))
+    .registerAdapter(createS3Adapter({ requestHandler: stub, ...limits }))
     .registerCredentialSource({
       name: "keys",
       resolve: async () => ({ kind: "key", id: "AKIASTUBKEYID0123456", secret: "stub-secret" }),
@@ -170,3 +172,114 @@ for (const profile of PROFILES) {
     assert.equal(stub.calls("CopyObject").length, 0);
   });
 }
+
+for (const compress of [false, true]) {
+  test(`files.put refreshes held ${compress ? "gzip" : "plain"} bytes on S3`, async () => {
+    const { store, stub } = await open("aws");
+    const files = openFiles(store);
+    const body = "repeated text".repeat(512);
+    const old = await files.put(body, { compress });
+    assert.equal(old.encoding, compress ? "gzip" : undefined);
+    await files.remove(old.id);
+    const { cutoff } = plantOld(stub, await store.get(old.hash));
+    const entry = await files.put(body, { compress });
+    assert.equal(entry.hash, old.hash);
+    await assertRefreshed(store, stub, entry.hash, cutoff);
+    assert.equal(await new Response(await files.read(entry.id)).text(), body);
+  });
+}
+
+test("syncStores refreshes a planned copy that S3 already holds", async () => {
+  const { store, stub } = await open("aws");
+  const source = await openBlobStore("memory:");
+  const bytes = data(64, 9);
+  const entry = await openFiles(source).put(bytes);
+  const { cutoff } = plantOld(stub, bytes);
+  const has = store.has;
+  store.has = async () => false;
+  const { plan } = await syncStores(source, store);
+  assert.deepEqual(plan.copyFiles, [entry.hash]);
+  store.has = has;
+  await assertRefreshed(store, stub, entry.hash, cutoff);
+});
+
+for (const profile of PROFILES) {
+  test(`syncStores renews a held multipart object (${profile})`, async () => {
+    const { store, stub } = await open(profile, true, { copyMaxBytes: 10, copyPartBytes: 8 });
+    const source = await openBlobStore("memory:");
+    const bytes = data(17, 8);
+    const entry = await openFiles(source).put(bytes);
+    const { cutoff } = plantOld(stub, bytes);
+    const etag = stub.objects.get(objectKey(entry.hash))?.etag;
+    const { plan } = await syncStores(source, store);
+    assert.deepEqual(plan.copyFiles, []);
+    const complete = stub.calls("CompleteMultipartUpload")[0];
+    assert.ok(complete);
+    assert.equal(complete.headers["if-match"], etag);
+    assert.equal(complete.headers["if-none-match"], undefined);
+    const parts = stub.calls("UploadPartCopy");
+    assert.deepEqual(
+      parts.map((part) => part.headers["x-amz-copy-source-range"]),
+      ["bytes=0-7", "bytes=8-15", "bytes=16-16"],
+    );
+    for (const part of parts) assert.equal(part.headers["x-amz-copy-source-if-match"], etag);
+    await assertRefreshed(store, stub, entry.hash, cutoff);
+    assert.deepEqual(
+      new Uint8Array(await new Response(await openFiles(store).read(entry.id)).arrayBuffer()),
+      new Uint8Array(bytes),
+    );
+  });
+}
+
+for (const phase of ["last part", "completion"]) {
+  test(`syncStores concurrent multipart renewals collide at ${phase}`, async () => {
+    const { store, stub } = await open("aws", true, { copyMaxBytes: 10, copyPartBytes: 8 });
+    const source = await openBlobStore("memory:");
+    const bytes = data(17, 8);
+    const files = openFiles(source);
+    const entries = [await files.put(bytes, { name: "a" }), await files.put(bytes, { name: "b" })];
+    const { hash, cutoff } = plantOld(stub, bytes);
+    const handle = stub.handle.bind(stub);
+    const renewed = Promise.withResolvers<void>();
+    let paused = false;
+    stub.handle = async (request, options) => {
+      const completing = request.method === "POST" && request.query?.uploadId !== undefined;
+      if (!paused && (phase === "completion" ? completing : request.query?.partNumber === "3")) {
+        paused = true;
+        await renewed.promise;
+      }
+      const answer = await handle(request, options);
+      if (completing) renewed.resolve();
+      return answer;
+    };
+    await syncStores(source, store);
+    assert.equal(stub.calls("AbortMultipartUpload").length, 1);
+    await assertRefreshed(store, stub, hash, cutoff);
+    for (const entry of entries) {
+      const stream = await openFiles(store).read(entry.id);
+      assert.deepEqual(
+        new Uint8Array(await new Response(stream).arrayBuffer()),
+        new Uint8Array(bytes),
+      );
+    }
+  });
+}
+
+test("syncStores restores a blob deleted before multipart renewal completes", async () => {
+  const { store, stub } = await open("aws", true, { copyMaxBytes: 10, copyPartBytes: 8 });
+  const source = await openBlobStore("memory:");
+  const bytes = data(17, 8);
+  const entry = await openFiles(source).put(bytes);
+  const { hash } = plantOld(stub, bytes);
+  const handle = stub.handle.bind(stub);
+  stub.handle = (request, options) => {
+    if (request.method === "POST" && request.query?.uploadId !== undefined) {
+      stub.objects.delete(objectKey(hash));
+    }
+    return handle(request, options);
+  };
+  await syncStores(source, store);
+  assert.equal(stub.calls("AbortMultipartUpload").length, 1);
+  const stream = await openFiles(store).read(entry.id);
+  assert.deepEqual(new Uint8Array(await new Response(stream).arrayBuffer()), new Uint8Array(bytes));
+});
