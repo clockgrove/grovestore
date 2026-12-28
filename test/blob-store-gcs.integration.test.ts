@@ -41,8 +41,8 @@ const fromEnvironment: CredentialSource = {
 
 const uriFor = (sub: string) => `gs://${bucketName}/${prefix}/${sub}`;
 
-const openStore = (sub: string) =>
-  new StoreRegistry({ builtIns: false })
+const openStore = (sub: string, send?: typeof fetch) =>
+  new StoreRegistry({ builtIns: false, ...(send ? { fetch: send } : {}) })
     .registerAdapter(gsAdapter)
     .registerCredentialSource(fromEnvironment)
     .open(uriFor(sub));
@@ -126,28 +126,23 @@ test("a paused resumable upload continues from its stored parts, then a changed 
     (await filesUnderPrefix(b)).map((file) => file.name).filter((name) => name.includes(".parts/"));
   const pause = async (path: string) => {
     const controller = new AbortController();
-    let watching = true;
-    const watcher = (async () => {
-      while (watching && !controller.signal.aborted) {
-        if ((await storedParts()).length > 0) controller.abort(new Error("paused"));
-      }
-    })();
+    // Aborts on the first stored part's answer, which putFile still waits for.
+    const send: typeof fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (response.ok && String(input).includes("/upload/")) controller.abort(new Error("paused"));
+      return response;
+    };
     let token = "";
-    try {
-      await assert.rejects(
-        (await openStore("resume")).putFile(path, {
-          partSize: PART,
-          signal: controller.signal,
-          onResumeToken: (value) => {
-            token = value;
-          },
-        }),
-        /paused/,
-      );
-    } finally {
-      watching = false;
-      await watcher;
-    }
+    await assert.rejects(
+      (await openStore("resume", send)).putFile(path, {
+        partSize: PART,
+        signal: controller.signal,
+        onResumeToken: (value) => {
+          token = value;
+        },
+      }),
+      /paused/,
+    );
     assert.ok((await storedParts()).length >= 1);
     JSON.parse(token);
     assert.doesNotMatch(token, /PRIVATE KEY|Bearer|access_token/i);

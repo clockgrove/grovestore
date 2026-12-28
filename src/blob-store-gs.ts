@@ -396,6 +396,12 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             ? { ...init, body: Readable.toWeb(body as Readable), duplex: "half" }
             : init;
         const response = await context.fetch(input, sent as RequestInit);
+        // A stored part is answered 308 with no body. fetch takes it for a redirect and drops the connection, so
+        // reading that body can fail after the part was stored.
+        if (response.status === 308) {
+          void response.body?.cancel().catch(() => {});
+          return new Response(null, { status: 308, headers: response.headers });
+        }
         const raw = response.body;
         if (raw) {
           let node: Readable | undefined;
