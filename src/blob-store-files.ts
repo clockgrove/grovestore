@@ -3,6 +3,7 @@ import { type BulkWorkOptions, runMany } from "./blob-store-bulk.ts";
 import {
   type BlobStore,
   type CallOptions,
+  type FileRecords,
   type Original,
   originalsOf,
   parseHash,
@@ -315,7 +316,7 @@ const READ_CONCURRENCY = 8;
 export const entryWriteOptions = { refresh: true } as const;
 
 export async function publishEntry(
-  records: NonNullable<ReturnType<typeof recordsOf>>,
+  records: FileRecords,
   entry: Pick<FileEntry, "id" | "hash" | "size" | "expiresAt">,
   key: string,
   body: Uint8Array,
@@ -712,6 +713,7 @@ export function openFiles(store: BlobStore): FileStore {
       let packed: Awaited<ReturnType<typeof putGzip>> | undefined;
       const found: FoundType = {};
       const rules = rulesOf(store);
+      const write = { ...rest, signal, ...entryWriteOptions };
       if (compress) {
         // The rules judge the claim and the original bytes; the gzip they become is then stored unchecked.
         const claim = {
@@ -724,15 +726,14 @@ export function openFiles(store: BlobStore): FileStore {
           source,
           rules
             ? {
-                ...rest,
-                signal,
-                putOptions: { ...entryWriteOptions, [RULES_CHECKED]: true },
+                ...write,
+                putOptions: { [RULES_CHECKED]: true },
                 async inspect(content) {
                   const type = await rules.checkContent(content, claim);
                   if (type !== undefined) found.type = type;
                 },
               }
-            : { ...rest, signal, putOptions: entryWriteOptions },
+            : write,
         );
         hash = packed.hash;
         size = packed.size;
@@ -741,14 +742,12 @@ export function openFiles(store: BlobStore): FileStore {
           source,
           rules
             ? ({
-                ...rest,
-                signal,
-                ...entryWriteOptions,
+                ...write,
                 contentType,
                 name,
                 [FOUND_TYPE]: found,
               } as PutSourceOptions)
-            : { ...rest, signal, ...entryWriteOptions },
+            : write,
         );
         size = knownSize(source) ?? (await store.stat(hash, { signal })).size;
       }

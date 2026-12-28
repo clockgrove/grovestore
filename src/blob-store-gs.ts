@@ -1,4 +1,3 @@
-import { REFRESH_HELD } from "./blob-store-core.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomInt } from "node:crypto";
 import { createRequire } from "node:module";
@@ -28,6 +27,7 @@ import {
   type StreamSource,
   type WriteIdentity,
 } from "./blob-store.ts";
+import { REFRESH_HELD } from "./blob-store-core.ts";
 import type { Original, OriginalStore, RecordStore } from "./blob-store-core.ts";
 
 import { missingPackage, uploadParts } from "./blob-store-cloud.ts";

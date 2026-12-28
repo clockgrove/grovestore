@@ -1495,7 +1495,7 @@ type Sender = (
 ) => Promise<void>;
 
 const senders = new WeakMap<object, Sender>();
-type FileRecords = RecordStore &
+export type FileRecords = RecordStore &
   Pick<StoreBackend, "writeIdentity"> & {
     refreshBlob(hash: string, size: number, signal?: AbortSignal): Promise<void>;
   };

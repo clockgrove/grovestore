@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import {
   type BlobStore,
-  type CallOptions,
   type InspectedContent,
-  type ProgressCallback,
+  type PutOptions,
   type PutSource,
   type ReadOptions,
   type TempFile,
@@ -24,14 +23,13 @@ export interface GzipStored {
   originalSize?: number;
 }
 
-export interface GzipOptions extends CallOptions {
+export interface GzipOptions extends PutOptions {
   maxSize?: number;
   tempDir?: string;
-  onProgress?: ProgressCallback;
   /** Sees the original content before anything is stored, and refuses it by throwing. */
   inspect?: (content: InspectedContent) => Promise<void>;
   /** More options for the store's putStream. */
-  putOptions: object;
+  putOptions?: object;
 }
 
 const gzipOf = (stream: Bytes): Bytes =>
@@ -150,7 +148,7 @@ export async function putGzip(
         ...(signal ? { signal } : {}),
       });
     }
-    const call = { ...putOptions, signal, onProgress };
+    const call = { ...putOptions, refresh: options.refresh, signal, onProgress };
     if (seen.gzipSize < seen.originalSize) {
       await store.putStream(seen.gzipHash, gzipOf(open()), { ...call, size: seen.gzipSize });
       return {

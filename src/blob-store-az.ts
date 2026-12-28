@@ -1,4 +1,3 @@
-import { REFRESH_HELD } from "./blob-store-core.ts";
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
@@ -6,6 +5,7 @@ import type { Socket } from "node:net";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
+import { REFRESH_HELD } from "./blob-store-core.ts";
 import type {
   ByteRange,
   CallOptions,
