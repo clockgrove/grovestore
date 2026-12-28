@@ -33,7 +33,7 @@ Its `name` is `"StoreError"`. `kind` is one of `invalid_input`, `unknown_scheme`
 | `hash_mismatch` on a read | `hash`, `actual` |
 | `hash_mismatch` on a write stream | `hash`, `actual`, `size`, `actualSize` |
 | `unknown_scheme` | `scheme`, `schemes` (the schemes available) |
-| `credential_failed` | `source` (the source's name); for a wrong kind also `kind` and `accepts` |
+| `credential_failed` | For an invalid `expiresAt`, `store`, `operation` and `identity`. For a source exception or a wrong credential kind, `source` (the source's name). A wrong kind also gives `kind` and `accepts`. |
 | `unavailable` from an idle request | `timeoutMs` (on `s3`, `az`, `gs` and `https`) |
 | `https` adapter | `status`, `url` |
 | `unavailable` from a refused redirect | `status` (the redirect status), `url` (the blob URL), `location` (the refused target, without credentials, query or fragment) |
