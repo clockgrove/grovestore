@@ -44,6 +44,7 @@ it("rejects the reserved expiry and out-of-range dates before writing", async ()
     await assert.rejects(files.put("dated", { expiresAt }), { kind: "invalid_input" });
     assert.throws(() => markerKey(hash, expiresAt, id), { kind: "invalid_input" });
   }
+  assert.ok(store.list);
   assert.deepEqual(await all(store.list()), []);
 });
 
