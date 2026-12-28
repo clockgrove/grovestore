@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { openBlobStore, StoreError } from "../src/blob-store.ts";
 import { type OriginalPage, originalsOf } from "../src/blob-store-core.ts";
+import { openFiles } from "../src/blob-store-files.ts";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import { azStub } from "./helpers/az-stub.ts";
 
@@ -22,6 +23,40 @@ const open = (stub: Awaited<ReturnType<typeof azStub>>) =>
 async function bytesOf(stream: ReadableStream<Uint8Array>) {
   return Buffer.from(await new Response(stream).arrayBuffer());
 }
+
+test("az skips empty slash markers", async (t) => {
+  const stub = await azStub(t);
+  await stub.placeAt("photos/", Buffer.alloc(0));
+  const files = openFiles(await open(stub));
+  for (const dryRun of [true, false]) {
+    for await (const finding of files.importOriginals({ prefix: "", dryRun }))
+      assert.fail(`Unexpected ${finding.kind} for ${finding.key}`);
+  }
+});
+
+test("az skips hdi_isfolder markers", async (t) => {
+  const stub = await azStub(t);
+  await stub.placeAt("photos", Buffer.alloc(0), { metadata: { hdi_isfolder: "true" } });
+  await stub.placeAt("docs", Buffer.from("x"), { metadata: { HDI_ISFOLDER: "True" } });
+  const files = openFiles(await open(stub));
+  for (const dryRun of [true, false]) {
+    for await (const finding of files.importOriginals({ prefix: "", dryRun }))
+      assert.fail(`Unexpected ${finding.kind} for ${finding.key}`);
+  }
+});
+
+test("az imports an ordinary empty file", async (t) => {
+  const stub = await azStub(t);
+  await stub.placeAt("empty.txt", Buffer.alloc(0), { metadata: { hdi_isfolder: "false" } });
+  const files = openFiles(await open(stub));
+  const found = [];
+  for await (const finding of files.importOriginals({ prefix: "" })) found.push(finding);
+  assert.deepEqual(
+    found.map(({ kind, key }) => [kind, key]),
+    [["imported", "empty.txt"]],
+  );
+  assert.equal((await files.latest("empty.txt"))?.size, 0);
+});
 
 test("az originals list, read and copy objects beside the store's own", async (t) => {
   const stub = await azStub(t);

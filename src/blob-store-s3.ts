@@ -24,6 +24,7 @@ import type {
 } from "./blob-store-core.ts";
 import {
   ABORT_SETTLE_MS,
+  isFolderMarker,
   type ListingRemovalBackend,
   prepareRemoval,
   checkRemoveCondition,
@@ -1461,7 +1462,7 @@ async function openBackend(
       for (const item of page.Contents ?? []) {
         const key = item.Key;
         if (key === undefined || ownAreas.some((area) => key.startsWith(area))) continue;
-        if (key.endsWith("/") && item.Size === 0) continue;
+        if (isFolderMarker(key, item.Size)) continue;
         items.push({ key, size: item.Size ?? 0, identity: writeIdentity(item, "list") });
       }
       const next = continuation(page.IsTruncated, page.NextContinuationToken, cursor, {

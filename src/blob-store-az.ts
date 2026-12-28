@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import type { IHttpClient } from "@azure/storage-blob";
 import { credentialExpiry } from "./blob-store-cloud.ts";
-import { REFRESH_HELD } from "./blob-store-core.ts";
+import { isFolderMarker, REFRESH_HELD } from "./blob-store-core.ts";
 import type {
   ByteRange,
   CallOptions,
@@ -835,12 +835,14 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
           list: (keyPrefix, { cursor, signal } = {}) =>
             run("list", signal, async () => {
               const pages = client
-                .listBlobsFlat({ prefix: keyPrefix })
+                .listBlobsFlat({ prefix: keyPrefix, includeMetadata: true })
                 .byPage({ maxPageSize: 1000, ...(cursor ? { continuationToken: cursor } : {}) });
               const { value } = await pages[Symbol.asyncIterator]().next();
               const items = [];
               for (const item of value?.segment.blobItems ?? []) {
                 if (item.name.startsWith(blobRoot) || item.name.startsWith(metadataRoot)) continue;
+                if (isFolderMarker(item.name, item.properties.contentLength, item.metadata))
+                  continue;
                 items.push({
                   key: item.name,
                   size: item.properties.contentLength ?? 0,

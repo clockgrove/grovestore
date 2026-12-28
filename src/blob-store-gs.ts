@@ -29,7 +29,7 @@ import {
   type WriteIdentity,
   withIdleTimeout,
 } from "./blob-store.ts";
-import { REFRESH_HELD } from "./blob-store-core.ts";
+import { isFolderMarker, REFRESH_HELD } from "./blob-store-core.ts";
 import type { Original, OriginalStore, RecordStore } from "./blob-store-core.ts";
 
 import { credentialExpiry, missingPackage, uploadParts } from "./blob-store-cloud.ts";
@@ -1025,7 +1025,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
             for (const { name, metadata } of found) {
               const size = Number(metadata.size);
               if (keptAreas.some((area) => name.startsWith(area))) continue;
-              if (size === 0 && name.endsWith("/")) continue;
+              if (isFolderMarker(name, size)) continue;
               items.push({ key: name, size, identity: originalIdentity(metadata, "list") });
             }
             const token = (next as { pageToken?: string } | null | undefined)?.pageToken;

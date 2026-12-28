@@ -399,6 +399,20 @@ export interface RecordListOptions extends CallOptions {
   /** At most this many keys on the page (the backend may return fewer); default and cap: the backend's own page, at most 1000. */
   limit?: number;
 }
+export function isFolderMarker(
+  key: string,
+  size: number | undefined,
+  azureMetadata?: Record<string, string>,
+): boolean {
+  if (size === 0 && key.endsWith("/")) return true;
+  return (
+    azureMetadata !== undefined &&
+    Object.entries(azureMetadata).some(
+      ([name, value]) => name.toLowerCase() === "hdi_isfolder" && value.toLowerCase() === "true",
+    )
+  );
+}
+
 /** An object already in the store's bucket, container or root folder, outside the store's own keys. */
 export interface Original {
   /** Its key from the root of the bucket, container or folder, `/`-separated. */
