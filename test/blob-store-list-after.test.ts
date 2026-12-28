@@ -1,4 +1,3 @@
-import { googleAccount } from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
@@ -13,6 +12,7 @@ import { createAzAdapter } from "../src/blob-store-az.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { sha256Hex } from "../src/sha256.ts";
+import { googleAccount } from "./helpers/store-fixture.ts";
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";

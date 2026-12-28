@@ -1,5 +1,3 @@
-import { uploadBytes as data, googleAccount } from "./helpers/store-fixture.ts";
-import { sha256Hex as sha } from "../src/sha256.ts";
 import assert from "node:assert/strict";
 import { createHash, createPublicKey } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -21,6 +19,11 @@ import { fileAdapter } from "../src/blob-store-file.ts";
 import { createGsAdapter } from "../src/blob-store-gs.ts";
 import { httpsAdapter } from "../src/blob-store-https.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
+import {
+  expectedHash as sha,
+  uploadBytes as data,
+  googleAccount,
+} from "./helpers/store-fixture.ts";
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";

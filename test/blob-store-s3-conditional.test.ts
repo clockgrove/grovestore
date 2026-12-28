@@ -1,5 +1,3 @@
-import { uploadBytes as data } from "./helpers/store-fixture.ts";
-import { sha256Hex as sha } from "../src/sha256.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -10,6 +8,7 @@ import {
 } from "../src/blob-store.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
+import { expectedHash as sha, uploadBytes as data } from "./helpers/store-fixture.ts";
 import { createS3Stub, type S3Profile, type S3Stub } from "./helpers/s3-stub.ts";
 
 const MIB = 1024 * 1024;

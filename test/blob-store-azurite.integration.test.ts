@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { sha256Hex } from "../src/sha256.ts";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { type CredentialSource, StoreRegistry } from "../src/blob-store.ts";
-import { azAdapter } from "../src/blob-store-az.ts";
+import type { CredentialSource } from "../src/blob-store.ts";
+import { expectedHash } from "./helpers/store-fixture.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { countedUploads, liveAzTests } from "./helpers/live-az.ts";
 import { type Azurite, startAzurite } from "./helpers/azurite.ts";
@@ -40,16 +39,13 @@ liveAzTests("Azurite", false, prepare);
 
 test("Azurite stores an empty resumable file without staging blocks", async () => {
   const { uri, source, accountKey } = await prepare("empty");
-  const { open, staged } = countedUploads(uri, source, accountKey);
-  const reader = await new StoreRegistry({ builtIns: false })
-    .registerAdapter(azAdapter)
-    .registerCredentialSource(source)
-    .open(uri);
+  const { open, staged, openReader } = countedUploads(uri, source, accountKey);
+  const reader = await openReader();
   const dir = await tempDir("azurite-empty");
   try {
     const emptyPath = join(dir, "empty.bin");
     await writeFile(emptyPath, new Uint8Array(0));
-    const emptyHash = sha256Hex(new Uint8Array(0));
+    const emptyHash = expectedHash(new Uint8Array(0));
     assert.equal(await (await open()).putFile(emptyPath, { onResumeToken: () => {} }), emptyHash);
     assert.equal(staged.length, 0);
     assert.deepEqual(await reader.get(emptyHash), new Uint8Array(0));

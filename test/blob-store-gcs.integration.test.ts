@@ -1,5 +1,3 @@
-import { uploadBytes as resumeData, pausedToken } from "./helpers/store-fixture.ts";
-import { sha256Hex as sha256Of } from "../src/sha256.ts";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -8,6 +6,11 @@ import { Storage } from "@google-cloud/storage";
 import { type CredentialSource, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { gsAdapter } from "../src/blob-store-gs.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
+import {
+  expectedHash as sha256Of,
+  uploadBytes as resumeData,
+  pausedToken,
+} from "./helpers/store-fixture.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import {
   assertEraseLeavesNothing,

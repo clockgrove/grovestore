@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type CredentialSource, StoreError, StoreRegistry } from "../../src/blob-store.ts";
-import { runStoreSuite } from "../../src/blob-store-suite.ts";
-import { sha256Hex } from "../../src/sha256.ts";
-import { cleanup, tempDir } from "./fixture.ts";
-import { pausedToken, uploadBytes } from "./store-fixture.ts";
 import { after, before, test } from "node:test";
 import {
   HeadObjectCommand,
@@ -13,7 +8,11 @@ import {
   S3Client,
   type S3ClientConfig,
 } from "@aws-sdk/client-s3";
+import { type CredentialSource, StoreError, StoreRegistry } from "../../src/blob-store.ts";
+import { runStoreSuite } from "../../src/blob-store-suite.ts";
 import { createS3Adapter, s3Adapter } from "../../src/blob-store-s3.ts";
+import { cleanup, tempDir } from "./fixture.ts";
+import { expectedHash, pausedToken, uploadBytes } from "./store-fixture.ts";
 import { assertEraseLeavesNothing, assertShareExpires, s3RemovePrefix } from "./live.ts";
 import { MiB, measureRoundTrip } from "./memory.ts";
 
@@ -57,13 +56,12 @@ export function liveS3Tests(options: {
   test(`the store suite passes the s3 adapter against a live ${provider} bucket`, {
     skip,
   }, async (t) => {
-    const s3 = client;
     const report = await runStoreSuite({
       adapter: s3Adapter,
       uri: uriFor("suite"),
       credentialSources: [fromEnvironment],
       place: async (hash, bytes) => {
-        await s3.send(
+        await client.send(
           new PutObjectCommand({
             Bucket: bucket,
             Key: `${prefix}/suite/sha256/${hash}`,
@@ -83,12 +81,11 @@ export function liveS3Tests(options: {
   test(`a multipart-size upload streams back and lands in a file from ${provider}`, {
     skip,
   }, async (t) => {
-    const s3 = client;
     const dir = await tempDir("s3-big");
     try {
       const store = await openStore("big");
       const { hash, putMs, getMs } = await measureRoundTrip(store, MULTIPART_SIZE, dir);
-      const head = await s3.send(
+      const head = await client.send(
         new HeadObjectCommand({ Bucket: bucket, Key: `${prefix}/big/sha256/${hash}` }),
       );
       assert.equal(head.ContentLength, MULTIPART_SIZE);
@@ -158,7 +155,7 @@ export function liveS3Tests(options: {
       const path = join(dir, "file.bin");
       const bytes = uploadBytes(11 * MiB, 1);
       await writeFile(path, bytes);
-      const hash = sha256Hex(bytes);
+      const hash = expectedHash(bytes);
       const operations = (await (await open()).describe()).operations.put;
       assert.equal(operations.resumes, true);
       assert.equal(operations.removesParts, true);
@@ -184,8 +181,8 @@ export function liveS3Tests(options: {
           error.kind === "hash_mismatch" &&
           error.details.reason === "changed",
       );
-      assert.equal(await store.has(sha256Hex(second)), false);
-      assert.equal(await store.has(sha256Hex(changed)), false);
+      assert.equal(await store.has(expectedHash(second)), false);
+      assert.equal(await store.has(expectedHash(changed)), false);
       await writeFile(path, second);
       const last = await open();
       assert.equal(await last.abandonUpload?.(secondToken), true);

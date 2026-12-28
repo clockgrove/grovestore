@@ -1,4 +1,3 @@
-import { googleAccount } from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createAzAdapter } from "../src/blob-store-az.ts";
@@ -11,6 +10,7 @@ import {
   type UploadLink,
 } from "../src/blob-store.ts";
 import { sha256Hex } from "../src/sha256.ts";
+import { googleAccount } from "./helpers/store-fixture.ts";
 import { azStub } from "./helpers/az-stub.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 

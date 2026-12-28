@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import type { BlobStore, CredentialAnswer } from "../../src/blob-store.ts";
 
 export function googleAccount() {
@@ -19,6 +19,9 @@ export const googleSource = (answer: CredentialAnswer) => ({
     return answer;
   },
 });
+
+// Keep expected hashes independent of the store's digest helper.
+export const expectedHash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 export function uploadBytes(length: number, seed = 1) {
   const out = new Uint8Array(length);

@@ -1,8 +1,8 @@
-import { googleAccount, googleSource } from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { type BlobStore, openBlobStore } from "../src/blob-store.ts";
 import { sha256Hex } from "../src/sha256.ts";
+import { googleAccount, googleSource } from "./helpers/store-fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 
 const uri = "gs://my-bucket/pre";

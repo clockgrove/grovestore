@@ -1,5 +1,3 @@
-import { uploadBytes as data, pausedToken } from "./helpers/store-fixture.ts";
-import { sha256Hex as sha } from "../src/sha256.ts";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,6 +11,7 @@ import {
 } from "../src/blob-store.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { memoryAdapter } from "../src/blob-store-memory.ts";
+import { expectedHash as sha, uploadBytes as data, pausedToken } from "./helpers/store-fixture.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
 interface Opened {

@@ -1,5 +1,3 @@
-import { uploadBytes as data, pausedToken } from "./helpers/store-fixture.ts";
-import { sha256Hex as sha } from "../src/sha256.ts";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,6 +5,7 @@ import { test } from "node:test";
 import type { IHttpClient } from "@azure/storage-blob";
 import { type BlobStore, openBlobStore, StoreError } from "../src/blob-store.ts";
 import { createAzAdapter } from "../src/blob-store-az.ts";
+import { expectedHash as sha, uploadBytes as data, pausedToken } from "./helpers/store-fixture.ts";
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 

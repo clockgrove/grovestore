@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type CredentialSource, StoreError, StoreRegistry } from "../../src/blob-store.ts";
-import { runStoreSuite } from "../../src/blob-store-suite.ts";
-import { sha256Hex } from "../../src/sha256.ts";
-import { cleanup, tempDir } from "./fixture.ts";
-import { pausedToken, uploadBytes } from "./store-fixture.ts";
 import { test } from "node:test";
 import type { IHttpClient } from "@azure/storage-blob";
+import { type CredentialSource, StoreError, StoreRegistry } from "../../src/blob-store.ts";
+import { runStoreSuite } from "../../src/blob-store-suite.ts";
 import { azAdapter, createAzAdapter } from "../../src/blob-store-az.ts";
+import { cleanup, tempDir } from "./fixture.ts";
+import { expectedHash, pausedToken, uploadBytes } from "./store-fixture.ts";
 
 interface AzTarget {
   uri: string;
@@ -43,13 +42,13 @@ export function liveAzTests(
   }, async () => {
     const { uri, source, accountKey } = await prepare("resume");
 
-    const { open, staged, pause } = countedUploads(uri, source, accountKey);
+    const { open, staged, pause, openReader } = countedUploads(uri, source, accountKey);
     const dir = await tempDir("azure-resume");
     try {
       const path = join(dir, "file.bin");
       const bytes = uploadBytes(600 * 1024, 1);
       await writeFile(path, bytes);
-      const hash = sha256Hex(bytes);
+      const hash = expectedHash(bytes);
       const operations = (await (await open()).describe()).operations.put;
       assert.equal(operations.resumes, true);
       assert.equal(operations.removesParts, false);
@@ -62,10 +61,7 @@ export function liveAzTests(
       assert.equal(await store.putFile(path, { resume: token }), hash);
       assert.equal(staged.length, 2);
       assert.ok(firstBlock && !staged.includes(firstBlock));
-      const reader = await new StoreRegistry({ builtIns: false })
-        .registerAdapter(azAdapter)
-        .registerCredentialSource(source)
-        .open(uri);
+      const reader = await openReader();
       assert.deepEqual(await reader.get(hash), bytes);
 
       const second = uploadBytes(600 * 1024, 2);
@@ -81,8 +77,8 @@ export function liveAzTests(
           error.kind === "hash_mismatch" &&
           error.details.reason === "changed",
       );
-      assert.equal(await store.has(sha256Hex(second)), false);
-      assert.equal(await store.has(sha256Hex(changed)), false);
+      assert.equal(await store.has(expectedHash(second)), false);
+      assert.equal(await store.has(expectedHash(changed)), false);
       assert.equal(await (await open()).abandonUpload?.(secondToken), false);
     } finally {
       await cleanup(dir);
@@ -121,9 +117,9 @@ export function countedUploads(uri: string, source: CredentialSource, accountKey
       return { request, headers, status: response.status, bodyAsText };
     },
   };
-  const open = () =>
+  const open = (adapter = createAzAdapter(httpClient)) =>
     new StoreRegistry({ builtIns: false })
-      .registerAdapter(createAzAdapter(httpClient))
+      .registerAdapter(adapter)
       .registerCredentialSource(source)
       .open(uri);
 
@@ -138,5 +134,5 @@ export function countedUploads(uri: string, source: CredentialSource, accountKey
     return token;
   };
 
-  return { open, staged, pause };
+  return { open, staged, pause, openReader: () => open(azAdapter) };
 }

@@ -1,8 +1,8 @@
-import { googleAccount, googleSource } from "./helpers/store-fixture.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openBlobStore } from "../src/blob-store.ts";
 import { sha256Hex } from "../src/sha256.ts";
+import { googleAccount, googleSource } from "./helpers/store-fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
 
 const credentialSources = [googleSource(googleAccount())];

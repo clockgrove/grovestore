@@ -1,5 +1,3 @@
-import { uploadBytes as data, googleAccount } from "./helpers/store-fixture.ts";
-import { sha256Hex as sha } from "../src/sha256.ts";
 import assert from "node:assert/strict";
 import { appendFile, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,6 +14,11 @@ import {
   StoreError,
   StoreRegistry,
 } from "../src/blob-store.ts";
+import {
+  expectedHash as sha,
+  uploadBytes as data,
+  googleAccount,
+} from "./helpers/store-fixture.ts";
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
