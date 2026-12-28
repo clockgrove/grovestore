@@ -513,17 +513,19 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         privateKey: string;
       }) {
         // Use Storage's own JWT class for local signing without requiring the identity peer.
-        const { JWT } = storageRequire()(
-          "google-auth-library",
-        ) as typeof import("google-auth-library");
+        const fromStorage = storageRequire();
+        const { JWT } = fromStorage("google-auth-library") as typeof import("google-auth-library");
         const storage = new Storage({
           ...options,
           projectId: account.projectId,
           authClient: new JWT({ email: account.clientEmail, key: account.privateKey, scopes }),
         });
+        const auth = storage.storageTransport.authClient;
+        // The V4 signer reads the email through GoogleAuth.getCredentials(), which skips JWT fields.
+        auth.jsonContent = { client_email: account.clientEmail };
         // A local emulator can authenticate signed requests without a Google token exchange.
-        if (apiEndpoint) storage.storageTransport.authClient.useJWTAccessWithScope = true;
-        route(storage.storageTransport.authClient);
+        if (apiEndpoint) auth.useJWTAccessWithScope = true;
+        route(auth);
         return { bucket: storage.bucket(uri.host), client: undefined };
       }
       let session =
