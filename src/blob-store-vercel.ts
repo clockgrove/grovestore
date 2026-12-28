@@ -45,11 +45,9 @@ function streamingBody(source: StreamSource, size: number, stop: AbortController
             // Never finish a Content-Length body before core verification at EOF.
             if (remaining <= 0) {
               while (!(await reader.read()).done) {}
-              controller.enqueue(Uint8Array.from(value));
-              controller.close();
-              return;
             }
-            controller.enqueue(Uint8Array.from(value));
+            controller.enqueue(value as Uint8Array<ArrayBuffer>);
+            if (remaining <= 0) controller.close();
           } catch (error) {
             stop.abort(error);
             throw error;
