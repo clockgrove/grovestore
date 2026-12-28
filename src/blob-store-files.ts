@@ -718,15 +718,22 @@ export function openFiles(store: BlobStore): FileStore {
     }
   }
 
+  function checkPutName(options: FilePutOptions): string | undefined {
+    records();
+    const { name, expiresAt } = options;
+    // A malformed name fails before the options; its length depends on the store and expiry.
+    const checked = name === undefined ? undefined : checkName(name, null);
+    checkPutOptions(options);
+    const encoded = checkRoom(checked, expiresAt);
+    if (name !== undefined) rulesOf(store)?.checkClaim({ name });
+    return encoded;
+  }
+
   const files: FileStore = {
     async put(source, options = {}) {
       const { name, contentType, metadata, expiresAt, replaces, compress, signal, ...rest } =
         options;
-      records();
-      // A malformed name fails before the options; its length is checked below against this store's limit.
-      const checked = name === undefined ? undefined : checkName(name, null);
-      checkPutOptions(options);
-      const encoded = checkRoom(checked, expiresAt);
+      const encoded = checkPutName(options);
       const old = replaces === undefined ? undefined : parseId(replaces);
       let hash: string;
       let size: number;
@@ -740,7 +747,6 @@ export function openFiles(store: BlobStore): FileStore {
           ...(contentType === undefined ? {} : { contentType }),
           ...(name === undefined ? {} : { name }),
         };
-        if (rules) rules.checkClaim({ ...(name === undefined ? {} : { name }) });
         packed = await putGzip(
           store,
           source,
@@ -1111,7 +1117,7 @@ export function openFiles(store: BlobStore): FileStore {
       };
       const directory = await readZipDirectory(blob, limits, signal);
       // Every name is checked before the first file is stored.
-      for (const entry of directory) checkName((prefix ?? "") + entry.path);
+      for (const entry of directory) checkPutName({ name: (prefix ?? "") + entry.path });
       const budget = { remaining: limits.maxBytes };
       const stored: FileEntry[] = [];
       for (const entry of directory) {
