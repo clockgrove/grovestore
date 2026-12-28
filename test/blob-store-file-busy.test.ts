@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { chmod, readFile, stat, writeFile } from "node:fs/promises";
 import fsp from "node:fs/promises";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { after, describe, it, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
@@ -31,6 +31,16 @@ const refused = (code: string) => () => {
   throw Object.assign(new Error("refused"), { code });
 };
 
+/** Another program holds `path` and shares only reads: opening it for writing and renaming over it are refused. */
+function shareReadsOnly(t: TestContext, path: string, code: string) {
+  const real = fsp.open;
+  t.mock.method(fsp, "open", async (...args: Parameters<typeof real>) => {
+    if (args[0] === path && args[1] === "r+") refused(code)();
+    return real(...args);
+  });
+  return t.mock.method(fsp, "rename", refused(code));
+}
+
 const unavailableInUse = (e: unknown) =>
   e instanceof StoreError &&
   e.kind === "unavailable" &&
@@ -46,9 +56,7 @@ const noPermissions =
 
 describe("a blob in use on simulated Windows", () => {
   for (const code of ["EPERM", "EACCES", "EBUSY"]) {
-    it(`put of an intact blob held in use succeeds (${code})`, {
-      skip: noPermissions,
-    }, async (t) => {
+    it(`put of an intact blob held in use succeeds (${code})`, async (t) => {
       t.mock.property(process, "platform", "win32");
       const dir = await fresh();
       const store = await open(dir);
@@ -56,27 +64,22 @@ describe("a blob in use on simulated Windows", () => {
       const hash = sha(bytes);
       await store.put(bytes);
       const path = join(dir, "sha256", hash);
-      await chmod(path, 0o444);
-      const rename = t.mock.method(fsp, "rename", refused(code));
+      const rename = shareReadsOnly(t, path, code);
       assert.equal(await store.put(bytes), hash);
       assert.ok(rename.mock.callCount() > 0);
       assert.deepEqual(await readFile(path), Buffer.from(bytes));
       assert.notEqual(await state(store, "put"), "denied");
     });
 
-    it(`put of a damaged blob held in use fails unavailable (${code})`, {
-      skip: noPermissions,
-    }, async (t) => {
+    it(`put of a damaged blob held in use fails unavailable (${code})`, async (t) => {
       t.mock.property(process, "platform", "win32");
       const dir = await fresh();
       const store = await open(dir);
       const bytes = enc("whole");
       const hash = await store.put(bytes);
       const path = join(dir, "sha256", hash);
-      await chmod(path, 0o644);
       await writeFile(path, enc("damaged"));
-      await chmod(path, 0o444);
-      t.mock.method(fsp, "rename", refused(code));
+      shareReadsOnly(t, path, code);
       await assert.rejects(store.put(bytes), unavailableInUse);
       assert.notEqual(await state(store, "put"), "denied");
     });
