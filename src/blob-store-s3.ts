@@ -420,24 +420,8 @@ async function openBackend(
 
   const keyOf = (hash: string) => listPrefix + hash;
 
-  if (config.conditionalWrites) {
-    client.middlewareStack.add(
-      (next, middlewareContext) => async (args) => {
-        const name = middlewareContext.commandName;
-        const req = args.request as { headers?: Record<string, string> };
-        if (
-          (name === "PutObjectCommand" || name === "CompleteMultipartUploadCommand") &&
-          "Key" in args.input &&
-          args.input.Key?.startsWith(listPrefix) &&
-          req.headers
-        ) {
-          req.headers["if-none-match"] = "*";
-        }
-        return next(args);
-      },
-      { step: "build", name: "grovestoreIfNoneMatch", override: true },
-    );
-  }
+  // Original copies must rewrite even a held blob so sweep sees a fresh write before the entry.
+  const createOnly = config.conditionalWrites ? { IfNoneMatch: "*" } : {};
 
   // The SDK retries a TimeoutError, which would turn one idle period into several. This sits just outside the
   // transport, inside the retry loop, and renames the error to one the retry decider treats as final.
@@ -595,6 +579,7 @@ async function openBackend(
           Key: key,
           Body: body,
           ContentLength: size,
+          ...createOnly,
           ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
         },
         leavePartsOnError: false,
@@ -1180,6 +1165,7 @@ async function openBackend(
             Bucket: bucket,
             Key: key,
             UploadId: id,
+            ...createOnly,
             MultipartUpload: {
               Parts: all.map((part) => {
                 const stored = listed.find((item) => item.number === part.number);

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { type BlobStore, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { originalsOf } from "../src/blob-store-core.ts";
+import { openFiles } from "../src/blob-store-files.ts";
 import { createS3Adapter } from "../src/blob-store-s3.ts";
 import { createS3Stub, type S3Stub } from "./helpers/s3-stub.ts";
 
@@ -11,6 +12,7 @@ const text = (value: string) => new TextEncoder().encode(value);
 
 async function open(
   limits: { copyMaxBytes?: number; copyPartBytes?: number } = {},
+  conditionalWrites = true,
 ): Promise<{ stub: S3Stub; store: BlobStore }> {
   const stub = createS3Stub("aws");
   const registry = new StoreRegistry({ builtIns: false }).registerAdapter(
@@ -20,7 +22,10 @@ async function open(
     name: "keys",
     resolve: async () => ({ kind: "key", id: "AKIASTUBKEYID0123456", secret: "stub-secret" }),
   });
-  return { stub, store: await registry.open("s3://bucket/grove") };
+  return {
+    stub,
+    store: await registry.open(`s3://bucket/grove?conditionalWrites=${conditionalWrites}`),
+  };
 }
 
 async function bytesOf(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
@@ -172,3 +177,90 @@ test("copy in parts of an object changed since its read reports changed and leav
   assert.equal(stub.uploads.size, 0);
   assert.equal(stub.calls("AbortMultipartUpload").length, 1);
 });
+
+for (const conditionalWrites of [true, false]) {
+  for (const multipart of [false, true]) {
+    const mode = `S3 import matrix, multipart=${multipart}, conditionalWrites=${conditionalWrites}`;
+    const bytes = text(multipart ? "twelve bytes" : "small");
+    const hash = sha(bytes);
+
+    async function setup() {
+      const { stub, store } = await open({ copyMaxBytes: 10, copyPartBytes: 6 }, conditionalWrites);
+      stub.plant("in/a", bytes);
+      const files = openFiles(store);
+      async function run() {
+        const results = [];
+        for await (const { kind, key } of files.importOriginals({
+          prefix: "in/",
+          concurrency: 1,
+        })) {
+          results.push([key, kind]);
+        }
+        assert.equal(stub.uploads.size, 0);
+        return results;
+      }
+      return { stub, store, files, run };
+    }
+
+    test(`${mode} imports identical originals`, async () => {
+      const { stub, store, files, run } = await setup();
+      stub.plant("in/b", bytes);
+      assert.deepEqual(await run(), [
+        ["in/a", "imported"],
+        ["in/b", "imported"],
+      ]);
+      for (const name of ["in/a", "in/b"]) {
+        assert.equal((await files.latest(name))?.hash, hash);
+      }
+      assert.deepEqual(await store.get(hash), bytes);
+      assert.equal(stub.calls(multipart ? "CompleteMultipartUpload" : "CopyObject").length, 2);
+    });
+
+    test(`${mode} resumes after entry failure`, async () => {
+      const { stub, store, files, run } = await setup();
+      stub.script("PutObject", { status: 403, code: "AccessDenied" });
+      assert.deepEqual(await run(), [["in/a", "failed"]]);
+      assert.deepEqual(await store.get(hash), bytes);
+      assert.equal(await files.latest("in/a"), undefined);
+      assert.deepEqual(await run(), [["in/a", "imported"]]);
+      assert.equal((await files.latest("in/a"))?.hash, hash);
+      assert.deepEqual(await run(), [["in/a", "skipped"]]);
+    });
+
+    test(`${mode} refreshes an old held blob`, async () => {
+      const { stub, run } = await setup();
+      const key = `grove/sha256/${hash}`;
+      stub.plant(key, bytes, { modified: new Date(0) });
+      const start = Math.floor(Date.now() / 1000) * 1000;
+      assert.deepEqual(await run(), [["in/a", "imported"]]);
+      const blob = stub.objects.get(key);
+      assert.ok(blob && blob.modified.getTime() >= start);
+    });
+
+    test(`${mode} replaces a wrong-size held blob`, async () => {
+      const { stub, store, files, run } = await setup();
+      stub.plant(`grove/sha256/${hash}`, text("x"));
+      assert.deepEqual(await run(), [["in/a", "imported"]]);
+      assert.equal((await files.latest("in/a"))?.hash, hash);
+      assert.deepEqual(await store.get(hash), bytes);
+    });
+
+    test(`${mode} reports changed when the source changes during copy`, async () => {
+      const { stub, store, files, run } = await setup();
+      stub.plant(`grove/sha256/${hash}`, bytes);
+      const handle = stub.handle.bind(stub);
+      stub.handle = (request, options) => {
+        if (
+          request.headers["x-amz-copy-source"] &&
+          (!multipart || stub.calls("UploadPartCopy").length === 1)
+        ) {
+          stub.plant("in/a", new Uint8Array(bytes.length));
+        }
+        return handle(request, options);
+      };
+      assert.deepEqual(await run(), [["in/a", "changed"]]);
+      assert.equal(await files.latest("in/a"), undefined);
+      assert.deepEqual(await store.get(hash), bytes);
+    });
+  }
+}
