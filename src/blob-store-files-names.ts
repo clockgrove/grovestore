@@ -1,7 +1,10 @@
 import { StoreError } from "./blob-store-core.ts";
 
+export const MAX_NAME_LENGTH = 900;
+
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
+// Each part is literal name data, so a leading U+FEFF belongs to the name.
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export const invalid = (message: string, reason: string, extra: Record<string, unknown> = {}) =>
   new StoreError("invalid_input", message, { details: { reason, ...extra } });
@@ -41,29 +44,40 @@ function encodePart(part: string): string {
 
 export const encode = (name: string): string => name.split("/").map(encodePart).join("/");
 
+function decodeParts(encoded: string): string {
+  const parts = encoded.split("/").map((part) => {
+    const bytes: number[] = [];
+    for (let i = 0; i < part.length; i++) {
+      if (part[i] === "~") {
+        const hex = part.slice(i + 1, i + 3);
+        if (!/^[0-9a-f]{2}$/.test(hex)) throw new Error("bad escape");
+        bytes.push(Number.parseInt(hex, 16));
+        i += 2;
+      } else bytes.push(part.charCodeAt(i));
+    }
+    return decoder.decode(new Uint8Array(bytes));
+  });
+  return parts.join("/");
+}
+
 export function decode(encoded: string): string | undefined {
   try {
-    const parts = encoded.split("/").map((part) => {
-      const bytes: number[] = [];
-      for (let i = 0; i < part.length; i++) {
-        if (part[i] === "~") {
-          const hex = part.slice(i + 1, i + 3);
-          if (!/^[0-9a-f]{2}$/.test(hex)) throw new Error("bad escape");
-          bytes.push(Number.parseInt(hex, 16));
-          i += 2;
-        } else bytes.push(part.charCodeAt(i));
-      }
-      return decoder.decode(new Uint8Array(bytes));
-    });
-    const name = parts.join("/");
-    return encode(name) === encoded ? name : undefined;
+    const name = decodeParts(encoded);
+    return checkedEncoding(name, MAX_NAME_LENGTH) === encoded ? name : undefined;
   } catch {
     return undefined;
   }
 }
 
 /** The encoded name, refused when longer than `maxLength`; `null` checks only its form and parts. */
-export function checkName(name: unknown, maxLength: number | null = 900): string {
+export function checkName(name: unknown, maxLength: number | null = MAX_NAME_LENGTH): string {
+  const encoded = checkedEncoding(name, maxLength);
+  if (decodeParts(encoded) !== name)
+    throw invalid("A name holds a character that cannot be stored", "invalid");
+  return encoded;
+}
+
+function checkedEncoding(name: unknown, maxLength: number | null): string {
   if (typeof name !== "string" || name === "")
     throw invalid("A name is a non-empty string", "empty");
   if (!name.isWellFormed() || name.includes("\0"))
@@ -81,7 +95,11 @@ export function checkName(name: unknown, maxLength: number | null = 900): string
       "too_long",
       { maxPartLength: 240 },
     );
-  if (maxLength !== null && joined.length > maxLength)
+  return maxLength === null ? joined : checkLength(joined, maxLength);
+}
+
+export function checkLength(joined: string, maxLength: number): string {
+  if (joined.length > maxLength)
     throw invalid(
       `The name is too long: its encoded form may be up to ${maxLength} characters in this store`,
       "too_long",
