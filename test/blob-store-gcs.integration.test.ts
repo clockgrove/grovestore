@@ -4,7 +4,6 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { Storage } from "@google-cloud/storage";
-import { JWT } from "google-auth-library";
 import { type CredentialSource, StoreError, StoreRegistry } from "../src/blob-store.ts";
 import { gsAdapter } from "../src/blob-store-gs.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
@@ -53,14 +52,11 @@ let bucket: ReturnType<Storage["bucket"]> | undefined;
 before(() => {
   if (skip) return;
   const key = JSON.parse(process.env.GCS_SERVICE_ACCOUNT_KEY ?? "{}");
-  const storage = new Storage({
-    projectId: key.project_id,
-    authClient: new JWT({
-      email: key.client_email,
-      key: key.private_key,
-      scopes: ["https://www.googleapis.com/auth/devstorage.read_write"],
-    }),
-  });
+  const storage = new Storage({ projectId: key.project_id });
+  storage.storageTransport.authClient.jsonContent = {
+    client_email: key.client_email,
+    private_key: key.private_key,
+  };
   bucket = storage.bucket(bucketName);
 });
 

@@ -263,13 +263,12 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
       const calls = new AsyncLocalStorage<AbortSignal>();
       /** The fetch gaxios uses itself, which honours `agent` (HTTPS_PROXY, mTLS); undici ignores it. */
       let gaxiosFetch: Promise<typeof fetch | undefined> | undefined;
-      function storageRequire() {
-        return createRequire(createRequire(import.meta.url).resolve("@google-cloud/storage"));
-      }
       function agentFetch() {
         gaxiosFetch ??= (async () => {
           try {
-            const storage = storageRequire();
+            const storage = createRequire(
+              createRequire(import.meta.url).resolve("@google-cloud/storage"),
+            );
             const from = (base: string, name: string) => createRequire(base).resolve(name);
             const gaxiosPath = (() => {
               try {
@@ -463,7 +462,6 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         retryOptions: { autoRetry: false },
         useAuthWithCustomEndpoint: apiEndpoint !== undefined,
       };
-      const scopes = ["https://www.googleapis.com/auth/devstorage.read_write"];
       const restore =
         "Restore Google Application Default Credentials or run gcloud auth application-default login";
       class IdentityFailure extends StoreError {}
@@ -495,7 +493,9 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
               return super.request<T>(opts);
             }
           }
-          const authClient = new UploadAuth({ scopes });
+          const authClient = new UploadAuth({
+            scopes: ["https://www.googleapis.com/auth/devstorage.read_write"],
+          });
           const client = await authClient.getClient();
           if (!(await client.getAccessToken()).token) throw new Error();
           const email =
@@ -512,17 +512,10 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         clientEmail: string;
         privateKey: string;
       }) {
-        // Use Storage's own JWT class for local signing without requiring the identity peer.
-        const fromStorage = storageRequire();
-        const { JWT } = fromStorage("google-auth-library") as typeof import("google-auth-library");
-        const storage = new Storage({
-          ...options,
-          projectId: account.projectId,
-          authClient: new JWT({ email: account.clientEmail, key: account.privateKey, scopes }),
-        });
+        const storage = new Storage({ ...options, projectId: account.projectId });
         const auth = storage.storageTransport.authClient;
-        // The V4 signer reads the email through GoogleAuth.getCredentials(), which skips JWT fields.
-        auth.jsonContent = { client_email: account.clientEmail };
+        // Let Storage create the signer with its default scopes without the deprecated credentials option.
+        auth.jsonContent = { client_email: account.clientEmail, private_key: account.privateKey };
         // A local emulator can authenticate signed requests without a Google token exchange.
         if (apiEndpoint) auth.useJWTAccessWithScope = true;
         route(auth);
