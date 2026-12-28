@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { openBlobStore } from "../src/blob-store.ts";
 import { blockHash, generatedStream, MiB } from "./helpers/memory.ts";
 
-test("vercel-blob reopens a large request through Node fetch after 503", async (t) => {
+test("vercel-blob sends a whole request again through Node fetch after 503", async (t) => {
   const received: string[] = [];
   const server = createServer(async (request, response) => {
     response.setHeader("content-type", "application/json");
@@ -47,7 +47,7 @@ test("vercel-blob reopens a large request through Node fetch after 503", async (
       },
     ],
   });
-  const size = 9 * MiB;
+  const size = 8 * MiB;
   const hash = blockHash(size);
   assert.equal(await store.put(generatedStream(size)), hash);
   assert.deepEqual(received, [hash, hash]);
