@@ -27,6 +27,7 @@ import {
   type StoreOperation,
   type StreamSource,
   type WriteIdentity,
+  withIdleTimeout,
 } from "./blob-store.ts";
 import { REFRESH_HELD } from "./blob-store-core.ts";
 import type { Original, OriginalStore, RecordStore } from "./blob-store-core.ts";
@@ -224,117 +225,41 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         })();
         return gaxiosFetch;
       }
-      /**
-       * Sends through gaxios's own fetch so the agent is used, failing the request when it waits `idleTimeoutMs` for
-       * request body bytes, response headers or response body bytes.
-       */
-      async function throughAgent(
-        base: typeof fetch,
-        input: string | URL | Request,
-        init: RequestInit,
-      ) {
-        const ms = context.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
-        const controller = new AbortController();
-        const outer = init.signal ?? undefined;
-        const forward = () => controller.abort(outer?.reason);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const stop = () => clearTimeout(timer);
-        const arm = () => {
-          clearTimeout(timer);
-          timer = setTimeout(() => {
-            controller.abort(
-              new StoreError("unavailable", `The store sent or took no bytes for ${ms} ms`, {
-                details: { timeoutMs: ms },
+      /** Keep gaxios's agent and adapt its Node streams at the boundary of the shared idle timer. */
+      function throughAgent(base: typeof fetch): typeof fetch {
+        return withIdleTimeout(async (input, init) => {
+          const body = init?.body;
+          const response = await base(
+            input,
+            body && typeof body === "object" && Symbol.asyncIterator in body
+              ? ({
+                  ...init,
+                  body: Readable.from(body, { objectMode: false }),
+                } as unknown as RequestInit)
+              : init,
+          );
+          if (response.body) {
+            Object.defineProperty(response, "body", {
+              value: Readable.toWeb(response.body as unknown as Readable, {
+                strategy: { highWaterMark: 0 },
               }),
-            );
-          }, ms);
-        };
-        const finish = () => {
-          stop();
-          outer?.removeEventListener("abort", forward);
-        };
-        if (outer?.aborted) forward();
-        else outer?.addEventListener("abort", forward, { once: true });
-        const failure = (error: unknown) =>
-          controller.signal.aborted ? controller.signal.reason : error;
-        async function* watch(chunks: AsyncIterable<unknown>, onEnd: () => void) {
-          const iterator = chunks[Symbol.asyncIterator]();
-          try {
-            for (;;) {
-              arm();
-              let result: IteratorResult<unknown>;
-              try {
-                result = await iterator.next();
-              } catch (error) {
-                throw failure(error);
-              }
-              if (result.done) return;
-              stop();
-              yield result.value;
-            }
-          } finally {
-            onEnd();
-            await iterator.return?.();
+              configurable: true,
+            });
           }
-        }
-        const sent = init.body as unknown;
-        const body =
-          sent && typeof sent === "object" && "pipe" in sent
-            ? Readable.from(
-                watch(sent as Readable, () => {}),
-                { objectMode: false },
-              )
-            : sent;
-        let response: Response;
-        try {
-          arm();
-          response = await base(input, {
-            ...init,
-            body,
-            signal: controller.signal,
-          } as RequestInit);
-        } catch (error) {
-          finish();
-          throw failure(error);
-        }
-        stop();
-        if (!response.body) {
-          finish();
           return response;
-        }
-        const watched = Readable.from(watch(response.body as unknown as Readable, finish), {
-          objectMode: false,
-        });
-        const whole = async () => Buffer.concat(await watched.toArray());
-        Object.defineProperties(response, {
-          body: { get: () => watched, configurable: true },
-          text: { value: async () => (await whole()).toString("utf8"), configurable: true },
-          json: {
-            value: async () => JSON.parse((await whole()).toString("utf8")),
-            configurable: true,
-          },
-          arrayBuffer: {
-            value: async () => {
-              const bytes = await whole();
-              return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-            },
-            configurable: true,
-          },
-        });
-        return response;
+        }, context.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS);
       }
       /** Gaxios hands node streams to a fetch and reads node streams from it; context.fetch speaks web streams. */
       async function nodeBodies(input: string | URL | Request, init: RequestInit = {}) {
-        if ((init as { agent?: unknown }).agent) {
-          const base = await agentFetch();
-          if (base) return throughAgent(base, input, init);
-        }
+        const base = (init as { agent?: unknown }).agent ? await agentFetch() : undefined;
         const body = init.body as unknown;
         const sent =
-          body && typeof body === "object" && "pipe" in body
+          !base && body && typeof body === "object" && "pipe" in body
             ? { ...init, body: Readable.toWeb(body as Readable), duplex: "half" }
             : init;
-        const response = await context.fetch(input, sent as RequestInit);
+        const response = base
+          ? await throughAgent(base)(input, init)
+          : await context.fetch(input, sent as RequestInit);
         // A stored part is answered 308 with no body. fetch takes it for a redirect and drops the connection, so
         // reading that body can fail after the part was stored.
         if (response.status === 308) {

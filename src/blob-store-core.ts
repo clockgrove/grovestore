@@ -818,7 +818,7 @@ function checkMaxGetBytes(n: unknown): number | undefined {
 }
 
 /** Fails a request that sends and receives no bytes for `ms`; time the consumer spends not reading never counts. */
-function withIdleTimeout(base: typeof fetch, ms: number): typeof fetch {
+export function withIdleTimeout(base: typeof fetch, ms: number): typeof fetch {
   return async (input, init) => {
     const controller = new AbortController();
     const linked: AbortSignal[] = [];
