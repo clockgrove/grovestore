@@ -420,24 +420,8 @@ async function openBackend(
 
   const keyOf = (hash: string) => listPrefix + hash;
 
-  if (config.conditionalWrites) {
-    client.middlewareStack.add(
-      (next, middlewareContext) => async (args) => {
-        const name = middlewareContext.commandName;
-        const req = args.request as { headers?: Record<string, string> };
-        if (
-          (name === "PutObjectCommand" || name === "CompleteMultipartUploadCommand") &&
-          "Key" in args.input &&
-          args.input.Key?.startsWith(listPrefix) &&
-          req.headers
-        ) {
-          req.headers["if-none-match"] = "*";
-        }
-        return next(args);
-      },
-      { step: "build", name: "grovestoreIfNoneMatch", override: true },
-    );
-  }
+  // Original copies must rewrite even a held blob so sweep sees a fresh write before the entry.
+  const createOnly = config.conditionalWrites ? { IfNoneMatch: "*" } : {};
 
   // The SDK retries a TimeoutError, which would turn one idle period into several. This sits just outside the
   // transport, inside the retry loop, and renames the error to one the retry decider treats as final.
@@ -595,6 +579,7 @@ async function openBackend(
           Key: key,
           Body: body,
           ContentLength: size,
+          ...createOnly,
           ...(config.cacheControl === undefined ? {} : { CacheControl: config.cacheControl }),
         },
         leavePartsOnError: false,
@@ -1090,37 +1075,6 @@ async function openBackend(
     }
   }
 
-  // Only completion tests the destination. A 412 on UploadPartCopy tests the source instead.
-  async function completeUpload(
-    hash: string,
-    id: string,
-    completed: import("@aws-sdk/client-s3").CompletedPart[],
-    size: number,
-    signal?: AbortSignal,
-  ): Promise<"held" | void> {
-    const key = keyOf(hash);
-    const { settle, dispose } = settleAfter(signal);
-    try {
-      await client.send(
-        new sdk.s3.CompleteMultipartUploadCommand({
-          Bucket: bucket,
-          Key: key,
-          UploadId: id,
-          MultipartUpload: { Parts: completed },
-        }),
-        { abortSignal: settle },
-      );
-    } catch (error) {
-      if (signal?.aborted) throw signal.reason;
-      if (statusOf(error) !== 412) throw partsFail(error, signal);
-      const length = await heldSize(key, signal);
-      if (length !== size) throw damaged(key, size, length, 412);
-      return "held";
-    } finally {
-      dispose();
-    }
-  }
-
   const parts: PartUpload = {
     minPartBytes: PART_BYTES,
     maxPartBytes: COPY_MAX_BYTES,
@@ -1204,15 +1158,40 @@ async function openBackend(
         if (held !== undefined) throw damaged(key, size, held);
       }
       const listed = await listAll(hash, id, signal);
-      const completed = all.map((part) => {
-        const stored = listed.find((item) => item.number === part.number);
-        return {
-          PartNumber: part.number,
-          ...(stored?.etag === undefined ? {} : { ETag: stored.etag }),
-          ...(stored?.sha256 === undefined ? {} : { ChecksumSHA256: base64(stored.sha256) }),
-        };
-      });
-      if (await completeUpload(hash, id, completed, size, signal)) return finishHeld();
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        await client.send(
+          new sdk.s3.CompleteMultipartUploadCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            ...createOnly,
+            MultipartUpload: {
+              Parts: all.map((part) => {
+                const stored = listed.find((item) => item.number === part.number);
+                return {
+                  PartNumber: part.number,
+                  ...(stored?.etag === undefined ? {} : { ETag: stored.etag }),
+                  ...(stored?.sha256 === undefined
+                    ? {}
+                    : { ChecksumSHA256: base64(stored.sha256) }),
+                };
+              }),
+            },
+          }),
+          { abortSignal: settle },
+        );
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        if (statusOf(error) === 412) {
+          const length = await heldSize(key, signal);
+          if (length !== size) throw damaged(key, size, length, 412);
+          return finishHeld();
+        }
+        throw partsFail(error, signal);
+      } finally {
+        dispose();
+      }
     },
     abandon: (hash, id, { signal } = {}) => abortUpload(hash, id, signal),
   };
@@ -1346,8 +1325,19 @@ async function openBackend(
         const etag = answer.CopyPartResult?.ETag;
         done.push({ PartNumber: number, ...(etag === undefined ? {} : { ETag: etag }) });
       }
-      if (await completeUpload(hash, id, done, size, signal)) {
-        await abortUpload(hash, id, signal).catch(() => false);
+      const { settle, dispose } = settleAfter(signal);
+      try {
+        await client.send(
+          new sdk.s3.CompleteMultipartUploadCommand({
+            Bucket: bucket,
+            Key: key,
+            UploadId: id,
+            MultipartUpload: { Parts: done },
+          }),
+          { abortSignal: settle },
+        );
+      } finally {
+        dispose();
       }
     } catch (error) {
       await abortUpload(hash, id, signal).catch(() => false);
