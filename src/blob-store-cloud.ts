@@ -6,12 +6,13 @@ export function credentialExpiry(
   details: { store: string; operation: string; identity: string },
 ): number | undefined {
   if (expiresAt === undefined) return undefined;
-  if (!(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
+  const expiry = expiresAt instanceof Date ? expiresAt.getTime() : Number.NaN;
+  if (!Number.isFinite(expiry)) {
     throw new StoreError("credential_failed", "Credential expiresAt must be a valid Date", {
       details,
     });
   }
-  return expiresAt.getTime();
+  return expiry;
 }
 
 /** Splits a stream into parts of partBytes, the last one holding the rest; a part is last only once the stream ended. */
