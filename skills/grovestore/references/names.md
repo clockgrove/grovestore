@@ -44,6 +44,7 @@ Read the original with `files.read(entry)`. The stream fails with `hash_mismatch
 ## ZIP archives
 
 - `files.zip(items)` streams names (`"a/b.txt"`, `{ name, path? }`) or `{ hash, path? }` as one ZIP.
+- ZIP paths must fit file name limits. Both methods accept `A: summary.txt` and refuse paths such as `C:/x`, `C:../x` and `../x` with `climbs`.
 - `files.unzip(blob, { prefix, maxEntries, maxBytes, compress })` stores each file and returns the entries. It refuses a path that climbs with `invalid_input` (`details.reason`). Pass a `Blob` (`openAsBlob(path)` on Node). `unzip` needs a file system.
 
 ## Erase a file

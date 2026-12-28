@@ -948,12 +948,21 @@ for (const profile of PROFILES) {
   test(`${profile}: a link is refused once its time has passed`, async () => {
     const { stub, store } = await open(profile);
     const hash = await store.put(data(10, 43));
-    const { link } = await linkOf(store, hash, 1);
-    assert.equal((await stub.fetch(link.url)).status, 200);
-    await new Promise((resolve) => setTimeout(resolve, 2100));
-    const late = await stub.fetch(link.url);
-    assert.equal(late.status, 403);
-    assert.match(await late.text(), /Request has expired/);
+    // SigV4 dates have whole-second precision. Straddle expiry by one millisecond.
+    const realNow = Date.now;
+    let now = Math.floor(realNow() / 1000) * 1000;
+    Date.now = () => now;
+    try {
+      const { link } = await linkOf(store, hash, 1);
+      now += 999;
+      assert.equal((await stub.fetch(link.url)).status, 200);
+      now += 2;
+      const late = await stub.fetch(link.url);
+      assert.equal(late.status, 403);
+      assert.match(await late.text(), /Request has expired/);
+    } finally {
+      Date.now = realNow;
+    }
   });
 }
 

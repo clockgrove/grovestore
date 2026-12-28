@@ -21,6 +21,7 @@ import {
 } from "./blob-store-core.ts";
 import { putGzip, readGzip } from "./blob-store-gzip.ts";
 import {
+  checkZipPath,
   DEFAULT_ZIP_LIMITS,
   openZipEntry,
   readZipDirectory,
@@ -165,16 +166,9 @@ export interface FileStore {
   unzip(source: Blob | Uint8Array | ArrayBuffer, options?: UnzipOptions): Promise<FileEntry[]>;
 }
 
-function checkZipPath(path: unknown): string {
-  if (typeof path !== "string" || path === "")
-    throw invalid("A ZIP path is a non-empty string", "invalid");
-  if (!path.isWellFormed() || path.includes("\0") || path.includes("\\"))
-    throw invalid("A ZIP path holds a character that cannot be used", "invalid");
-  if (path.startsWith("/")) throw invalid("A ZIP path may not climb", "climbs");
-  for (const part of path.split("/")) {
-    if (part === "") throw invalid("A ZIP path has an empty part", "invalid");
-    if (part === "." || part === "..") throw invalid("A ZIP path may not climb", "climbs");
-  }
+function zipFilePath(path: unknown): string {
+  checkZipPath(path, "file");
+  checkName(path);
   return path;
 }
 
@@ -1077,7 +1071,7 @@ export function openFiles(store: BlobStore): FileStore {
             throw invalid("A ZIP item is a name or an object", "invalid");
           if ("hash" in spec && typeof spec.hash === "string") {
             const hash = parseHash(spec.hash);
-            const path = checkZipPath(spec.path ?? hash);
+            const path = zipFilePath(spec.path ?? hash);
             const stat = await store.stat(hash, { signal });
             yield {
               path,
@@ -1088,8 +1082,7 @@ export function openFiles(store: BlobStore): FileStore {
             continue;
           }
           const name = (spec as { name: string }).name;
-          checkName(name);
-          const path = checkZipPath((spec as { path?: string }).path ?? name);
+          const path = zipFilePath((spec as { path?: string }).path ?? name);
           const entry = await files.latest(name, { signal });
           if (!entry)
             throw new StoreError("not_found", "No file has this name", { details: { name } });

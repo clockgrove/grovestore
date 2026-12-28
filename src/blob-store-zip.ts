@@ -374,13 +374,20 @@ export interface ZipDirectoryEntry {
 
 const corrupt = (message: string) => invalid(message, "corrupt");
 
-const climbs = (path: string): boolean => {
-  if (path === "" || path.startsWith("/") || path.startsWith("\\") || /^[A-Za-z]:/.test(path))
-    return true;
-  if (path.includes("\\") || path.includes("\0")) return true;
-  const trimmed = path.endsWith("/") ? path.slice(0, -1) : path;
-  return trimmed.split("/").some((part) => part === "" || part === "." || part === "..");
-};
+export function checkZipPath(path: unknown, kind: "file" | "directory"): asserts path is string {
+  if (typeof path !== "string" || !path.isWellFormed())
+    throw invalid("A ZIP path must be a well-formed string", "invalid");
+  // A colon can be literal name data. Reject drive roots and drive-relative parent traversal.
+  const driveEscape = /^[A-Za-z]:(?:\/|\.\.(?:\/|$))/.test(path);
+  const name = kind === "directory" ? path.slice(0, -1) : path;
+  if (
+    driveEscape ||
+    path.includes("\\") ||
+    path.includes("\0") ||
+    name.split("/").some((part) => part === "" || part === "." || part === "..")
+  )
+    throw invalid("ZIP entry leaves its target", "climbs", { path });
+}
 
 const safeNumber = (value: bigint): number => {
   if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw corrupt("ZIP value is out of range");
@@ -456,7 +463,7 @@ export async function readZipDirectory(
     throw invalid("ZIP has too many entries", "too_many_entries", { limit: limits.maxEntries });
   if (directoryOffset + directorySize > size) throw corrupt("ZIP directory is outside the archive");
 
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const reader = new ByteReader(
     source.slice(directoryOffset, directoryOffset + directorySize).stream(),
   );
@@ -482,7 +489,8 @@ export async function readZipDirectory(
       } catch {
         throw invalid("ZIP entry name is not UTF-8", "invalid");
       }
-      if (climbs(path)) throw invalid("ZIP entry leaves its target", "climbs", { path });
+      const directory = path.endsWith("/");
+      checkZipPath(path, directory ? "directory" : "file");
       if (flags & 1 || (method !== 0 && method !== 8))
         throw new StoreError(
           "unsupported",
@@ -533,7 +541,7 @@ export async function readZipDirectory(
           (time & 31) * 2,
         ),
       );
-      if (path.endsWith("/")) continue;
+      if (directory) continue;
       total += usize;
       entries.push({
         path,
