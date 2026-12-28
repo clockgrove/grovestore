@@ -111,6 +111,18 @@ describe("serveStore reuseStored", () => {
 });
 
 describe("serveStore reuseStored over withRules", () => {
+  it("rejects a disallowed reuse name before looking up a missing hash", async () => {
+    const store = await openBlobStore("memory://reuse-name");
+    const handler = serveStore(openFiles(withRules(store, { names: /^ok/ })), {
+      basePath: "/files",
+      authorize: () => true,
+      reuseStored: true,
+    });
+    const response = await handler(post("/files/bad.txt?stored", { hash, size: bytes.length }));
+    assert.equal(response.status, 422);
+    assert.deepEqual(await response.json(), { error: { kind: "invalid_input", rule: "name" } });
+  });
+
   it("checks the store's rules before it records a name", async () => {
     const html = "<p>twenty-five bytes!</p>";
     const base = await openBlobStore("memory://reuse-rules");
