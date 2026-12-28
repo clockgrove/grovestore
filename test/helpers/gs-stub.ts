@@ -404,7 +404,9 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       }
       if (req.headers["content-range"]?.match(/^bytes \d+-\d+\/\*$/)) {
         res.writeHead(308, { Range: `bytes=0-${session.size - 1}` });
-        res.end();
+        // Google ends the empty body after the headers have left.
+        res.flushHeaders();
+        setTimeout(() => res.end(), 5);
         return;
       }
       if (adc.expire) {
