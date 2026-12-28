@@ -25,7 +25,7 @@ import {
   StoreError,
 } from "./blob-store.ts";
 
-import { SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
+import { isMissingModule, SDK_PACKAGES, type SdkPackage, installCommand } from "./sdk.ts";
 
 const BLOCK_BYTES = 4 * 1024 * 1024;
 const SHARE_MAX_EXPIRES_IN_S = 604800;
@@ -41,6 +41,7 @@ function sasToken(token: string | undefined) {
  */
 function missing(peer: SdkPackage) {
   return (cause: unknown): never => {
+    if (!isMissingModule(cause)) throw cause;
     const { name, version } = peer;
     const install = installCommand([peer]);
     throw new StoreError("unsupported", `The az store needs ${name}@${version}. Run ${install}`, {

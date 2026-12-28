@@ -1,5 +1,5 @@
 import { StoreError } from "./blob-store-core.ts";
-import { installCommand, type SdkPackage } from "./sdk.ts";
+import { isMissingModule, installCommand, type SdkPackage } from "./sdk.ts";
 
 /** Splits a stream into parts of partBytes, the last one holding the rest; a part is last only once the stream ended. */
 export async function* uploadParts(stream: ReadableStream<Uint8Array>, partBytes: number) {
@@ -44,10 +44,9 @@ export async function* uploadParts(stream: ReadableStream<Uint8Array>, partBytes
  */
 export function missingPackage(scheme: "gs" | "vercel-blob", peer: SdkPackage) {
   return (cause: unknown): never => {
+    if (!isMissingModule(cause)) throw cause;
     const { name, version } = peer;
     const install = installCommand([peer]);
-    const code = (cause as NodeJS.ErrnoException)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
     throw new StoreError(
       "unsupported",
       `A ${scheme} store needs ${name} ${version}; install it with: ${install}`,

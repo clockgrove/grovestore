@@ -29,7 +29,7 @@ import {
   StoreError,
 } from "./blob-store-core.ts";
 
-import { SDK_PACKAGES, installCommand } from "./sdk.ts";
+import { isMissingModule, SDK_PACKAGES, installCommand } from "./sdk.ts";
 
 const HASH = /^[0-9a-f]{64}$/;
 // Where the SDK switches from one request to a multipart upload.
@@ -91,8 +91,7 @@ async function loadProvider(answer: Federated) {
     const { defaultProvider } = await import("@aws-sdk/credential-provider-node");
     return (options?: RefreshOptions) => defaultProvider({ ignoreCache: true })(options);
   } catch (cause) {
-    const code = (cause as { code?: string } | null)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
+    if (!isMissingModule(cause)) throw cause;
     const { name, version } = SDK_PACKAGES.s3[answer.kind];
     const install = installCommand([{ name, version }]);
     throw new StoreError(
@@ -119,8 +118,7 @@ async function loadSdk(): Promise<Sdk> {
     const presigner = await import("@aws-sdk/s3-request-presigner");
     return { s3, storage, presigner };
   } catch (cause) {
-    const code = (cause as { code?: string } | null)?.code;
-    if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") throw cause;
+    if (!isMissingModule(cause)) throw cause;
     const packages = SDK_PACKAGES.s3.base;
     const install = installCommand(packages);
     throw new StoreError("unsupported", `An s3 store needs the AWS SDK. Run ${install}`, {
