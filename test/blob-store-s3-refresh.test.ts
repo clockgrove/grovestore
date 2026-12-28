@@ -243,8 +243,8 @@ for (const phase of ["last part", "completion"]) {
     const renewed = Promise.withResolvers<void>();
     let paused = false;
     stub.handle = async (request, options) => {
-      const completing = request.method === "POST" && request.query.uploadId !== undefined;
-      if (!paused && (phase === "completion" ? completing : request.query.partNumber === "3")) {
+      const completing = request.method === "POST" && request.query?.uploadId !== undefined;
+      if (!paused && (phase === "completion" ? completing : request.query?.partNumber === "3")) {
         paused = true;
         await renewed.promise;
       }
@@ -273,7 +273,7 @@ test("syncStores restores a blob deleted before multipart renewal completes", as
   const { hash } = plantOld(stub, bytes);
   const handle = stub.handle.bind(stub);
   stub.handle = (request, options) => {
-    if (request.method === "POST" && request.query.uploadId !== undefined) {
+    if (request.method === "POST" && request.query?.uploadId !== undefined) {
       stub.objects.delete(objectKey(hash));
     }
     return handle(request, options);
