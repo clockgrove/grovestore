@@ -99,7 +99,10 @@ describe("fallback store", () => {
       const store = await combine([await openBlobStore("memory:"), await openBlobStore("memory:")]);
       const create = localFiles.createTemp;
       assert.ok(create);
-      t.mock.method(localFiles, "createTemp", async (dir: string) => {
+      t.after(() => {
+        localFiles.createTemp = create;
+      });
+      localFiles.createTemp = async (dir) => {
         const file = await create(dir);
         return {
           ...file,
@@ -108,7 +111,7 @@ describe("fallback store", () => {
             throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
           },
         };
-      });
+      };
       const bytes = enc("upload");
       await assert.rejects(
         store.putStream(sha(bytes), new Blob([bytes]).stream(), { size: bytes.length }),
