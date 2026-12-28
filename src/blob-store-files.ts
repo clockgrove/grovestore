@@ -4,6 +4,7 @@ import {
   type BlobStore,
   type CallOptions,
   ImportCopy,
+  localCopies,
   type Original,
   originalsOf,
   parseHash,
@@ -659,7 +660,7 @@ export function openFiles(store: BlobStore): FileStore {
         // A local write must settle before rollback can remove an entry that landed.
         const signal = local ? undefined : callSignal;
         callSignal.throwIfAborted();
-        entry = await writeEntry(
+        return writeEntry(
           hash,
           size,
           {
@@ -678,11 +679,12 @@ export function openFiles(store: BlobStore): FileStore {
             if (local) local.entryKey = entryKey(parseId(id));
           },
         );
-        return entry;
       };
-      const copy: ImportCopy = new ImportCopy(callSignal, async () => {
-        await record(copy);
-      });
+      const copy = localCopies.has(originals)
+        ? new ImportCopy(callSignal, async (local) => {
+            entry = await record(local);
+          })
+        : { signal: callSignal };
       if ((await originals.copy(key, read.identity, hash, copy)) === "changed")
         return { kind: "changed", key };
       entry ??= await record();

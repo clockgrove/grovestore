@@ -414,9 +414,9 @@ export class ImportCopy implements CallOptions {
   commit: () => Promise<void>;
   entryKey?: string;
 
-  constructor(signal: AbortSignal, commit: () => Promise<void>) {
+  constructor(signal: AbortSignal, commit: (copy: ImportCopy) => Promise<void>) {
     this.signal = signal;
-    this.commit = commit;
+    this.commit = () => commit(this);
   }
 }
 
@@ -1504,6 +1504,8 @@ type Sender = (
 const senders = new WeakMap<object, Sender>();
 type FileRecords = RecordStore & Pick<StoreBackend, "writeIdentity">;
 const recordStores = new WeakMap<object, FileRecords>();
+/** File copies can finish the entry under the same claim as the blob. */
+export const localCopies = new WeakSet<OriginalStore>();
 const originalStores = new WeakMap<object, OriginalStore>();
 
 /** Internal, not exported by the package: the originals a store's backend can read and copy, when it can. */
@@ -2795,7 +2797,7 @@ function wrapBackendAsStore(
   }
   const originals = backend.originals;
   if (originals) {
-    originalStores.set(store, {
+    const wrapped: OriginalStore = {
       async list(prefix, options) {
         throwIfAborted(options?.signal);
         checkOriginalKey(prefix, "prefix", true);
@@ -2815,12 +2817,14 @@ function wrapBackendAsStore(
             details: { hash },
           });
         }
-        const wait = options instanceof ImportCopy ? settleWrite : raceAbort;
+        const wait = localCopies.has(originals) ? settleWrite : raceAbort;
         return wait(options?.signal, () =>
           guarded(() => originals.copy(key, identity, hash, options)),
         );
       },
-    });
+    };
+    if (localCopies.has(originals)) localCopies.add(wrapped);
+    originalStores.set(store, wrapped);
   }
   if (observer) {
     observeStore(store, scheme, observer);

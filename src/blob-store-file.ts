@@ -36,7 +36,7 @@ import {
   StoreError,
   type StoreOperation,
 } from "./blob-store.ts";
-import { ImportCopy } from "./blob-store-core.ts";
+import { ImportCopy, localCopies } from "./blob-store-core.ts";
 import type {
   Original,
   OriginalStore,
@@ -278,7 +278,12 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
       signal?.throwIfAborted();
       try {
         await mkdir(lock);
-        await mkdir(owner);
+        try {
+          await mkdir(owner);
+        } catch (error) {
+          await fsp.rmdir(lock).catch(() => {});
+          throw error;
+        }
         break;
       } catch (error) {
         if (codeOf(error) === "ENOENT" && attempt < 100) continue;
@@ -287,9 +292,13 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
         // different name and keeps the parent nonempty.
         if (attempt === 0) {
           try {
+            if (!(await lstat(lock)).isDirectory()) throw error;
             const [name] = await readdir(lock);
             const path = name ? join(lock, name) : lock;
-            if ((await stat(path)).mtimeMs < Date.now() - staleTempMs) {
+            if (
+              (!name || /^[0-9a-f-]{36}$/.test(name)) &&
+              (await lstat(path)).mtimeMs < Date.now() - staleTempMs
+            ) {
               if (name) await fsp.rmdir(path);
               await fsp.rmdir(lock);
               continue;
@@ -794,6 +803,7 @@ export function openFileRoot(root: string, options?: { staleTempMs?: number }): 
     },
   };
 
+  localCopies.add(originals);
   return {
     records,
     originals,

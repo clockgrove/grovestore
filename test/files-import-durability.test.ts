@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -77,7 +78,7 @@ it("cleans up an interrupted import when aborted during the flush", async (t) =>
   const controller = new AbortController();
   const reason = new Error("stop");
   const { root, events, blobs } = await setup(t, () => controller.abort(reason));
-  // The registry rejects immediately on abort. Await the adapter itself to observe cleanup.
+  // Exercise the adapter directly, including callers without an entry to write.
   const { originals } = openFileRoot(root);
   assert.ok(originals);
   const [item] = (await originals.list("original", {})).items;
@@ -142,4 +143,28 @@ it("preserves a previously stored hash when recording an import fails", async (t
   const [result] = await run();
   assert.equal(result?.kind, "failed");
   assert.equal(await fsp.readFile(target, "utf8"), "content");
+});
+
+it("keeps a concurrent put of the same bytes when the import rolls back", async (t) => {
+  let put: Promise<string> | undefined;
+  const { run, store, target } = await setup(t, undefined, (path, done) => {
+    if (done && path === target && !put) put = store.put(new TextEncoder().encode("content"));
+    if (!done && path.includes(join("metadata", "names") + sep))
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+  });
+  const [result] = await run();
+  assert.equal(result?.kind, "failed");
+  assert.equal(await put, sha256Hex("content"));
+  assert.equal(await fsp.readFile(target, "utf8"), "content");
+});
+
+it("recovers an abandoned publication claim for the same hash", async (t) => {
+  const { run, blobs } = await setup(t);
+  const hash = sha256Hex("content");
+  const owner = join(blobs, `.${hash}.lock`, randomUUID());
+  await fsp.mkdir(owner, { recursive: true });
+  await fsp.utimes(owner, new Date(0), new Date(0));
+  const [result] = await run();
+  assert.equal(result?.kind, "imported");
+  assert.deepEqual(await fsp.readdir(blobs), [hash]);
 });
