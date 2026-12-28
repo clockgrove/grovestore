@@ -2,10 +2,6 @@
  * The vercel-blob store: blobs under `<prefix>/sha256/<hash>` in one Vercel Blob store, through the `@vercel/blob` SDK.
  * The SDK makes its own requests with the global fetch and its own retries, so the registry's `fetch` is not used.
  */
-import { openAsBlob } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   type ByteRange,
   type CallOptions,
@@ -28,22 +24,41 @@ const ONE_REQUEST_BYTES = 100 * 1024 * 1024;
 const PART_BYTES = 8 * 1024 * 1024;
 const MAX_PATHNAME = 950;
 
-// Core verification checks size at EOF. Bound temporary storage even for a source that never ends.
-async function* uploadChunks(stream: ReadableStream<Uint8Array>, size: number) {
-  const reader = stream.getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size -= value.byteLength;
-      if (size < 0) throw new StoreError("hash_mismatch", "The bytes exceed the declared size");
-      yield value;
+// Fetch asks a Blob for a new stream on each SDK attempt. Reopen the verified source
+// without adding a second spool file. A one-shot source rejects its second open.
+function streamingBody(source: StreamSource, size: number, stop: AbortController) {
+  return new (class extends Blob {
+    override get size() {
+      return size;
     }
-    if (size !== 0)
-      throw new StoreError("hash_mismatch", "The bytes fall short of the declared size");
-  } finally {
-    reader.cancel().catch(() => {});
-  }
+
+    override stream() {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      let remaining = size;
+      return new ReadableStream<Uint8Array<ArrayBuffer>>({
+        async pull(controller) {
+          try {
+            reader ??= source().getReader();
+            const { done, value } = await reader.read();
+            if (done) return controller.close();
+            remaining -= value.length;
+            // Never finish a Content-Length body before core verification at EOF.
+            if (remaining <= 0) {
+              while (!(await reader.read()).done) {}
+              controller.enqueue(Uint8Array.from(value));
+              controller.close();
+              return;
+            }
+            controller.enqueue(Uint8Array.from(value));
+          } catch (error) {
+            stop.abort(error);
+            throw error;
+          }
+        },
+        cancel: (reason) => reader?.cancel(reason).catch(() => {}),
+      });
+    }
+  })();
 }
 
 function parseUri(uri: URL) {
@@ -331,25 +346,30 @@ export const vercelBlobAdapter: StoreAdapter = {
           ...auth,
           abortSignal: signal,
         };
+        if (size <= PART_BYTES) {
+          const bytes = new Uint8Array(size);
+          let offset = 0;
+          // Keep reading oversized input to EOF for the core's full mismatch details.
+          const reader = source().getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (offset + value.length <= size) bytes.set(value, offset);
+            offset += value.length;
+          }
+          await sdk.put(key, new Blob([bytes]), common);
+          return;
+        }
         if (size <= ONE_REQUEST_BYTES) {
-          // The SDK reuses the body on retry. Read and verify the source once, before any attempt.
-          if (size <= PART_BYTES) {
-            const bytes = new Uint8Array(size);
-            let offset = 0;
-            for await (const chunk of uploadChunks(source(), size)) {
-              bytes.set(chunk, offset);
-              offset += chunk.length;
-            }
-            await sdk.put(key, new Blob([bytes]), common);
-          } else {
-            const dir = await mkdtemp(join(tmpdir(), "grovestore-vercel-"));
-            try {
-              const file = join(dir, "body");
-              await writeFile(file, uploadChunks(source(), size), { signal });
-              await sdk.put(key, await openAsBlob(file), common);
-            } finally {
-              await rm(dir, { recursive: true, force: true });
-            }
+          const stop = new AbortController();
+          try {
+            await sdk.put(key, streamingBody(source, size, stop), {
+              ...common,
+              abortSignal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+            });
+          } catch (error) {
+            stop.signal.throwIfAborted();
+            throw error;
           }
           return;
         }
