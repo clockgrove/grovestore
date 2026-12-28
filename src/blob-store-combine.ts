@@ -9,6 +9,8 @@ import {
   type StoreBackend,
   type StoreDescription,
   StoreError,
+  isSingleUse,
+  replayFile,
   type StoreErrorKind,
   type StoreOperation,
   type StoreEntry,
@@ -168,7 +170,7 @@ export async function* sortedUnion<T>(
 export interface FallbackStoreOptions {
   /** The stores to read from in order; the first is the main store. At least one. */
   stores: BlobStore[];
-  /** "all" (default): a write goes to every store and fails when one fails. "first": it goes to the first store, whose failure fails the call, then to the others, whose failures are ignored. */
+  /** Writes run in order. "all" (default) requires every store to succeed. "first" requires only the main store and ignores later failures. */
   write?: "all" | "first";
   /** List from the next store that answers when the main store's list is unavailable; the entries may then be older than the main store's. Default: the error is thrown. */
   olderList?: boolean;
@@ -215,20 +217,19 @@ export function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapt
   const removers = stores.filter((s) => s.remove);
   const lister = (store: BlobStore, entries: boolean) => (entries ? store.listEntries : store.list);
 
+  const requiredWrites = write === "first" ? 1 : stores.length;
+
   async function writeTo(
     signal: AbortSignal | undefined,
-    send: (store: BlobStore) => Promise<unknown>,
+    send: (store: BlobStore, index: number) => Promise<unknown>,
   ): Promise<void> {
-    if (write === "all") {
-      for (const store of stores) await send(store);
-      return;
-    }
-    await send(main);
-    for (const store of stores.slice(1)) {
+    for (const [index, store] of stores.entries()) {
+      signal?.throwIfAborted();
       try {
-        await send(store);
-      } catch {
-        if (signal?.aborted) throw signal.reason;
+        await send(store, index);
+      } catch (error) {
+        if (index < requiredWrites) throw error;
+        signal?.throwIfAborted();
       }
     }
   }
@@ -280,8 +281,7 @@ export function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapt
             operations: {
               get: bestReport(report("get")),
               has: bestReport(report("has")),
-              put:
-                write === "all" ? worstReport(report("put")) : bestReport([first.operations.put]),
+              put: worstReport(report("put").slice(0, requiredWrites)),
               list: olderList ? bestReport(report("list")) : bestReport([first.operations.list]),
               remove: worstReport(report("remove")),
               share: none,
@@ -315,31 +315,43 @@ export function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapt
           firstThatAnswers(stores, (s) => s.stat(hash, { signal: callOptions?.signal })),
         async putStream(hash, source, putOptions: PutStreamOptions) {
           const { size, signal, refresh } = putOptions;
-          // The body can be read once, so every store reads its own branch of it at the same time.
-          let rest = source();
-          const branches: ReadableStream<Uint8Array>[] = [];
-          for (let i = 1; i < stores.length; i++) {
-            const [branch, remainder] = rest.tee();
-            branches.push(branch);
-            rest = remainder;
+          const once = stores.length > 1 && isSingleUse(source);
+          const file = once ? await replayFile() : undefined;
+          async function open(index: number): Promise<ReadableStream<Uint8Array>> {
+            if (!once) return source();
+            // Without a filesystem the accepted main blob is the only replayable copy.
+            if (index > 0) return file ? file.read() : main.getStream(hash, { signal });
+            if (!file) return source();
+            // Backpressure from either write bounds the amount read ahead.
+            let written = 0;
+            return source().pipeThrough(
+              new TransformStream<Uint8Array, Uint8Array>({
+                async transform(chunk, controller) {
+                  written += chunk.byteLength;
+                  // Bound the file, but let the verifier see the full hash and byte count.
+                  if (written <= size) await file.write(chunk);
+                  controller.enqueue(chunk);
+                },
+                flush: () => file.close(),
+              }),
+            );
           }
-          branches.push(rest);
-          const results = await Promise.allSettled(
-            stores.map(async (store, i) => {
-              const branch = branches[i] as ReadableStream<Uint8Array>;
+          try {
+            await writeTo(signal, async (store, index) => {
+              const body = await open(index);
               try {
-                await store.putStream(hash, branch, { size, signal, refresh });
+                await store.putStream(hash, body, { size, signal, refresh });
               } catch (error) {
-                await branch.cancel().catch(() => {});
+                // A store can refuse a write before taking a reader.
+                void body.cancel().catch(() => {});
                 throw error;
               }
-            }),
-          );
-          const failed = (write === "all" ? results : results.slice(0, 1)).find(
-            (r): r is PromiseRejectedResult => r.status === "rejected",
-          );
-          if (failed) throw failed.reason;
-          if (signal?.aborted) throw signal.reason;
+            });
+            signal?.throwIfAborted();
+          } finally {
+            await file?.close().catch(() => {});
+            await file?.remove().catch(() => {});
+          }
         },
         getStream: (hash, readOptions) =>
           streamFromFirst(stores, (s) => s.getStream(hash, { signal: readOptions?.signal })),

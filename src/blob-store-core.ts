@@ -134,6 +134,13 @@ export interface PutStreamOptions extends PutOptions {
 /** Opens the body from its start; an adapter calls it again to restart a write. */
 export type StreamSource = () => ReadableStream<Uint8Array>;
 
+const singleUse = new WeakSet<StreamSource>();
+
+/** Internal: a direct putStream body has no second reader. */
+export function isSingleUse(source: StreamSource): boolean {
+  return singleUse.has(source);
+}
+
 export interface WriteIdentity {
   /** Unix milliseconds at the precision the store reports. */
   modifiedAt: number;
@@ -1375,6 +1382,34 @@ function requireFiles(operation: "putFile" | "getFile"): LocalFiles {
   return platform.files;
 }
 
+/** Internal: keep a one-shot body for later writes while its first destination reads it. */
+export async function replayFile(): Promise<TempFile | undefined> {
+  const files = platform.files;
+  if (!files?.createTemp || !files.tempDir) return undefined;
+  return openTemp(files.createTemp.bind(files), files.tempDir());
+}
+
+// Classify disk errors before a downstream reader can mistake them for bad input.
+async function openTemp(
+  create: (dir: string) => Promise<TempFile>,
+  dir: string,
+): Promise<TempFile> {
+  async function writing<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      throw tempFailure(error, dir);
+    }
+  }
+  const file = await writing(() => create(dir));
+  return {
+    write: (bytes) => writing(() => file.write(bytes)),
+    close: () => writing(() => file.close()),
+    read: () => file.read(),
+    remove: () => file.remove(),
+  };
+}
+
 /** A stream of unknown size spooled into a temporary file, hashed on the way. */
 export interface Spooled {
   temp: TempFile;
@@ -1422,14 +1457,9 @@ export async function spoolStream(
   }
   const reader = source.getReader();
   let temp: TempFile | undefined;
-  let dir = "";
   try {
-    dir = tempDirOf.call(files, tempDir);
-    try {
-      temp = await createTemp.call(files, dir);
-    } catch (error) {
-      throw tempFailure(error, dir);
-    }
+    const dir = tempDirOf.call(files, tempDir);
+    temp = await openTemp(createTemp.bind(files), dir);
     const digest = createHash("sha256");
     let count = 0;
     const head = new Uint8Array(options.headBytes ?? 0);
@@ -1457,18 +1487,11 @@ export async function spoolStream(
         head.set(take, headLength);
         headLength += take.length;
       }
-      try {
-        await temp.write(result.value);
-      } catch (error) {
-        throw tempFailure(error, dir);
-      }
+      await temp.write(result.value);
     }
-    const file = temp;
-    await file.close().catch((error) => {
-      throw tempFailure(error, dir);
-    });
+    await temp.close();
     return {
-      temp: file,
+      temp,
       hash: digest.digest("hex"),
       size: count,
       dir,
@@ -1611,7 +1634,7 @@ function wrapBackendAsStore(
     signal: AbortSignal | undefined,
     refresh?: boolean,
     progress?: Reporter,
-    spooled?: boolean,
+    input?: "spooled" | "single-use",
   ): Promise<void> {
     const options = { size, signal, ...(refresh ? { refresh: true } : {}) };
     if (progress) {
@@ -1620,13 +1643,14 @@ function wrapBackendAsStore(
         const wrapper: ReadableStream<Uint8Array> = countingStream(
           open(),
           (bytes) => {
-            if (!spooled && !drained.has(wrapper)) progress.update(bytes);
+            if (input !== "spooled" && !drained.has(wrapper)) progress.update(bytes);
           },
           () => {},
         );
         return wrapper;
       };
     }
+    if (input === "single-use") singleUse.add(source);
     const result = await settleWrite(signal, async (): Promise<void | "held"> => {
       if (backend.putStream) {
         const putStream = backend.putStream;
@@ -2183,7 +2207,7 @@ function wrapBackendAsStore(
             signal,
             refresh,
             progress,
-            true,
+            "spooled",
           );
           return hash;
         } catch (error) {
@@ -2240,6 +2264,7 @@ function wrapBackendAsStore(
         signal,
         refresh,
         progressReporter(options?.onProgress, size),
+        "single-use",
       );
       return hash;
     },

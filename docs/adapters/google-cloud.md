@@ -21,11 +21,11 @@ A credential that cannot sign makes `share` fail `unsupported` with `details.ope
 
 ## Retries
 
-On `gs` the SDK's own retries stay off, so upload memory stays flat. The adapter retries a request Google Cloud answers with 408, 429 or 5xx, and a connection refused, reset or closed before an answer arrives, at most 3 tries per call, waiting about 200 ms then 1 s (jittered), and stops at once when the call's `signal` aborts. This covers:
+On `gs` the SDK's own retries stay off, so upload memory stays flat. The adapter retries a request Google Cloud answers with 408, 429 or 5xx, and a connection refused, reset or closed before an answer arrives, at most 3 tries per request, waiting about 200 ms then 1 s (jittered), and stops at once when the call's `signal` aborts. This covers:
 
 - `has`, `stat`, and `get`, `getStream` and `getRangeUnverified` up to the first byte. A failure mid-stream reaches the caller.
 - Each page of `list` and `listEntries`, and the existence check of `share`.
-- Create-only writes. A retry starts a new create-only upload session and reads the bytes again. `put` and `putFile` can, but a `putStream` body cannot be read again, so a failed `putStream` fails with the first error (`unavailable`) and stores nothing. To retry it, open a new stream. If an earlier try had already stored the blob, even when its answer was lost, the retry finds it held and succeeds, with one object stored.
+- Create-only writes. For uploads split into 4 MiB parts, `put`, `putStream` and `putFile` retry each buffered part in the same session, including the last. If the final connection drops, the adapter checks whether the blob was stored before resending it. If those retries fail, the upload stops. When a retry needs a new session, `put` and `putFile` can read the bytes again. A `putStream` body cannot be read again, so open a new stream to retry after an `unavailable` error. If an earlier try had already stored the blob, even when its answer was lost, the retry finds it held and succeeds, with one object stored.
 - The requests that keep the records of named files (`openFiles`): their put, get, list and remove.
 
 `remove` and `removeIf` are not retried, because a refused delete may have been applied. The idle timeout, failed credentials and other 4xx answers are not retried. After the last try the call fails `unavailable`, with `details.status` when Google Cloud answered. A dropped connection has none.

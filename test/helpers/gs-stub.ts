@@ -72,6 +72,7 @@ export async function gsStub(t: TestContext, prefix = "pre") {
     refuseSignBlob: false,
     requests: 0,
     failNext: [] as number[],
+    onUploadPart: undefined as ((range: string) => number) | undefined,
     dropAfterCommit: 0,
     onBeforePatch: undefined as ((hash: string) => void) | undefined,
     onBeforeDelete: undefined as ((hash: string) => void | Promise<void>) | undefined,
@@ -223,7 +224,10 @@ export async function gsStub(t: TestContext, prefix = "pre") {
       );
     }
     knobs.requests++;
-    const scripted = knobs.failNext.shift();
+    const scripted =
+      (req.method === "PUT" && session
+        ? knobs.onUploadPart?.(req.headers["content-range"] ?? "")
+        : undefined) ?? knobs.failNext.shift();
     if (scripted === -1) return req.socket.destroy();
     if (scripted) {
       req.resume();

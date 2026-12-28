@@ -2,7 +2,7 @@
 
 | Export | Kind | What it is |
 | --- | --- | --- |
-| `createFallbackAdapter` | function | Builds an adapter that reads from stores in order and writes to all or the first (`FallbackStoreOptions`) |
+| `createFallbackAdapter` | function | Builds an adapter that reads from stores in order and writes to the main store before its copies (`FallbackStoreOptions`) |
 | `createCacheAdapter` | function | Builds an adapter that keeps recent blobs of an origin store in a cache store (`CacheStoreOptions`) |
 | `createTieredAdapter` | function | Builds an adapter that sends each blob to one of two stores by size or rule (`TieredStoreOptions`) |
 
@@ -37,6 +37,10 @@ Each builder throws `StoreError` of kind `invalid_input` for a bad option. A com
 | `write` | `"all" \| "first"` | `"all"` (default): a write goes to every store and fails when one fails; `"first"`: it goes to the first store, whose failure fails the call, then to the others, whose failures are ignored |
 | `olderList` | `boolean` | when the main store's list is `unavailable`, list from the next store that answers; those entries may be older. Default `false`: the error is thrown |
 | `scheme` | `string` | the scheme the adapter opens; default `"fallback"` |
+
+Writes run in order. If the first store refuses a write, the others receive nothing and keep any copies they already hold. With `"all"`, a later failure stops the write and leaves earlier successes in place. With `"first"`, the remaining copies are tried even if one fails.
+
+On Node, a fallback with multiple stores saves `putStream` input in a temporary file as the first store reads it. Allow space for the declared size in the system temporary folder. Each copy reopens that file, which is removed when the call settles. Without a filesystem, each copy streams the accepted blob from the main store, which must allow reads. For `putFile` and `put` of a Blob, File or stream, the fallback reopens the input or its temporary file for each store.
 
 A read (`get`, `stat`, `getStream`, `getRangeUnverified`) tries the stores in order and moves on after an error of kind `unavailable`, `not_found` or `hash_mismatch`; any other error is thrown. A stream moves on only when it fails before its first byte; after that the error reaches the reader. `has` is `true` when any store has the blob and throws only when no store answered. When every store fails, the call throws `not_found` if every store said `not_found`, and otherwise the first error of another kind. `remove` runs on every store that offers it and is `true` when any removed the blob. `list` and `listEntries` come from the first store, or with `olderList` from the next one that answers only when the failure is `unavailable` and nothing was yielded yet. `describe()` reports `get` and `has` as the most capable of the stores; `put` as the least capable with `write: "all"` and the first store's with `"first"`; `list` as the first store's, or with `olderList` the most capable; `remove` as the least capable; `auth` is the first store's.
 
