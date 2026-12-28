@@ -25,7 +25,15 @@ import {
 } from "./blob-store-zip.ts";
 import type { BulkInputs } from "./blob-store-bulk.ts";
 import { FOUND_TYPE, type FoundType, RULES_CHECKED, rulesOf } from "./blob-store-rules.ts";
-import { checkName, decode, globOf, invalid, listingPrefixes } from "./blob-store-files-names.ts";
+import {
+  checkLength,
+  checkName,
+  decode,
+  globOf,
+  invalid,
+  listingPrefixes,
+  MAX_NAME_LENGTH,
+} from "./blob-store-files-names.ts";
 
 /** A stored file as its record tells it. */
 export interface FileEntry {
@@ -196,11 +204,6 @@ function parseId(id: unknown): ParsedId {
   const encoded = id.slice(27);
   const name = decode(encoded);
   if (name === undefined) throw bad();
-  try {
-    if (checkName(name) !== encoded) throw bad();
-  } catch {
-    throw bad();
-  }
   return { id, tid, name, encoded };
 }
 
@@ -511,19 +514,21 @@ export function openFiles(store: BlobStore): FileStore {
   // that writes a temporary sibling first needs room for it when the name's last part is shorter.
   // Takes the name checked without a length limit and returns it encoded within this store's limit.
   const checkRoom = (
-    name: string | undefined,
     checked: string | undefined,
     expiresAt: Date | undefined,
   ): string | undefined => {
-    if (name === undefined) return undefined;
+    if (checked === undefined) return undefined;
     const { maxKeyLength: room, tempPartLength = 0 } = records();
     const overhead = markerKey("0".repeat(64), expiresAt, `${"0".repeat(26)}/`).length;
-    const lastPart = checked?.slice(checked.lastIndexOf("/") + 1).length ?? 0;
+    const lastPart = checked.slice(checked.lastIndexOf("/") + 1).length;
     const limit =
       room === undefined
-        ? 900
-        : Math.max(0, Math.min(900, room - overhead - Math.max(0, tempPartLength - lastPart)));
-    return checkName(name, limit);
+        ? MAX_NAME_LENGTH
+        : Math.max(
+            0,
+            Math.min(MAX_NAME_LENGTH, room - overhead - Math.max(0, tempPartLength - lastPart)),
+          );
+    return checkLength(checked, limit);
   };
 
   /** Writes the marker, then whatever `between` writes, then the entry; a crash between them never leaves an entry without its marker. */
@@ -615,7 +620,7 @@ export function openFiles(store: BlobStore): FileStore {
       { signal: callSignal }: BulkWorkOptions,
     ): Promise<ImportFinding> => {
       const { key } = original;
-      const encoded = checkRoom(key, checkName(key, null), undefined) as string;
+      const encoded = checkRoom(checkName(key, null), undefined) as string;
       const recordKey = `imports/${encoded}`;
       const done = await rec.get(recordKey, { signal: callSignal });
       if (done) {
@@ -686,7 +691,7 @@ export function openFiles(store: BlobStore): FileStore {
       // A malformed name fails before the options; its length is checked below against this store's limit.
       const checked = name === undefined ? undefined : checkName(name, null);
       checkPutOptions(options);
-      const encoded = checkRoom(name, checked, expiresAt);
+      const encoded = checkRoom(checked, expiresAt);
       const old = replaces === undefined ? undefined : parseId(replaces);
       let hash: string;
       let size: number;
@@ -1070,14 +1075,14 @@ export function openFiles(store: BlobStore): FileStore {
     store,
     checkName(name) {
       records();
-      checkRoom(name, checkName(name, null), undefined);
+      checkRoom(checkName(name, null), undefined);
     },
     async record(hash, size, options) {
       records();
       const { name, contentType, signal } = options;
       const checked = name === undefined ? undefined : checkName(name, null);
       checkPutOptions({ contentType });
-      const encoded = checkRoom(name, checked, undefined);
+      const encoded = checkRoom(checked, undefined);
       return writeEntry(hash, size, { name, encoded, contentType, signal });
     },
   });
