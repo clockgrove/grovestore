@@ -32,6 +32,11 @@ import { isMissingModule, SDK_PACKAGES, type SdkPackage, installCommand } from "
 const BLOCK_BYTES = 4 * 1024 * 1024;
 const SHARE_MAX_EXPIRES_IN_S = 604800;
 
+// Azure can include the starting name or ignore startFrom entirely.
+function pastStart(name: string, after: string | undefined): boolean {
+  return after === undefined || name > after;
+}
+
 /** The permissions a SAS token grants, when it says. */
 function sasToken(token: string | undefined) {
   return new URLSearchParams(token).get("sp") ?? undefined;
@@ -399,7 +404,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
             if (next.done) return;
             for (const item of next.value.segment.blobItems) {
               const hash = item.name.slice(names.length);
-              if (after !== undefined && hash <= after) continue;
+              if (!pastStart(hash, after)) continue;
               if (item.name.startsWith(names) && /^[0-9a-f]{64}$/.test(hash)) yield { hash, item };
             }
           }
@@ -836,7 +841,7 @@ export function createAzAdapter(httpClient?: IHttpClient, endpoint?: string): St
               const { value } = await pages[Symbol.asyncIterator]().next();
               const keys = (value?.segment.blobItems ?? [])
                 .map((item: { name: string }) => item.name)
-                .filter((name: string) => name !== from && name.startsWith(metadataRoot))
+                .filter((name: string) => pastStart(name, from) && name.startsWith(metadataRoot))
                 .map((name: string) => name.slice(metadataRoot.length));
               const next = value?.continuationToken;
               return next ? { keys, cursor: next } : { keys };

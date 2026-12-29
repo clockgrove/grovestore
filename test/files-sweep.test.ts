@@ -34,7 +34,12 @@ const markerOf = (i: number): string | undefined =>
     : `hashes/${hashOf(i)}/${kindOf(i) === "expired" ? "000000001" : "zzzzzzzzz"}/${tid(i)}`;
 
 function synthetic(total: number) {
-  const seen = { afters: [] as (string | undefined)[], reads: 0, listPages: 0 };
+  const seen = {
+    recordStarts: [] as (string | undefined)[],
+    afters: [] as (string | undefined)[],
+    reads: 0,
+    listPages: 0,
+  };
   const forbid = () => {
     seen.reads++;
     throw new Error("an entry or blob was read");
@@ -46,6 +51,7 @@ function synthetic(total: number) {
     get: forbid,
     remove: forbid,
     async list(prefix: string, options?: RecordListOptions) {
+      if (!options?.cursor) seen.recordStarts.push(options?.after);
       seen.listPages++;
       const after = options?.cursor ?? options?.after;
       const limit = Math.min(options?.limit ?? 1000, 1000);
@@ -165,6 +171,13 @@ describe("files sweep over listings", () => {
     const rest = await collect(files, { after: stop.hash });
     assert.deepEqual(signature([...head, ...rest]), signature(full));
     assert.equal(seen.reads, 0);
+  });
+
+  it("an earlier checkpoint keeps both listings at the shard start", async () => {
+    const { files, seen } = await openSynthetic(3000);
+    await collect(files, { from: hashOf(2000), after: hashOf(10) });
+    assert.deepEqual(seen.afters, [hashOf(1999)]);
+    assert.deepEqual(seen.recordStarts, [`hashes/${hashOf(2000)}`]);
   });
 
   it("a shard lists blobs from its bound, not from the start", async () => {

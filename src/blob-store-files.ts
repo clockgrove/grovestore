@@ -550,7 +550,6 @@ export function openFiles(store: BlobStore): FileStore {
     }
     for await (const entry of store.listEntries({ signal: options.signal })) {
       checkOrder(entry.hash);
-      if (after !== undefined && entry.hash <= after) continue;
       if (before !== undefined && entry.hash >= before) return;
       yield entry;
     }
@@ -999,15 +998,13 @@ export function openFiles(store: BlobStore): FileStore {
         return { kind, hash: marker.hash, entry: refOf(marker), deleted: options.delete === true };
       };
 
-      const start =
-        resumeAfter !== undefined ? `hashes/${resumeAfter}/~` : from ? `hashes/${from}` : undefined;
-      const blobsAfter = resumeAfter ?? (from ? justBelow(from) : undefined);
-      const blobs = blobsOf(blobsAfter, before, { signal });
+      const resume = resumeAfter !== undefined && (from === undefined || resumeAfter >= from);
+      const lower = resume ? resumeAfter : from === undefined ? undefined : justBelow(from);
+      const start = resume ? `hashes/${resumeAfter}/~` : from ? `hashes/${from}` : undefined;
+      const blobs = blobsOf(lower, before, { signal });
       const markers = markersOf(start, before, { signal });
       let blob = await blobs.next();
       let marker = await markers.next();
-      const lower = (hash: string) => from === undefined || hash >= from;
-      while (!blob.done && !lower(blob.value.hash)) blob = await blobs.next();
 
       while (!blob.done || !marker.done) {
         signal?.throwIfAborted();
@@ -1027,6 +1024,9 @@ export function openFiles(store: BlobStore): FileStore {
         }
         const held = !blob.done && blob.value.hash === hash ? blob.value : undefined;
         if (held) blob = await blobs.next();
+
+        // A backend may ignore the start hint or only accept it on the first page.
+        if (lower !== undefined && hash <= lower) continue;
 
         let live = 0;
         for (const item of group) {
