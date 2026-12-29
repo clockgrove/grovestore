@@ -225,6 +225,17 @@ function makeRuleSet(rules: StoreRules): OwnRules {
     return effective;
   }
 
+  function checkedContent(content: InspectedContent, detected: string | undefined): CheckedContent {
+    const file: CheckedContent = {
+      hash: content.hash,
+      size: content.size,
+      head: content.head,
+      stream: () => content.open(),
+    };
+    if (detected !== undefined) file.type = detected;
+    return file;
+  }
+
   async function checkContent(
     content: InspectedContent,
     claim: Claim,
@@ -233,13 +244,7 @@ function makeRuleSet(rules: StoreRules): OwnRules {
     checkName(claim.name);
     const detected = detectType(content.head);
     const effective = settle(claim.contentType, detected);
-    const file: CheckedContent = {
-      hash: content.hash,
-      size: content.size,
-      head: content.head,
-      stream: () => content.open(),
-    };
-    if (detected !== undefined) file.type = detected;
+    const file = checkedContent(content, detected);
     if (claim.contentType !== undefined) file.claimedType = claim.contentType;
     if (claim.name !== undefined) file.name = claim.name;
     const options: CallOptions = content.signal ? { signal: content.signal } : {};
@@ -268,7 +273,7 @@ function makeRuleSet(rules: StoreRules): OwnRules {
   async function refusesBytes(content: InspectedContent): Promise<boolean> {
     if (maxSize !== undefined && content.size > maxSize) return true;
     const detected = detectType(content.head);
-    const passing = claims.findIndex((claimed) => {
+    const allowed = claims.some((claimed) => {
       try {
         settle(claimed, detected);
         return true;
@@ -277,15 +282,19 @@ function makeRuleSet(rules: StoreRules): OwnRules {
         throw e;
       }
     });
-    if (passing < 0) return true;
-    const claimed = claims[passing];
-    try {
-      await checkContent(content, claimed === undefined ? {} : { contentType: claimed });
-      return false;
-    } catch (e) {
-      if (isRefusal(e)) return true;
-      throw e;
+    if (!allowed) return true;
+    // A check that looks at the claimed type or the name could accept another claim, so its refusal says nothing about the bytes.
+    const options: CallOptions = content.signal ? { signal: content.signal } : {};
+    for (const check of checks) {
+      const { file, looked } = watchClaim(checkedContent(content, detected));
+      try {
+        if ((await check(file, options)) === false && !looked()) return true;
+      } catch (e) {
+        if (!isRefusal(e)) throw e;
+        if (!looked()) return true;
+      }
     }
+    return false;
   }
 
   return {
@@ -313,6 +322,33 @@ function makeRuleSet(rules: StoreRules): OwnRules {
       };
     },
   };
+}
+
+/** Content without a claim, and whether anything looked for the claimed type or the name in it. */
+function watchClaim(content: CheckedContent): { file: CheckedContent; looked: () => boolean } {
+  let looked = false;
+  const note = (key: string | symbol) => {
+    if (key === "claimedType" || key === "name") looked = true;
+  };
+  const file = new Proxy(content, {
+    get(target, key) {
+      note(key);
+      return Reflect.get(target, key);
+    },
+    has(target, key) {
+      note(key);
+      return Reflect.has(target, key);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      note(key);
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+    ownKeys(target) {
+      looked = true;
+      return Reflect.ownKeys(target);
+    },
+  });
+  return { file, looked: () => looked };
 }
 
 /** Puts an inspector before another one: both see the content, the tighter cap applies. */

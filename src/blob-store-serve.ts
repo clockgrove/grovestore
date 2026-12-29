@@ -594,7 +594,7 @@ export function serveStore(
     if (!(await viaStore(() => store.has(hash, { signal })))) throw new Failure(404, "not_found");
     const stat = await viaStore(() => store.stat(hash, { signal }));
     if (stat.size !== size) throw new Failure(404, "not_found");
-    return settleFile(name, hash, size, contentType, signal);
+    return settleFile(name, hash, size, contentType, signal, false);
   }
 
   async function settleFile(
@@ -603,6 +603,7 @@ export function serveStore(
     size: number,
     contentType: string | undefined,
     signal: AbortSignal,
+    uploaded: boolean,
   ): Promise<Response> {
     const settled = await checkRules(
       hash,
@@ -612,6 +613,7 @@ export function serveStore(
         ...(files ? { name } : {}),
       },
       signal,
+      uploaded,
     );
     if (!files) return json(200, { hash, size });
     const recordedType = contentType ?? settled;
@@ -631,12 +633,13 @@ export function serveStore(
     return false;
   }
 
-  /** Checks an uploaded blob against the store's rules (withRules) and gives the type they settled on; refused bytes are removed only when no entry points at them and no claim could store them. */
+  /** Checks an uploaded blob against the store's rules (withRules) and gives the type they settled on; refused bytes are removed only when they came through a direct upload, no entry points at them and the rules refuse them whatever the claim. */
   async function checkRules(
     hash: string,
     size: number,
     claim: Claim,
     signal: AbortSignal,
+    uploaded: boolean,
   ): Promise<string | undefined> {
     const rules = rulesOf(store);
     if (!rules) return undefined;
@@ -662,9 +665,9 @@ export function serveStore(
         throw error;
       }
       const removable = await (async () =>
-        !(await referenced(hash, signal)) && (await rules.refusesBytes(content)))().catch(
-        () => false,
-      );
+        uploaded &&
+        !(await referenced(hash, signal)) &&
+        (await rules.refusesBytes(content)))().catch(() => false);
       if (removable) await viaStore(async () => store.remove?.(hash)).catch(() => {});
       throw error;
     }
@@ -713,7 +716,7 @@ export function serveStore(
         await viaStore(async () => store.remove?.(hash)).catch(() => {});
       throw new Failure(422, "hash_mismatch");
     }
-    return settleFile(name, hash, size, contentType, signal);
+    return settleFile(name, hash, size, contentType, signal, true);
   }
 
   const allowed = "GET, HEAD, PUT, POST, DELETE";
