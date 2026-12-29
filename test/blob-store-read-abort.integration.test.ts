@@ -31,13 +31,12 @@ function stalledStore() {
 }
 
 // AbortSignal.timeout alone does not keep the test process alive.
-async function timesOut(read: (signal: AbortSignal) => Promise<unknown>) {
-  const signal = AbortSignal.timeout(100);
+async function rejectsPromptly(signal: AbortSignal, pending: Promise<unknown>) {
   const deadline = Promise.withResolvers<never>();
   const timer = setTimeout(() => deadline.reject(new Error("still reading after 1s")), 1000);
   try {
     await assert.rejects(
-      Promise.race([read(signal), deadline.promise]),
+      Promise.race([pending, deadline.promise]),
       (error) => error === signal.reason,
     );
   } finally {
@@ -49,18 +48,21 @@ test("getFile times out without leaving a target or temporary file", async (t) =
   const store = await stalledStore();
   const dir = await tempDir("stalled-download");
   t.after(() => cleanup(dir));
-  await timesOut((signal) => store.getFile(hash, join(dir, "out"), { signal }));
+  const signal = AbortSignal.timeout(100);
+  await rejectsPromptly(signal, store.getFile(hash, join(dir, "out"), { signal }));
   assert.deepEqual(await readdir(dir), []);
 });
 
 test("custom range times out during the second read", async () => {
   const store = await stalledStore();
-  await timesOut(async (signal) => {
+  const signal = AbortSignal.timeout(100);
+  async function read() {
     const stream = await store.getRangeUnverified!(hash, { offset: 0 }, { signal });
     const reader = stream.getReader();
     assert.deepEqual((await reader.read()).value, bytes.subarray(0, 5));
     return reader.read();
-  });
+  }
+  await rejectsPromptly(signal, read());
 });
 
 test("R2 abort discards a flowing range", async (t) => {
@@ -76,7 +78,7 @@ test("R2 abort discards a flowing range", async (t) => {
   await assert.rejects(stream.getReader().read(), (error) => error === signal.reason);
 });
 
-test("R2 abort ends a pending read part way through a range", { timeout: 5000 }, async (t) => {
+test("R2 abort ends a pending read part way through a range", async (t) => {
   const bucket = await r2Binding(t);
   const resume = Promise.withResolvers<void>();
   t.after(() => resume.resolve());
@@ -112,5 +114,5 @@ test("R2 abort ends a pending read part way through a range", { timeout: 5000 },
   assert.deepEqual((await reader.read()).value, Uint8Array.of(1));
   const pending = reader.read();
   controller.abort(new Error("stop"));
-  await assert.rejects(pending, (error) => error === signal.reason);
+  await rejectsPromptly(signal, pending);
 });
