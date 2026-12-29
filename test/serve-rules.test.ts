@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import {
   memoryAdapter,
   openFiles,
@@ -191,6 +191,10 @@ describe("serveStore direct uploads under rules", () => {
 });
 
 describe("served upload claims", () => {
+  // Inspecting a PUT stream needs the Node entry point to register temporary file support.
+  before(async () => {
+    await import("../src/index.ts");
+  });
   const csv = new TextEncoder().encode("a,b\n1,2\n");
   const hash = sha(csv);
   const type = "text/csv";
