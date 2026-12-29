@@ -29,11 +29,17 @@ jobs:
     uses: ./.github/workflows/full-suite.yml
 
   platforms:
-    name: check and test (${{ matrix.os }})
+    name: check and test (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-26, windows-2025]
+        # full-suite runs the Linux tests. macOS and Windows take the longest, so each runs in two parts.
+        include:
+          - { os: ubuntu-26.04 }
+          - { os: macos-26, part: 1/2 }
+          - { os: macos-26, part: 2/2 }
+          - { os: windows-2025, part: 1/2 }
+          - { os: windows-2025, part: 2/2 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -58,8 +64,8 @@ jobs:
         run: corepack pnpm check
 
       - name: Test
-        if: runner.os != 'Linux' # full-suite runs every test on Linux
-        run: corepack pnpm test:all
+        if: matrix.part
+        run: corepack pnpm test:all --test-shard=${{ matrix.part }}
 
       - name: Test the s3 adapter and Git LFS against a live R2 bucket
         if: runner.os == 'Linux'
