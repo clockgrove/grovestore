@@ -16,11 +16,19 @@ import {
   type ShareOptions,
   shareRecords,
   StoreError,
+  spoolStream,
   streamMismatch,
   type UploadLinkOptions,
   validMaxSize,
 } from "./blob-store-core.ts";
-import { DETECTABLE_TYPES, detectType, normalType, typeMatches } from "./blob-store-sniff.ts";
+import { decodeGzip } from "./blob-store-gzip.ts";
+import {
+  HEAD_BYTES,
+  DETECTABLE_TYPES,
+  detectType,
+  normalType,
+  typeMatches,
+} from "./blob-store-sniff.ts";
 
 export type RuleName = "size" | "type" | "name" | "check" | "link";
 
@@ -402,23 +410,50 @@ function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
   };
 }
 
-// The same declaration must pass every layer. Reuse the verified spool for each attempt.
-async function checkAlternatives(rules: RuleSet, content: InspectedContent, claims: Claim[]) {
-  for (const claim of claims) {
-    content.signal?.throwIfAborted();
-    try {
-      await rules.checkContent(content, claim);
-      return;
-    } catch (error) {
-      if (
-        !isRuleError(error) ||
-        (error.rule !== "check" && error.rule !== "type") ||
-        claim === claims.at(-1)
-      )
-        throw error;
+export interface StreamClaim extends Claim {
+  gzip?: { originalHash: string; originalSize: number };
+}
+
+// The same declaration must pass every layer. Decode a stored gzip at most once,
+// even when several entries claim different types for its original content.
+async function checkAlternatives(rules: RuleSet, stored: InspectedContent, claims: StreamClaim[]) {
+  const { signal } = stored;
+  let original: Awaited<ReturnType<typeof spoolStream>> | undefined;
+  try {
+    for (const claim of claims) {
+      signal?.throwIfAborted();
+      let content = stored;
+      if (claim.gzip) {
+        const { originalHash, originalSize } = claim.gzip;
+        rules.checkClaim({ size: originalSize });
+        original ??= await spoolStream(
+          decodeGzip(stored.open(), { hash: stored.hash, originalHash, originalSize }, signal),
+          {
+            operation: "put",
+            signal,
+            headBytes: HEAD_BYTES,
+            checkSize(size) {
+              if (size > originalSize) throw streamMismatch(originalHash, originalSize);
+            },
+          },
+        );
+        const { hash, size, head, temp } = original;
+        checkStreamContent(originalHash, originalSize, hash, size);
+        content = { hash, size, head, open: () => temp.read(), ...(signal ? { signal } : {}) };
+      }
+      try {
+        await rules.checkContent(content, claim);
+        return;
+      } catch (error) {
+        // A content check can refuse by throwing any error.
+        signal?.throwIfAborted();
+        if (claim === claims.at(-1)) throw error;
+      }
     }
+    throw new StoreError("invalid_input", "A stream needs at least one claim");
+  } finally {
+    await original?.temp.remove().catch(() => {});
   }
-  throw new StoreError("invalid_input", "A stream needs at least one claim");
 }
 
 /** Wraps a store so that put, putFile, putStream, share and uploadLink keep to the rules. */
@@ -474,13 +509,14 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
     async putStream(
       hash: string,
       stream: ReadableStream<Uint8Array>,
-      options: PutStreamOptions & { [STREAM_CLAIM]?: Claim | Claim[] },
+      options: PutStreamOptions & { [STREAM_CLAIM]?: Claim | StreamClaim[] },
     ): Promise<string> {
       if ((options as { [RULES_CHECKED]?: boolean } | undefined)?.[RULES_CHECKED])
         return store.putStream(hash, stream, options);
       const { size } = checkPutStream(hash, stream, options);
       set.checkClaim({ size });
-      if (!set.needsContent) return store.putStream(hash, stream, options);
+      if (!set.needsContent && !Array.isArray(options[STREAM_CLAIM]))
+        return store.putStream(hash, stream, options);
       const { size: _size, [STREAM_CLAIM]: claim = {}, ...rest } = options;
       const alternatives = Array.isArray(claim);
       if (alternatives) rulesForStore.checkClaim({ size });

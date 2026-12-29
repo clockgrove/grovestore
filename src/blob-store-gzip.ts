@@ -172,6 +172,14 @@ export async function readGzip(
   options?: ReadOptions,
 ): Promise<Bytes> {
   const stored = await store.getStream(entry.hash, options);
+  return decodeGzip(stored, entry, options?.signal);
+}
+
+export function decodeGzip(
+  stored: Bytes,
+  entry: { hash: string; originalHash: string; originalSize: number },
+  signal?: AbortSignal,
+): Bytes {
   const inflated = stored.pipeThrough(
     new DecompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
   );
@@ -186,6 +194,6 @@ export async function readGzip(
             details: { hash: entry.hash },
             cause: error,
           }),
-    options?.signal,
+    signal,
   );
 }

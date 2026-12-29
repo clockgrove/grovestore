@@ -11,6 +11,7 @@ import {
 import {
   checkEntryNames,
   entryFrom,
+  type FileEntry,
   entryWriteOptions,
   publishEntry,
   openFiles,
@@ -18,7 +19,7 @@ import {
   TID,
 } from "./blob-store-files.ts";
 import { NAME_KEY } from "./blob-store-files-names.ts";
-import { contentClaim, rulesOf, STREAM_CLAIM } from "./blob-store-rules.ts";
+import { contentClaim, rulesOf, STREAM_CLAIM, type StreamClaim } from "./blob-store-rules.ts";
 
 export interface SyncOptions extends CallOptions {
   /** Remove target entries and files the source lacks; default false. */
@@ -44,13 +45,9 @@ export interface SyncResult {
   dryRun: boolean;
 }
 
-interface SourceEntry {
+interface SourceEntry extends FileEntry {
   key: string;
   bytes: Uint8Array;
-  hash: string;
-  size: number;
-  expiresAt: Date | undefined;
-  contentType: string | undefined;
 }
 
 const unsupported = (message: string, operation: string) =>
@@ -127,8 +124,7 @@ async function plan(
       async ([, key]) => {
         const bytes = await from.get(key, { signal });
         if (bytes === undefined) return undefined;
-        const { hash, size, expiresAt, contentType } = entryFrom(bytes);
-        return { key, bytes, hash, size, expiresAt, contentType } satisfies SourceEntry;
+        return { key, bytes, ...entryFrom(bytes) } satisfies SourceEntry;
       },
       { concurrency, signal },
     );
@@ -225,22 +221,42 @@ export async function syncStores(
   };
 
   // Even an existing entry can supply a claim when its blob needs restoring.
-  const types = new Map<string, Set<string | undefined>>();
+  const groups = new Map<string, Map<string, SourceEntry>>();
   if (rulesOf(target)) {
     for (const id of sorted(entries.keys())) {
-      const { hash, contentType } = entries.get(id) as SourceEntry;
-      const group = types.get(hash) ?? new Set<string | undefined>();
-      group.add(contentType);
-      types.set(hash, group);
+      const entry = entries.get(id) as SourceEntry;
+      const group = groups.get(entry.hash) ?? new Map<string, SourceEntry>();
+      group.set(JSON.stringify([entry.encoding, entry.contentType]), entry);
+      groups.set(entry.hash, group);
     }
+  }
+
+  function streamClaim({
+    contentType,
+    encoding,
+    originalHash,
+    originalSize,
+  }: SourceEntry): StreamClaim {
+    const claim: StreamClaim = contentClaim(contentType);
+    if (encoding === "gzip") {
+      if (
+        typeof originalHash !== "string" ||
+        originalSize === undefined ||
+        !Number.isSafeInteger(originalSize) ||
+        originalSize < 0
+      )
+        throw new StoreError("invalid_input", "Missing or invalid gzip original");
+      claim.gzip = { originalHash, originalSize };
+    }
+    return claim;
   }
 
   async function copy(hash: string, work: AbortSignal) {
     const { size } = await source.stat(hash, { signal: work });
-    const group = types.get(hash);
-    const claims = group && Array.from(group, (type) => contentClaim(type));
+    const group = groups.get(hash);
+    const claims = group && Array.from(group.values(), streamClaim);
     const options = {
-      ...(claims ? { [STREAM_CLAIM]: claims.length === 1 ? claims[0] : claims } : {}),
+      ...(claims ? { [STREAM_CLAIM]: claims } : {}),
       ...entryWriteOptions,
       size,
       signal: work,
