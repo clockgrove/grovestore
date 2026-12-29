@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { fileAdapter } from "../src/blob-store-file.ts";
-import { openBlobStore, openFiles, RuleError, syncStores, withRules } from "../src/core.ts";
+import {
+  openBlobStore,
+  openFiles,
+  RuleError,
+  StoreError,
+  syncStores,
+  withRules,
+} from "../src/core.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { spyOn } from "./helpers/spy-adapter.ts";
 
@@ -107,4 +114,68 @@ test("one shared claim must satisfy every layer of rules", async (t) => {
   await assert.rejects(syncStores(source, target), { rule: "check" });
   assert.deepEqual(seen.sort(), [csv, plain]);
   assert.equal(await target.has(entry.hash), false);
+});
+
+test("sync checks compressed CSV against the original and stores the gzip", async (t) => {
+  const source = withRules(await fileStore(t), { types: [csv] });
+  const text = body.repeat(1000);
+  const entry = await openFiles(source).put(text, { contentType: csv, compress: true });
+  assert.equal(entry.encoding, "gzip");
+  const seen: string[] = [];
+  const target = withRules(await fileStore(t), {
+    types: [csv],
+    checks: [
+      async (file) => {
+        assert.equal(file.claimedType, csv);
+        assert.equal(file.hash, entry.originalHash);
+        assert.equal(file.size, entry.originalSize);
+        seen.push(await new Response(file.stream()).text());
+      },
+    ],
+  });
+  await syncStores(source, target);
+  assert.deepEqual(seen, [text]);
+  assert.deepEqual(await openFiles(target).get(entry.id), entry);
+  assert.deepEqual(await target.get(entry.hash), await source.get(entry.hash));
+});
+
+test("sync preserves compressed files under matchType", async (t) => {
+  const source = withRules(await fileStore(t), { matchType: true });
+  const target = withRules(await fileStore(t), { matchType: true });
+  const entry = await openFiles(source).put(body.repeat(100), { contentType: csv, compress: true });
+  assert.equal(entry.encoding, "gzip");
+  await syncStores(source, target);
+  assert.deepEqual(await openFiles(target).get(entry.id), entry);
+});
+
+test("sync tries another shared claim after a thrown refusal", async (t) => {
+  const source = await fileStore(t);
+  const files = openFiles(source);
+  const entries = [
+    await files.put(body, { contentType: csv }),
+    await files.put(body, { contentType: plain }),
+  ];
+  entries.sort((a, b) => (a.id < b.id ? -1 : 1));
+  const refusal = new StoreError("invalid_input", "Refused declaration");
+  const { adapter, spy } = spyOn(fileAdapter);
+  const target = withRules(await fileStore(t, adapter), {
+    types: [csv, plain],
+    checks: [
+      (file) => {
+        if (file.claimedType !== entries.at(-1)?.contentType) throw refusal;
+      },
+    ],
+  });
+  await syncStores(source, target);
+  assert.equal(spy.calls.filter((call) => call === "putStream").length, 1);
+  for (const entry of entries) assert.deepEqual(await openFiles(target).get(entry.id), entry);
+
+  const other = withRules(await fileStore(t), {
+    checks: [
+      () => {
+        throw refusal;
+      },
+    ],
+  });
+  await assert.rejects(syncStores(source, other), (error) => error === refusal);
 });
