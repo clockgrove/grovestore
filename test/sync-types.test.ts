@@ -93,11 +93,18 @@ test("one shared claim must satisfy every layer of rules", async (t) => {
   const files = openFiles(source);
   const entry = await files.put(body, { contentType: csv });
   await files.put(body, { contentType: plain });
+  const seen: (string | undefined)[] = [];
   const inner = withRules(await fileStore(t), {
     types: [csv, plain],
-    checks: [(file) => file.claimedType === csv],
+    checks: [
+      (file) => {
+        seen.push(file.claimedType);
+        return file.claimedType === csv;
+      },
+    ],
   });
   const target = withRules(inner, { checks: [(file) => file.claimedType === plain] });
   await assert.rejects(syncStores(source, target), { rule: "check" });
+  assert.deepEqual(seen.sort(), [csv, plain]);
   assert.equal(await target.has(entry.hash), false);
 });
