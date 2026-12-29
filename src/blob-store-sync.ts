@@ -7,6 +7,7 @@ import {
   type RecordStore,
   recordsOf,
   StoreError,
+  streamHead,
 } from "./blob-store-core.ts";
 import {
   checkEntryNames,
@@ -20,6 +21,7 @@ import {
 } from "./blob-store-files.ts";
 import { NAME_KEY } from "./blob-store-files-names.ts";
 import { contentClaim, rulesOf, STREAM_CLAIM, type StreamClaim } from "./blob-store-rules.ts";
+import { detectType, HEAD_BYTES } from "./blob-store-sniff.ts";
 
 export interface SyncOptions extends CallOptions {
   /** Remove target entries and files the source lacks; default false. */
@@ -147,9 +149,20 @@ async function plan(
   if (copyEntries.length > 0) checkEntryNames(target, copyEntries);
   const rules = rulesOf(target);
   if (rules) {
+    const detected = new Map<string, string | undefined>();
     for (const id of copyEntries) {
-      const type = entries.get(id)?.contentType;
-      if (type !== undefined) rules.checkClaim(contentClaim(type));
+      const entry = entries.get(id) as SourceEntry;
+      const { contentType, hash, encoding } = entry;
+      if (contentType === undefined || rules.allowsType(contentType)) continue;
+      const key = encoding ? `${encoding}:${hash}` : hash;
+      if (!detected.has(key)) {
+        const stream =
+          !encoding && source.getRangeUnverified
+            ? await source.getRangeUnverified(hash, { offset: 0, length: HEAD_BYTES }, { signal })
+            : await openFiles(source).read(entry, { signal });
+        detected.set(key, detectType(await streamHead(stream)));
+      }
+      rules.checkType(contentType, detected.get(key));
     }
   }
 
@@ -222,22 +235,26 @@ export async function syncStores(
 
   // Even an existing entry can supply a claim when its blob needs restoring.
   const groups = new Map<string, Map<string, SourceEntry>>();
+  const newEntries = new Set(rulesOf(target)?.matchType ? steps.copyEntries : []);
   if (rulesOf(target)) {
     for (const id of sorted(entries.keys())) {
       const entry = entries.get(id) as SourceEntry;
       const group = groups.get(entry.hash) ?? new Map<string, SourceEntry>();
-      group.set(JSON.stringify([entry.encoding, entry.contentType]), entry);
+      const key = JSON.stringify([entry.encoding, entry.contentType]);
+      if (!group.has(key) || newEntries.has(id)) group.set(key, entry);
       groups.set(entry.hash, group);
     }
   }
 
   function streamClaim({
+    id,
     contentType,
     encoding,
     originalHash,
     originalSize,
   }: SourceEntry): StreamClaim {
     const claim: StreamClaim = contentClaim(contentType);
+    claim.newEntry = newEntries.has(id);
     if (encoding === "gzip") {
       if (
         typeof originalHash !== "string" ||

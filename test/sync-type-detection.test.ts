@@ -103,7 +103,7 @@ test("sync dry runs reject contradictions", async (t) => {
   for (const dryRun of [true, false]) {
     await assert.rejects(syncStores(source, target, { dryRun }), {
       rule: "type",
-      details: { reason: "mismatch" },
+      details: { rule: "type", reason: "mismatch", claimedType: "text/plain", type: "image/png" },
     });
     assert.equal(await target.has(entry.hash), false);
   }
