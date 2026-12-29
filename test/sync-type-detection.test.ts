@@ -160,3 +160,37 @@ test("sync limits concurrent planning reads", async (t) => {
     assert.equal(peak, concurrency);
   }
 });
+
+test("sync reports type errors in entry id order when reads finish out of order", async (t) => {
+  const source = await store(t);
+  const target = withRules(await store(t), { types, matchType: true });
+  const entries = [];
+  for (const contentType of ["text/plain", "image/jpeg", "image/gif"]) {
+    entries.push(
+      await openFiles(source).put(Buffer.concat([png, Buffer.from(contentType)]), { contentType }),
+    );
+  }
+  entries.sort((a, b) => (a.id < b.id ? -1 : 1));
+  const [first, , last] = entries;
+  assert.ok(first && last);
+  const range = source.getRangeUnverified;
+  assert.ok(range);
+  for (const dryRun of [true, false]) {
+    const resume = Promise.withResolvers<void>();
+    source.getRangeUnverified = async (hash, span, options) => {
+      // With two workers the third read starts only after the second has finished.
+      if (hash === first.hash) await resume.promise;
+      if (hash === last.hash) resume.resolve();
+      return range.call(source, hash, span, options);
+    };
+    await assert.rejects(syncStores(source, target, { dryRun, concurrency: 2 }), {
+      rule: "type",
+      details: {
+        rule: "type",
+        reason: "mismatch",
+        claimedType: first.contentType,
+        type: "image/png",
+      },
+    });
+  }
+});
