@@ -208,6 +208,26 @@ describe("grovestore file commands", () => {
     assert.equal((await run(["get", uri, "inbox/plain.txt"])).stdout.toString(), "plain");
   });
 
+  it("a bounded sweep with --yes preserves earlier names", async () => {
+    const { uri } = await newStore();
+    for (const name of ["abc", "hello"]) {
+      const stored = await run(["put", uri, name, "-", "--expires", "1970-01-01"], name);
+      assert.equal(stored.code, 0, stored.stderr);
+    }
+    const result = await run(["sweep", uri, "--from", "c", "--after", "0".repeat(64), "--yes"]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.stdout.length, 0);
+    assert.equal(result.stderr, "");
+    const found = await run(["find", uri, "*", "--json"]);
+    assert.equal(found.code, 0, found.stderr);
+    assert.deepEqual(
+      json(found.stdout)
+        .map((entry) => entry.name)
+        .sort(),
+      ["abc", "hello"],
+    );
+  });
+
   it("reports a sweep and removes only with --yes", async () => {
     const { uri, dir } = await newStore();
     const id = await put(uri, "doomed", "unused soon");

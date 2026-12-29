@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { CredentialAnswer } from "../src/blob-store.ts";
 import { openBlobStore, StoreError } from "../src/blob-store.ts";
+import { recordsOf } from "../src/blob-store-core.ts";
+import { openFiles } from "../src/blob-store-files.ts";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import type { IHttpClient } from "@azure/storage-blob";
@@ -35,6 +37,34 @@ const open = (stub: Awaited<ReturnType<typeof azStub>>, answer: CredentialAnswer
     adapters: [createAzAdapter(stub.transport)],
     credentialSources: sources(answer),
   });
+
+test("az sweep honours listing bounds even when the service ignores startFrom", async (t) => {
+  const stub = await azStub(t);
+  const store = await open(stub);
+  const files = openFiles(store);
+  for (const name of ["abc", "hello"])
+    await files.put(Buffer.from(name), { name, expiresAt: new Date(0) });
+  const send = stub.transport.sendRequest.bind(stub.transport);
+  for (const ignore of [false, true]) {
+    if (ignore)
+      stub.transport.sendRequest = (request) => {
+        const url = new URL(request.url);
+        url.searchParams.delete("startFrom");
+        request.url = url.href;
+        return send(request);
+      };
+    for (const options of [{ from: "c" }, { after: "c".repeat(64) }]) {
+      const findings = [];
+      for await (const finding of files.sweep(options)) findings.push(finding);
+      assert.deepEqual(findings, []);
+    }
+    const records = recordsOf(store);
+    assert.ok(records);
+    const page = await records.list("hashes/", { after: "hashes/c" });
+    assert.deepEqual(page.keys, []);
+    stub.state.pageSize = 1;
+  }
+});
 
 test("az passes the store suite over the Azure SDK transport", async (t) => {
   const stub = await azStub(t);
