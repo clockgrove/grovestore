@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
+import { fileAdapter } from "../src/blob-store-file.ts";
+import { openBlobStore, openFiles, RuleError, syncStores, withRules } from "../src/core.ts";
+import { cleanup, tempDir } from "./helpers/fixture.ts";
+import { spyOn } from "./helpers/spy-adapter.ts";
+
+async function fileStore(t: TestContext, adapter = fileAdapter) {
+  const dir = await tempDir("sync-types");
+  t.after(() => cleanup(dir));
+  return openBlobStore(pathToFileURL(dir).href, { adapters: [adapter] });
+}
+
+const csv = "text/csv";
+const plain = "text/plain";
+const body = "a,b\n1,2\n";
+
+test("sync copies CSV between stores with the same type rule", async (t) => {
+  const source = withRules(await fileStore(t), { types: [csv] });
+  const target = withRules(await fileStore(t), { types: [csv] });
+  const entry = await openFiles(source).put(body, { name: "a.csv", contentType: csv });
+  await syncStores(source, target);
+  assert.equal((await openFiles(target).get(entry.id)).contentType, csv);
+  assert.equal(new TextDecoder().decode(await target.get(entry.hash)), body);
+});
+
+test("sync passes the recorded claimedType unchanged to checks", async (t) => {
+  const source = await fileStore(t);
+  const contentType = "Text/Plain; charset=utf-8";
+  await openFiles(source).put(body, { contentType });
+  const seen: (string | undefined)[] = [];
+  const target = withRules(await fileStore(t), {
+    checks: [
+      (file) => {
+        seen.push(file.claimedType);
+      },
+    ],
+  });
+  await syncStores(source, target);
+  assert.deepEqual(seen, [contentType]);
+});
+
+test("sync type preflight refuses even a second declaration before any copy", async (t) => {
+  const source = await fileStore(t);
+  const files = openFiles(source);
+  const first = await files.put("other", { contentType: csv });
+  const allowed = await files.put(body, { contentType: csv });
+  const refused = await files.put(body, { contentType: plain });
+  const target = withRules(await fileStore(t), { types: [csv] });
+  await assert.rejects(syncStores(source, target), (error) => {
+    assert.ok(error instanceof RuleError);
+    assert.equal(error.rule, "type");
+    assert.equal(error.details?.claimedType, plain);
+    return true;
+  });
+  for (const entry of [first, allowed, refused]) {
+    assert.equal(await target.has(entry.hash), false);
+  }
+});
+
+test("sync type preflight checks new entries even for present bytes and skips existing entries", async (t) => {
+  const source = await fileStore(t);
+  await openFiles(source).put(body, { contentType: plain });
+  const base = await fileStore(t);
+  await syncStores(source, base);
+  const target = withRules(base, { types: [csv] });
+  assert.deepEqual((await syncStores(source, target)).plan.copyEntries, []);
+  await openFiles(source).put(body, { contentType: plain });
+  await assert.rejects(syncStores(source, target, { dryRun: true }), { rule: "type" });
+  await assert.rejects(syncStores(source, target), { rule: "type" });
+});
+
+test("sync writes shared bytes once when only the second claim passes", async (t) => {
+  const source = await fileStore(t);
+  const files = openFiles(source);
+  const entries = [
+    await files.put(body, { contentType: csv }),
+    await files.put(body, { contentType: plain }),
+  ];
+  entries.sort((a, b) => (a.id < b.id ? -1 : 1));
+  const { adapter, spy } = spyOn(fileAdapter);
+  const target = withRules(withRules(await fileStore(t, adapter), { types: [csv, plain] }), {
+    checks: [(file) => file.claimedType === entries.at(-1)?.contentType],
+  });
+  await syncStores(source, target);
+  assert.equal(spy.calls.filter((call) => call === "putStream").length, 1);
+  for (const entry of entries) assert.deepEqual(await openFiles(target).get(entry.id), entry);
+});
+
+test("one shared claim must satisfy every layer of rules", async (t) => {
+  const source = await fileStore(t);
+  const files = openFiles(source);
+  const entry = await files.put(body, { contentType: csv });
+  await files.put(body, { contentType: plain });
+  const inner = withRules(await fileStore(t), {
+    types: [csv, plain],
+    checks: [(file) => file.claimedType === csv],
+  });
+  const target = withRules(inner, { checks: [(file) => file.claimedType === plain] });
+  await assert.rejects(syncStores(source, target), { rule: "check" });
+  assert.equal(await target.has(entry.hash), false);
+});
