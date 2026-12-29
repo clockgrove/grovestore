@@ -116,5 +116,7 @@ it("refuses a non-string JSON type even when reuse is disabled", async () => {
     }),
   );
   assert.equal(response.status, 400);
-  assert.equal((await response.json()).reason, "bad_content_type");
+  assert.deepEqual(await response.json(), {
+    error: { kind: "invalid_input", reason: "bad_content_type" },
+  });
 });
