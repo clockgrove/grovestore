@@ -1,4 +1,4 @@
-import { StoreError } from "./blob-store-core.ts";
+import { cancelSource, StoreError } from "./blob-store-core.ts";
 import { iteratorOf } from "./blob-store-inputs.ts";
 
 const invalid = (message: string, reason: string, extra: Record<string, unknown> = {}) =>
@@ -264,7 +264,7 @@ export function writeZip(
               >,
             )
             .getReader();
-          hooks.cancel = (reason) => void reader.cancel(reason).catch(() => {});
+          hooks.cancel = (reason) => cancelSource(reader, reason);
           try {
             for (;;) {
               const part = await reader.read();
@@ -574,7 +574,7 @@ export function openZipEntry(
         >,
       );
     const reader = stream.getReader();
-    hooks.cancel = (reason) => void reader.cancel(reason).catch(() => {});
+    hooks.cancel = (reason) => cancelSource(reader, reason);
     let held: Uint8Array | undefined;
     let produced = 0;
     let crc = 0;

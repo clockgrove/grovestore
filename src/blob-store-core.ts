@@ -969,7 +969,7 @@ export function withIdleTimeout(base: typeof fetch, ms: number): typeof fetch {
             result = await raceAbort(controller.signal, () => reader.read());
           } catch (error) {
             finish();
-            reader.cancel(error).catch(noop);
+            cancelSource(reader, error);
             c.error(error);
             return;
           }
@@ -1165,52 +1165,98 @@ function countingStream(
   });
 }
 
-/** Drops the first `skip` bytes, stops after `length` more (then cancels the source), and wraps read errors. */
-function sliceStream(
+/** A pending generator read can block cancellation forever. Never hold up abort or file cleanup. */
+export function cancelSource(source: Pick<ReadableStream<Uint8Array>, "cancel">, reason?: unknown) {
+  source.cancel(reason).catch(noop);
+}
+
+/** Keep the signal on the output stream so abort also discards an already queued chunk. */
+function readStream(
   source: ReadableStream<Uint8Array>,
-  skip: number,
-  length?: number,
+  signal: AbortSignal | undefined,
+  options: {
+    chunk(bytes: Uint8Array): Uint8Array | undefined;
+    finish?(): Uint8Array | undefined;
+    complete?(): boolean;
+    failure?: (error: unknown) => StoreError;
+  },
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
-  let toSkip = skip;
-  let left = length;
+  let release = noop;
   return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (!signal) return;
+      const onAbort = () => {
+        release();
+        controller.error(signal.reason);
+        cancelSource(reader, signal.reason);
+      };
+      release = () => signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    },
     async pull(controller) {
       for (;;) {
-        if (left === 0) {
-          await reader.cancel().catch(() => {});
+        if (options.complete?.()) {
+          release();
           controller.close();
+          cancelSource(reader);
           return;
         }
         let result: Awaited<ReturnType<typeof reader.read>>;
         try {
           result = await reader.read();
         } catch (error) {
-          controller.error(wrapBackend(error));
+          release();
+          if (!signal?.aborted) controller.error((options.failure ?? wrapBackend)(error));
           return;
         }
+        if (signal?.aborted) return;
         if (result.done) {
+          release();
+          const last = options.finish?.();
+          if (last) controller.enqueue(last);
           controller.close();
           return;
         }
-        let chunk = result.value;
-        if (toSkip > 0) {
-          if (chunk.length <= toSkip) {
-            toSkip -= chunk.length;
-            continue;
-          }
-          chunk = chunk.subarray(toSkip);
-          toSkip = 0;
+        const chunk = options.chunk(result.value);
+        if (chunk) {
+          controller.enqueue(chunk);
+          return;
         }
-        if (left !== undefined) {
-          if (chunk.length > left) chunk = chunk.subarray(0, left);
-          left -= chunk.length;
-        }
-        controller.enqueue(chunk);
-        return;
       }
     },
-    cancel: (reason) => reader.cancel(reason),
+    cancel(reason) {
+      release();
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/** Drops the first `skip` bytes and stops after `length` more. */
+function sliceStream(
+  source: ReadableStream<Uint8Array>,
+  skip: number,
+  length?: number,
+  signal?: AbortSignal,
+): ReadableStream<Uint8Array> {
+  let toSkip = skip;
+  let left = length;
+  return readStream(source, signal, {
+    complete: () => left === 0,
+    chunk(bytes) {
+      if (toSkip > 0 && bytes.length <= toSkip) {
+        toSkip -= bytes.length;
+        return;
+      }
+      const chunk =
+        toSkip === 0 && (left === undefined || left >= bytes.length)
+          ? bytes
+          : bytes.subarray(toSkip, left === undefined ? undefined : toSkip + left);
+      toSkip = 0;
+      if (left !== undefined) left -= chunk.length;
+      return chunk;
+    },
   });
 }
 
@@ -1254,56 +1300,21 @@ export function verified(
   failure: (error: unknown) => StoreError = wrapBackend,
   signal?: AbortSignal,
 ): ReadableStream<Uint8Array> {
-  const reader = source.getReader();
   const digest = createHash("sha256");
   let count = 0;
   let held: Uint8Array | undefined;
-  let aborted = false;
-  let release = noop;
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      if (!signal) return;
-      const onAbort = () => {
-        aborted = true;
-        release();
-        reader.cancel(signal.reason).catch(noop);
-        controller.error(signal.reason);
-      };
-      release = () => signal.removeEventListener("abort", onAbort);
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
+  return readStream(source, signal, {
+    failure,
+    chunk(bytes) {
+      digest.update(bytes);
+      count += bytes.length;
+      const previous = held;
+      held = bytes;
+      return previous;
     },
-    async pull(controller) {
-      for (;;) {
-        let result: Awaited<ReturnType<typeof reader.read>>;
-        try {
-          result = await reader.read();
-        } catch (error) {
-          release();
-          if (!aborted) controller.error(failure(error));
-          return;
-        }
-        if (aborted) return;
-        if (result.done) {
-          release();
-          checkStreamContent(hash, size, digest.digest("hex"), count);
-          if (held) controller.enqueue(held);
-          controller.close();
-          return;
-        }
-        digest.update(result.value);
-        count += result.value.length;
-        const previous = held;
-        held = result.value;
-        if (previous) {
-          controller.enqueue(previous);
-          return;
-        }
-      }
-    },
-    cancel(reason) {
-      release();
-      return reader.cancel(reason);
+    finish() {
+      checkStreamContent(hash, size, digest.digest("hex"), count);
+      return held;
     },
   });
 }
@@ -1396,7 +1407,7 @@ export async function streamHead(stream: ReadableStream<Uint8Array>): Promise<Ui
       have += value.length;
     }
   } finally {
-    reader.cancel().catch(noop);
+    cancelSource(reader);
   }
   const head = new Uint8Array(Math.min(have, HEAD_BYTES));
   let at = 0;
@@ -1586,8 +1597,7 @@ export async function spoolStream(
       head: head.subarray(0, headLength),
     };
   } catch (error) {
-    // Not awaited: a source whose cancel never settles must not hold the call or the temporary file.
-    reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+    cancelSource(reader, signal?.aborted ? signal.reason : error);
     await temp?.close().catch(noop);
     await temp?.remove().catch(noop);
     throwIfAborted(signal);
@@ -1793,7 +1803,7 @@ function wrapBackendAsStore(
               : bytesStream(await backend.get(hash, { signal })),
           ),
         ),
-      (late) => late.cancel().catch(noop),
+      cancelSource,
     );
     return verified(raw, hash, undefined, wrapBackend, signal);
   }
@@ -1811,7 +1821,7 @@ function wrapBackendAsStore(
       if (next.done) break;
       total += next.value.byteLength;
       if (total > max) {
-        reader.cancel().catch(noop);
+        cancelSource(reader);
         throw tooLarge(hash, max);
       }
       chunks.push(next.value);
@@ -2228,7 +2238,7 @@ function wrapBackendAsStore(
             digest.update(result.value);
           }
         } catch (error) {
-          reader.cancel(signal?.aborted ? signal.reason : error).catch(noop);
+          cancelSource(reader, signal?.aborted ? signal.reason : error);
           throw error;
         }
         const hash = digest.digest("hex");
@@ -2414,7 +2424,7 @@ function wrapBackendAsStore(
                 : bytesStream(await backend.get(hash, { signal })),
             ),
           ),
-        (late) => late.cancel().catch(noop),
+        cancelSource,
       );
       const resume = backend.getRange;
       const progress = progressReporter(options?.onProgress);
@@ -2449,7 +2459,7 @@ function wrapBackendAsStore(
                   learn("get", () =>
                     guarded(() => resume.call(backend, hash, { offset: count }, { signal })),
                   ),
-                (late) => late.stream.cancel().catch(noop),
+                (late) => cancelSource(late.stream),
               );
               reader = sliceStream(
                 read.stream,
@@ -2475,7 +2485,7 @@ function wrapBackendAsStore(
         progress?.finish(count, count);
         meterOf(options)?.(count);
       } catch (error) {
-        await reader.cancel(signal?.aborted ? signal.reason : undefined).catch(noop);
+        cancelSource(reader, signal?.aborted ? signal.reason : undefined);
         await target?.discard().catch(noop);
         throwIfAborted(signal);
         throw targetFailure(error, hash, path);
@@ -2638,9 +2648,9 @@ function wrapBackendAsStore(
       const read = await raceAbort(
         signal,
         () => learn("get", () => guarded(() => getRange.call(backend, hash, request, { signal }))),
-        (late) => late.stream.cancel().catch(noop),
+        (late) => cancelSource(late.stream),
       );
-      return sliceStream(read.stream, offset - checkedStart(read.start, offset), length);
+      return sliceStream(read.stream, offset - checkedStart(read.start, offset), length, signal);
     };
   }
 
