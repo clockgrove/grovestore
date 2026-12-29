@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import {
   memoryAdapter,
   openFiles,
@@ -40,7 +40,7 @@ const post = (handler: Handler, path: string, body: unknown) => {
 };
 
 /** A memory store with upload links whose browser writes straight to the backend, wrapped in rules. */
-async function direct(rules: StoreRules, files = true) {
+async function direct(rules: StoreRules, files = true, outer?: StoreRules) {
   const backends: StoreBackend[] = [];
   const registry = new StoreRegistry({ builtIns: false }).registerAdapter({
     scheme: "memory",
@@ -62,7 +62,8 @@ async function direct(rules: StoreRules, files = true) {
     },
   });
   const inner = await registry.open("memory:");
-  const store = withRules(inner, rules);
+  const ruled = withRules(inner, rules);
+  const store = outer ? withRules(ruled, outer) : ruled;
   const fileStore = openFiles(store);
   const handler = serveStore(files ? fileStore : store, {
     authorize: () => true,
@@ -228,5 +229,123 @@ describe("serveStore direct uploads under rules", () => {
         assert.equal(refused.status, 422);
         assert.equal(await up.inner.has(hash), true);
       }
+  });
+});
+
+describe("served upload claims", () => {
+  // Inspecting a PUT stream needs the Node entry point to register temporary file support.
+  before(async () => {
+    await import("../src/index.ts");
+  });
+  const csv = new TextEncoder().encode("a,b\n1,2\n");
+  const hash = sha(csv);
+  const type = "text/csv";
+
+  function put(
+    up: Up,
+    bytes: Uint8Array,
+    contentType?: string,
+    name = sha(bytes),
+    size: number | null = bytes.length,
+  ) {
+    const headers = new Headers();
+    if (size !== null) headers.set("content-length", String(size));
+    if (contentType) headers.set("content-type", contentType);
+    return up.handler(new Request(`${ORIGIN}/${name}`, { method: "PUT", headers, body: bytes }));
+  }
+
+  function reuse(up: Up, bytes: Uint8Array, contentType: string) {
+    return post(up.handler, `/${sha(bytes)}?stored`, { size: bytes.length, contentType });
+  }
+
+  it("accepts declared CSV and reuses the stored bytes", async () => {
+    const up = await direct({ types: [type] }, false);
+    assert.equal((await put(up, csv, type)).status, 201);
+    assert.deepEqual(await up.inner.get(hash), csv);
+    assert.equal((await reuse(up, csv, type)).status, 200);
+  });
+
+  it("rejects missing or disallowed CSV types before storing", async () => {
+    const up = await direct({ types: [type] }, false);
+    for (const contentType of [undefined, "text/plain"]) {
+      const response = await put(up, csv, contentType);
+      assert.equal(response.status, 422);
+      assert.equal((await errorOf(response)).rule, "type");
+      assert.equal(await up.inner.has(hash), false);
+    }
+  });
+
+  it("rejects mislabeled PNG on PUT and reuse", async () => {
+    const up = await direct({ matchType: true }, false);
+    const mismatch = async (response: Response) => {
+      assert.equal(response.status, 422);
+      assert.deepEqual(await errorOf(response), {
+        kind: "invalid_input",
+        rule: "type",
+        reason: "mismatch",
+      });
+    };
+    await mismatch(await put(up, png, "text/plain"));
+    assert.equal(await up.inner.has(sha(png)), false);
+    await up.inner.put(png);
+    await mismatch(await reuse(up, png, "text/plain"));
+  });
+
+  it("reports the same claim for completion, reuse and PUT", async () => {
+    const seen: (string | undefined)[] = [];
+    const up = await direct(
+      {
+        checks: [
+          (file) => {
+            seen.push(file.claimedType);
+            return true;
+          },
+        ],
+      },
+      false,
+    );
+    assert.equal((await upload(up, hash, csv, type)).status, 200);
+    assert.equal((await reuse(up, csv, type)).status, 200);
+    assert.equal((await put(up, csv, type)).status, 201);
+    assert.deepEqual(seen, [type, type, type]);
+  });
+
+  it("passes the claim to both rules stores", async () => {
+    const seen: Record<string, string | undefined> = {};
+    const rules = (layer: string): StoreRules => ({
+      checks: [
+        (file) => {
+          seen[layer] = file.claimedType;
+          return true;
+        },
+      ],
+    });
+    const up = await direct(rules("inner"), false, rules("outer"));
+    assert.equal((await put(up, csv, type)).status, 201);
+    assert.deepEqual(seen, { inner: type, outer: type });
+  });
+
+  it("preserves named file acceptance and refusal", async () => {
+    const up = await direct({ types: [type] });
+    assert.equal((await put(up, csv, type, "ok.csv")).status, 201);
+    assert.equal((await up.files.latest("ok.csv"))?.contentType, type);
+    const refused = await put(up, csv, "text/plain", "bad.csv");
+    assert.equal(refused.status, 422);
+    assert.equal((await errorOf(refused)).rule, "type");
+    assert.deepEqual(await names(up.files), ["ok.csv"]);
+  });
+
+  it("requires a length and verifies the hash and size before type checks", async () => {
+    const up = await direct({ types: [type] }, false);
+    assert.equal((await put(up, csv, type, hash, null)).status, 411);
+    for (const response of [
+      await put(up, csv, type, sha(png)),
+      await put(up, csv, type, hash, csv.length + 1),
+      await put(up, csv, type, hash, csv.length - 1),
+    ]) {
+      assert.equal(response.status, 422);
+      assert.deepEqual(await errorOf(response), { kind: "hash_mismatch" });
+    }
+    assert.equal(await up.inner.has(hash), false);
   });
 });
