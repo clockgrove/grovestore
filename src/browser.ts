@@ -320,11 +320,9 @@ export function createFileClient(options: FileClientOptions): FileClient {
   const base = new URL(String(options.baseUrl), globals.location?.href).href.replace(/\/+$/, "");
   const doFetch: typeof fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
-  async function headersFor(extra: Record<string, string> = {}): Promise<Headers> {
+  async function headersFor(): Promise<Headers> {
     const given = options.headers;
-    const headers = new Headers(typeof given === "function" ? await given() : given);
-    for (const [name, value] of Object.entries(extra)) headers.set(name, value);
-    return headers;
+    return new Headers(typeof given === "function" ? await given() : given);
   }
 
   async function send(
@@ -423,7 +421,6 @@ export function createFileClient(options: FileClientOptions): FileClient {
     if (typeof name !== "string" || name === "")
       throw new StoreError("invalid_input", "An upload needs a name");
     const url = `${base}/${encodeName(name)}`;
-    const contentType = opts.contentType ?? (file.type === "" ? undefined : file.type);
     const size = file.size;
     const digest = await hash(file, { signal, onProgress });
     const finish = (entry: RemoteFileEntry, skipped: boolean): UploadResult => {
@@ -433,16 +430,21 @@ export function createFileClient(options: FileClientOptions): FileClient {
         });
       return { entry, hash: digest, size, skipped };
     };
+    let headers = await headersFor();
+    const type = opts.contentType || file.type;
+    if (type) headers.set("content-type", type);
+    const contentType = headers.get("content-type") || undefined;
     if (opts.reuse !== false) {
+      headers.set("content-type", "application/json");
       const response = await send(
         `${url}?stored`,
         {
           method: "POST",
-          headers: await headersFor({ "content-type": "application/json" }),
+          headers,
           body: JSON.stringify({
             hash: digest,
             size,
-            ...(contentType === undefined ? {} : { contentType }),
+            contentType,
           }),
         },
         signal,
@@ -453,10 +455,11 @@ export function createFileClient(options: FileClientOptions): FileClient {
         onProgress?.({ phase: "upload", loaded: size, total: size });
         return finish(entry, true);
       }
+      // Refresh request credentials while keeping the type checked by the reuse request.
+      headers = await headersFor();
+      if (contentType) headers.set("content-type", contentType);
+      else headers.delete("content-type");
     }
-    const headers = await headersFor(
-      contentType === undefined ? {} : { "content-type": contentType },
-    );
     let text: string;
     if (!options.fetch && globals.XMLHttpRequest) {
       text = await putWithXhr(url, file, headers, signal, onProgress, globals.XMLHttpRequest);

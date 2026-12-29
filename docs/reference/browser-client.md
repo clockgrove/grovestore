@@ -20,7 +20,7 @@
 | `list({ prefix?, limit?, signal? })` | `GET <base>/?prefix=&limit=`; resolves `{ entries, truncated }` |
 | `remove(name, { signal? })` | `DELETE <name>`; resolves the count of entries removed |
 
-`UploadOptions` is `{ name?, contentType?, signal?, onProgress?, reuse? }`. `name` defaults to a `File`'s name, and an upload without one fails `invalid_input`. `contentType` defaults to the file's type. `DownloadOptions` is `{ signal?, onProgress?, hash? }`.
+`UploadOptions` is `{ name?, contentType?, signal?, onProgress?, reuse? }`. `name` defaults to a `File`'s name, and an upload without one fails `invalid_input`. Uploads use the first nonempty value from `options.contentType`, the file's type and the client's `Content-Type` header. The reuse check and the byte upload use the same value. If all three are empty or absent, the client sends no type for the file. The entry has no content type unless the store's rules detect one from the bytes. `DownloadOptions` is `{ signal?, onProgress?, hash? }`.
 
 `hashFile(file, { signal?, onProgress?, worker?, chunkSize? }): Promise<string>` is the same hashing without a client.
 
