@@ -91,6 +91,17 @@ export interface Claim {
   name?: string;
 }
 
+/** Internal: build the same claim for streamed and stored content. */
+export function contentClaim(contentType?: string, name?: string): Claim {
+  const claim: Claim = {};
+  if (contentType !== undefined) claim.contentType = contentType;
+  if (name !== undefined) claim.name = name;
+  return claim;
+}
+
+/** Internal option of putStream for uploads served by hash. */
+export const STREAM_CLAIM: unique symbol = Symbol("grovestore.streamClaim");
+
 /** Internal: an out-parameter that receives the type the rules settled on. */
 export interface FoundType {
   type?: string;
@@ -376,9 +387,7 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
     ): Promise<string> {
       const { contentType, name, [FOUND_TYPE]: found, ...rest } = options ?? {};
       set.checkClaim({ name });
-      const claim: Claim = {};
-      if (contentType !== undefined) claim.contentType = contentType;
-      if (name !== undefined) claim.name = name;
+      const claim = contentClaim(contentType, name);
       const own = set.inspector(claim, found);
       return store.put(source, {
         ...rest,
@@ -394,7 +403,7 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
     async putStream(
       hash: string,
       stream: ReadableStream<Uint8Array>,
-      options: PutStreamOptions,
+      options: PutStreamOptions & { [STREAM_CLAIM]?: Claim },
     ): Promise<string> {
       if ((options as { [RULES_CHECKED]?: boolean } | undefined)?.[RULES_CHECKED])
         return store.putStream(hash, stream, options);
@@ -405,7 +414,8 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
         new StoreError("hash_mismatch", "The bytes do not match the hash or size", {
           details: { hash, actual, actualSize },
         });
-      const rulesInspector = set.inspector({});
+      const { size: _size, [STREAM_CLAIM]: claim = {}, ...rest } = options;
+      const rulesInspector = set.inspector(claim);
       const own: Inspector = {
         maxSize: size,
         tooLong: () => mismatch(),
@@ -415,9 +425,9 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
           await rulesInspector.inspect(content);
         },
       };
-      const { size: _size, ...rest } = options;
       await store.put(stream, {
         ...rest,
+        ...(innerRules ? claim : {}),
         [INSPECT]: chain(own, inspectorOf(options)),
       } as PutSourceOptions);
       return hash;

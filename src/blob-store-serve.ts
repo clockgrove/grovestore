@@ -12,7 +12,15 @@ import {
   validMaxSize,
 } from "./blob-store-core.ts";
 import { type FileEntry, type FileStore, filesInternals } from "./blob-store-files.ts";
-import { type Claim, isRefusal, isRuleError, rulesOf, typeList } from "./blob-store-rules.ts";
+import {
+  type Claim,
+  contentClaim,
+  STREAM_CLAIM,
+  isRefusal,
+  isRuleError,
+  rulesOf,
+  typeList,
+} from "./blob-store-rules.ts";
 
 /** What a call does: download, list, upload or remove. */
 export type ServeOperation = "get" | "list" | "put" | "remove";
@@ -470,7 +478,8 @@ export function serveStore(
     if (!files) {
       if (length === undefined) throw new Failure(411, "invalid_input", "length_required");
       const stream = request.body ?? new ReadableStream({ start: (c) => c.close() });
-      await viaStore(() => store.putStream(name, stream, { size: length, signal }));
+      const options = { size: length, signal, [STREAM_CLAIM]: contentClaim(contentType) };
+      await viaStore(() => store.putStream(name, stream, options));
       return json(201, { hash: name, size: length });
     }
     if (request.body) checkUnreadStream(request.body, "put");
@@ -607,10 +616,7 @@ export function serveStore(
     const settled = await checkRules(
       hash,
       size,
-      {
-        ...(contentType === undefined ? {} : { contentType }),
-        ...(files ? { name } : {}),
-      },
+      contentClaim(contentType, files ? name : undefined),
       signal,
     );
     if (!files) return json(200, { hash, size });
