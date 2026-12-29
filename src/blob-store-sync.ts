@@ -7,6 +7,7 @@ import {
   type RecordStore,
   recordsOf,
   StoreError,
+  streamHead,
 } from "./blob-store-core.ts";
 import {
   checkEntryNames,
@@ -19,7 +20,14 @@ import {
   TID,
 } from "./blob-store-files.ts";
 import { NAME_KEY } from "./blob-store-files-names.ts";
-import { contentClaim, rulesOf, STREAM_CLAIM, type StreamClaim } from "./blob-store-rules.ts";
+import {
+  contentClaim,
+  type RuleSet,
+  rulesOf,
+  STREAM_CLAIM,
+  type StreamClaim,
+} from "./blob-store-rules.ts";
+import { detectType, HEAD_BYTES } from "./blob-store-sniff.ts";
 
 export interface SyncOptions extends CallOptions {
   /** Remove target entries and files the source lacks; default false. */
@@ -104,6 +112,48 @@ function checkOptions(source: unknown, target: unknown, options: SyncOptions): v
   options.signal?.throwIfAborted();
 }
 
+async function checkEntryTypes(
+  source: BlobStore,
+  rules: RuleSet,
+  entries: Map<string, SourceEntry>,
+  ids: string[],
+  { concurrency, signal }: SyncOptions,
+  needsHead: (contentType: string, hash: string) => boolean,
+) {
+  const heads = new Map<string, SourceEntry>();
+  const claims: { key: string; contentType: string }[] = [];
+  for (const id of ids) {
+    const entry = entries.get(id) as SourceEntry;
+    const { contentType, hash, encoding } = entry;
+    if (contentType === undefined || !needsHead(contentType, hash)) continue;
+    const key = encoding ? `${encoding}:${hash}` : hash;
+    heads.set(key, entry);
+    claims.push({ key, contentType });
+  }
+
+  const detected = new Map<string, string | undefined>();
+  const reads = runMany(
+    heads,
+    async ([, entry], { signal }) => {
+      const stream =
+        !entry.encoding && source.getRangeUnverified
+          ? await source.getRangeUnverified(
+              entry.hash,
+              { offset: 0, length: HEAD_BYTES },
+              { signal },
+            )
+          : await openFiles(source).read(entry, { signal });
+      return detectType(await streamHead(stream));
+    },
+    { concurrency, signal },
+  );
+  for await (const result of reads) {
+    if (!result.ok) throw result.error;
+    detected.set(result.input[0], result.value);
+  }
+  for (const { key, contentType } of claims) rules.checkType(contentType, detected.get(key));
+}
+
 async function plan(
   source: BlobStore,
   target: BlobStore,
@@ -146,12 +196,15 @@ async function plan(
 
   if (copyEntries.length > 0) checkEntryNames(target, copyEntries);
   const rules = rulesOf(target);
-  if (rules) {
-    for (const id of copyEntries) {
-      const type = entries.get(id)?.contentType;
-      if (type !== undefined) rules.checkClaim(contentClaim(type));
-    }
-  }
+  if (rules)
+    await checkEntryTypes(
+      source,
+      rules,
+      entries,
+      copyEntries,
+      options,
+      (type) => !rules.allowsType(type),
+    );
 
   const wanted = sorted(candidates);
   const missing = new Set<string>();
@@ -222,22 +275,27 @@ export async function syncStores(
 
   // Even an existing entry can supply a claim when its blob needs restoring.
   const groups = new Map<string, Map<string, SourceEntry>>();
-  if (rulesOf(target)) {
+  const rules = rulesOf(target);
+  const newEntries = new Set(rules?.matchType ? steps.copyEntries : []);
+  if (rules) {
     for (const id of sorted(entries.keys())) {
       const entry = entries.get(id) as SourceEntry;
       const group = groups.get(entry.hash) ?? new Map<string, SourceEntry>();
-      group.set(JSON.stringify([entry.encoding, entry.contentType]), entry);
+      const key = JSON.stringify([entry.encoding, entry.contentType]);
+      if (!group.has(key) || newEntries.has(id)) group.set(key, entry);
       groups.set(entry.hash, group);
     }
   }
 
   function streamClaim({
+    id,
     contentType,
     encoding,
     originalHash,
     originalSize,
   }: SourceEntry): StreamClaim {
     const claim: StreamClaim = contentClaim(contentType);
+    claim.newEntry = newEntries.has(id);
     if (encoding === "gzip") {
       if (
         typeof originalHash !== "string" ||
@@ -269,6 +327,15 @@ export async function syncStores(
   const to = recordsOf(target);
   if (steps.copyEntries.length > 0 && to) {
     const written = new Set(steps.copyFiles);
+    if (rules?.matchType)
+      await checkEntryTypes(
+        source,
+        rules,
+        entries,
+        steps.copyEntries,
+        options,
+        (type, hash) => !written.has(hash) && rules.allowsType(type),
+      );
     await each(steps.copyEntries, async (id, work) => {
       const { key, bytes, ...entry } = entries.get(id) as SourceEntry;
       await publishEntry(

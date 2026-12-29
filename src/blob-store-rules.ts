@@ -125,6 +125,9 @@ export const RULES_CHECKED: unique symbol = Symbol("grovestore.rulesChecked");
 
 /** Internal: the rules of a store, for code that checks content the store did not receive through put. */
 export interface RuleSet {
+  readonly matchType: boolean;
+  allowsType(type: string): boolean;
+  checkType(claimed: string, detected: string | undefined): void;
   inspector(claim: Claim, found?: FoundType): Inspector;
   checkClaim(claim: Claim & { size?: number }): void;
   /** Sync checks the original content but limits the size of the stored blob. */
@@ -325,6 +328,9 @@ function makeRuleSet(rules: StoreRules): OwnRules {
   }
 
   return {
+    matchType: matchType === true,
+    allowsType: (type) => !list || list.allows(type),
+    checkType: settle,
     needsContent: list !== undefined || matchType === true || checks.length > 0,
     refusesBytes,
     checkClaim({ size, contentType: type, name }) {
@@ -399,6 +405,12 @@ function chain(own: Inspector, outer: Inspector | undefined): Inspector {
 /** The rules of a store wrapped in more rules: the inner ones apply first, then the outer ones. */
 function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
   return {
+    matchType: inner.matchType || outer.matchType,
+    allowsType: (type) => inner.allowsType(type) && outer.allowsType(type),
+    checkType(claimed, detected) {
+      inner.checkType(claimed, detected);
+      outer.checkType(claimed, detected);
+    },
     checkClaim(claim) {
       inner.checkClaim(claim);
       outer.checkClaim(claim);
@@ -417,6 +429,7 @@ function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
 }
 
 export interface StreamClaim extends Claim {
+  newEntry?: boolean;
   gzip?: { originalHash: string; originalSize: number };
 }
 
@@ -426,9 +439,13 @@ async function checkAlternatives(rules: RuleSet, stored: InspectedContent, claim
   const { signal } = stored;
   let failure: { error: unknown } | undefined;
   let original: Awaited<ReturnType<typeof spoolStream>> | undefined;
+  let accepted = false;
   try {
     for (const claim of claims) {
       signal?.throwIfAborted();
+      // A passing alternative cannot excuse a mismatch on another new entry.
+      const requiredType = rules.matchType && claim.newEntry ? claim.contentType : undefined;
+      if (accepted && requiredType === undefined) continue;
       let content = stored;
       if (claim.gzip) {
         const { originalHash, originalSize } = claim.gzip;
@@ -447,9 +464,12 @@ async function checkAlternatives(rules: RuleSet, stored: InspectedContent, claim
         checkStreamContent(originalHash, originalSize, hash, size);
         content = { hash, size, head, open: () => temp.read(), ...(signal ? { signal } : {}) };
       }
+      if (requiredType !== undefined) rules.checkType(requiredType, detectType(content.head));
+      if (accepted) continue;
       try {
         await rules.checkContent(content, claim, stored.size);
-        return;
+        if (!rules.matchType) return;
+        accepted = true;
       } catch (error) {
         // A content check can refuse by throwing any error.
         signal?.throwIfAborted();
@@ -457,6 +477,7 @@ async function checkAlternatives(rules: RuleSet, stored: InspectedContent, claim
         if (claim === claims.at(-1)) throw failure ? failure.error : error;
       }
     }
+    if (accepted) return;
     throw new StoreError("invalid_input", "A stream needs at least one claim");
   } finally {
     await original?.temp.remove().catch(() => {});
