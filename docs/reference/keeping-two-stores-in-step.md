@@ -41,7 +41,7 @@ When the source keeps records, each entry is copied with its id, `storedAt`, nam
 
 Before copying any blobs, `syncStores` checks the names and recorded content types of entries the target lacks. If a name breaks a target rule or a recorded type falls outside the target’s `types`, the whole call rejects with `RuleError`. If the name exceeds the target’s length limit, it rejects with `invalid_input` and `details.reason` set to `"too_long"`.
 
-When copying a blob, the target’s content checks see its recorded type as `claimedType`. For compressed files, checks see the unpacked original and sync writes the stored gzip. If entries share a hash, sync tries distinct claims in entry ID order until one passes all the rules. A check can refuse a claim by returning false or throwing. It writes the blob once and keeps each entry’s own type.
+When copying a blob, the target’s content checks see its recorded type as `claimedType`. For compressed files, checks see the unpacked original. Sync applies `maxSize` to the stored gzip and copies it unchanged. If entries share a hash, sync tries distinct claims in entry ID order until one passes all the rules. A check can refuse a claim by returning false or throwing. If all claims fail, an operational error such as a scanner outage takes precedence over a rule refusal. On success, sync writes the blob once and keeps each entry’s own type.
 
 `dryRun: true` performs the same checks and rejects on the same errors. On success it returns the plan without changing the target.
 

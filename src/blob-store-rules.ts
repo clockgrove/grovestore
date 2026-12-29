@@ -127,7 +127,12 @@ export const RULES_CHECKED: unique symbol = Symbol("grovestore.rulesChecked");
 export interface RuleSet {
   inspector(claim: Claim, found?: FoundType): Inspector;
   checkClaim(claim: Claim & { size?: number }): void;
-  checkContent(content: InspectedContent, claim: Claim): Promise<string | undefined>;
+  /** Sync checks the original content but limits the size of the stored blob. */
+  checkContent(
+    content: InspectedContent,
+    claim: Claim,
+    storedSize?: number,
+  ): Promise<string | undefined>;
   /** Whether the rules refuse these bytes whatever type is claimed and with no name: true for content no caller could store. */
   refusesBytes(content: InspectedContent): Promise<boolean>;
 }
@@ -260,8 +265,9 @@ function makeRuleSet(rules: StoreRules): OwnRules {
   async function checkContent(
     content: InspectedContent,
     claim: Claim,
+    storedSize = content.size,
   ): Promise<string | undefined> {
-    if (maxSize !== undefined && content.size > maxSize) throw refuseSize(content.size);
+    if (maxSize !== undefined && storedSize > maxSize) throw refuseSize(storedSize);
     checkName(claim.name);
     const detected = detectType(content.head);
     const effective = settle(claim.contentType, detected);
@@ -400,9 +406,9 @@ function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
     inspector(claim, found) {
       return chain(outer.inspector(claim, found), inner.inspector(claim));
     },
-    async checkContent(content, claim) {
-      await inner.checkContent(content, claim);
-      return outer.checkContent(content, claim);
+    async checkContent(content, claim, storedSize) {
+      await inner.checkContent(content, claim, storedSize);
+      return outer.checkContent(content, claim, storedSize);
     },
     async refusesBytes(content) {
       return (await inner.refusesBytes(content)) || outer.refusesBytes(content);
@@ -418,6 +424,7 @@ export interface StreamClaim extends Claim {
 // even when several entries claim different types for its original content.
 async function checkAlternatives(rules: RuleSet, stored: InspectedContent, claims: StreamClaim[]) {
   const { signal } = stored;
+  let failure: { error: unknown } | undefined;
   let original: Awaited<ReturnType<typeof spoolStream>> | undefined;
   try {
     for (const claim of claims) {
@@ -425,7 +432,6 @@ async function checkAlternatives(rules: RuleSet, stored: InspectedContent, claim
       let content = stored;
       if (claim.gzip) {
         const { originalHash, originalSize } = claim.gzip;
-        rules.checkClaim({ size: originalSize });
         original ??= await spoolStream(
           decodeGzip(stored.open(), { hash: stored.hash, originalHash, originalSize }, signal),
           {
@@ -442,12 +448,13 @@ async function checkAlternatives(rules: RuleSet, stored: InspectedContent, claim
         content = { hash, size, head, open: () => temp.read(), ...(signal ? { signal } : {}) };
       }
       try {
-        await rules.checkContent(content, claim);
+        await rules.checkContent(content, claim, stored.size);
         return;
       } catch (error) {
         // A content check can refuse by throwing any error.
         signal?.throwIfAborted();
-        if (claim === claims.at(-1)) throw error;
+        if (!isRefusal(error)) failure ??= { error };
+        if (claim === claims.at(-1)) throw failure ? failure.error : error;
       }
     }
     throw new StoreError("invalid_input", "A stream needs at least one claim");
@@ -515,8 +522,7 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
         return store.putStream(hash, stream, options);
       const { size } = checkPutStream(hash, stream, options);
       set.checkClaim({ size });
-      if (!set.needsContent && !Array.isArray(options[STREAM_CLAIM]))
-        return store.putStream(hash, stream, options);
+      if (!set.needsContent) return store.putStream(hash, stream, options);
       const { size: _size, [STREAM_CLAIM]: claim = {}, ...rest } = options;
       const alternatives = Array.isArray(claim);
       if (alternatives) rulesForStore.checkClaim({ size });
