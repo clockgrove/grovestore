@@ -3,6 +3,7 @@ import {
   type BlobStore,
   type CallOptions,
   checkPutStream,
+  checkStreamContent,
   INSPECT,
   type InspectedContent,
   type Inspector,
@@ -15,6 +16,7 @@ import {
   type ShareOptions,
   shareRecords,
   StoreError,
+  streamMismatch,
   type UploadLinkOptions,
   validMaxSize,
 } from "./blob-store-core.ts";
@@ -368,7 +370,9 @@ function chain(own: Inspector, outer: Inspector | undefined): Inspector {
   const useOuter =
     outer.maxSize !== undefined && (own.maxSize === undefined || outer.maxSize < own.maxSize);
   const cap = useOuter ? outer : own;
+  const declaredSize = outer.declaredSize ?? own.declaredSize;
   return {
+    ...(declaredSize === undefined ? {} : { declaredSize }),
     ...(cap.maxSize === undefined ? {} : { maxSize: cap.maxSize }),
     ...(cap.tooLong ? { tooLong: () => (cap.tooLong as () => Error)() } : {}),
     async inspect(content) {
@@ -455,18 +459,14 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
       const { size } = checkPutStream(hash, stream, options);
       set.checkClaim({ size });
       if (!set.needsContent) return store.putStream(hash, stream, options);
-      const mismatch = (actual?: string, actualSize?: number) =>
-        new StoreError("hash_mismatch", "The bytes do not match the hash or size", {
-          details: { hash, actual, actualSize },
-        });
       const { size: _size, [STREAM_CLAIM]: claim = {}, ...rest } = options;
       const rulesInspector = set.inspector(claim);
       const own: Inspector = {
+        declaredSize: size,
         maxSize: size,
-        tooLong: () => mismatch(),
+        tooLong: () => streamMismatch(hash, size),
         async inspect(content) {
-          if (content.hash !== hash || content.size !== size)
-            throw mismatch(content.hash, content.size);
+          checkStreamContent(hash, size, content.hash, content.size);
           await rulesInspector.inspect(content);
         },
       };
