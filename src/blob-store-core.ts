@@ -1120,12 +1120,13 @@ function progressReporter(
   };
   return {
     update(bytes) {
+      // Only finish can report completion, once the write has succeeded.
+      if (total !== undefined && bytes >= total) return;
       const now = Date.now();
-      const shown = total === undefined ? bytes : Math.min(bytes, total);
-      if (shown <= high || (high >= 0 && now - last < PROGRESS_INTERVAL_MS)) return;
-      high = shown;
+      if (bytes <= high || (high >= 0 && now - last < PROGRESS_INTERVAL_MS)) return;
+      high = bytes;
       last = now;
-      call(shown, total);
+      call(bytes, total);
     },
     finish(bytes, known, skipped) {
       high = Math.max(high, bytes);
@@ -1229,6 +1230,22 @@ function checkedStart(start: unknown, offset: number): number {
 /** How many resumes in a row may bring no new byte before getFile gives up; a resume that adds bytes resets the count. */
 const RESUMES = 3;
 
+export function streamMismatch(hash: string, size?: number, actual?: string, actualSize?: number) {
+  return new StoreError("hash_mismatch", "The bytes do not match the hash or size", {
+    details: { hash, actual, ...(size === undefined ? {} : { size }), actualSize },
+  });
+}
+
+export function checkStreamContent(
+  hash: string,
+  size: number | undefined,
+  actual: string,
+  actualSize: number,
+) {
+  if (actual !== hash || (size !== undefined && actualSize !== size))
+    throw streamMismatch(hash, size, actual, actualSize);
+}
+
 /** Passes the chunks through while hashing, holding back the last one until the end checks out. */
 export function verified(
   source: ReadableStream<Uint8Array>,
@@ -1269,15 +1286,7 @@ export function verified(
         if (aborted) return;
         if (result.done) {
           release();
-          const actual = digest.digest("hex");
-          if (actual !== hash || (size !== undefined && count !== size)) {
-            controller.error(
-              new StoreError("hash_mismatch", "The bytes do not match the hash or size", {
-                details: { hash, actual, size, actualSize: count },
-              }),
-            );
-            return;
-          }
+          checkStreamContent(hash, size, digest.digest("hex"), count);
           if (held) controller.enqueue(held);
           controller.close();
           return;
@@ -1345,6 +1354,8 @@ export interface InspectedContent {
 
 /** Internal: a hook that sees content before it is stored and refuses it by throwing. */
 export interface Inspector {
+  /** Exact length from putStream, independent of any rule cap. */
+  declaredSize?: number;
   maxSize?: number;
   /** The error thrown when content passes `maxSize`. */
   tooLong?(): Error;
@@ -2251,7 +2262,7 @@ function wrapBackendAsStore(
       }
 
       if (source instanceof ReadableStream) {
-        const progress = progressReporter(options?.onProgress);
+        const progress = progressReporter(options?.onProgress, inspector?.declaredSize);
         const {
           temp: file,
           hash,
@@ -2457,12 +2468,7 @@ function wrapBackendAsStore(
           await target.write(result.value);
           progress?.update(count);
         }
-        const actual = digest.digest("hex");
-        if (actual !== hash) {
-          throw new StoreError("hash_mismatch", "The bytes do not match the hash or size", {
-            details: { hash, actual, actualSize: count },
-          });
-        }
+        checkStreamContent(hash, undefined, digest.digest("hex"), count);
         await target.close();
         throwIfAborted(signal);
         await target.commit();
