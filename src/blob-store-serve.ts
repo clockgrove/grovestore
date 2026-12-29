@@ -538,8 +538,7 @@ export function serveStore(
     // The store's rules (withRules) refuse a claim before a link is signed.
     rulesOf(store)?.checkClaim({
       size,
-      ...(contentType === undefined ? {} : { type: contentType }),
-      ...(files ? { name } : {}),
+      ...contentClaim(contentType, files ? name : undefined),
     });
     // A name too long for the store's keys is refused before any bytes are sent.
     if (files) await viaStore(async () => files.checkName(name));
