@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  cancelSource,
   type BlobStore,
   type INSPECT,
   type Inspector,
@@ -87,7 +88,7 @@ async function measure(
     await writer.close();
     await drain;
   } catch (error) {
-    source.cancel(error).catch(() => {});
+    cancelSource(source, error);
     writer.abort(error).catch(() => {});
     throw error;
   }

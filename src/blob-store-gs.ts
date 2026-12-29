@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ReadableStream as NodeStream } from "node:stream/web";
 import type { GoogleAuth, gaxios } from "google-auth-library";
 import {
+  cancelSource,
   ABORT_SETTLE_MS,
   type CallOptions,
   type PartUpload,
@@ -264,7 +265,7 @@ export function createGsAdapter(apiEndpoint?: string, signingEndpoint?: string):
         // A stored part is answered 308 with no body. fetch takes it for a redirect and drops the connection, so
         // reading that body can fail after the part was stored.
         if (response.status === 308) {
-          void response.body?.cancel().catch(() => {});
+          if (response.body) cancelSource(response.body);
           return new Response(null, { status: 308, headers: response.headers });
         }
         const raw = response.body;
