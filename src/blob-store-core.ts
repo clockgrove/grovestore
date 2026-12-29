@@ -1165,7 +1165,7 @@ function countingStream(
 }
 
 /** A pending generator read can block cancellation forever. Never hold up abort or file cleanup. */
-function cancelSource(source: Pick<ReadableStream<Uint8Array>, "cancel">, reason?: unknown) {
+export function cancelSource(source: Pick<ReadableStream<Uint8Array>, "cancel">, reason?: unknown) {
   source.cancel(reason).catch(noop);
 }
 

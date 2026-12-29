@@ -1,4 +1,5 @@
 import {
+  cancelSource,
   type BlobStore,
   type ByteRange,
   type LearnedBy,
@@ -341,7 +342,7 @@ export function createFallbackAdapter(options: FallbackStoreOptions): StoreAdapt
                 await store.putStream(hash, body, { size, signal, refresh });
               } catch (error) {
                 // A store can refuse a write before taking a reader.
-                void body.cancel().catch(() => {});
+                cancelSource(body);
                 throw error;
               }
             });
