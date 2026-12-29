@@ -44,26 +44,28 @@ test("az sweep honours listing bounds even when the service ignores startFrom", 
   const files = openFiles(store);
   for (const name of ["abc", "hello"])
     await files.put(Buffer.from(name), { name, expiresAt: new Date(0) });
-  const send = stub.transport.sendRequest.bind(stub.transport);
-  for (const ignore of [false, true]) {
-    if (ignore)
-      stub.transport.sendRequest = (request) => {
-        const url = new URL(request.url);
-        url.searchParams.delete("startFrom");
-        request.url = url.href;
-        return send(request);
-      };
+  stub.state.pageSize = 1;
+  const records = recordsOf(store);
+  assert.ok(records);
+  const checkBounds = async () => {
     for (const options of [{ from: "c" }, { after: "c".repeat(64) }]) {
       const findings = [];
       for await (const finding of files.sweep(options)) findings.push(finding);
       assert.deepEqual(findings, []);
     }
-    const records = recordsOf(store);
-    assert.ok(records);
     const page = await records.list("hashes/", { after: "hashes/c" });
     assert.deepEqual(page.keys, []);
-    stub.state.pageSize = 1;
-  }
+  };
+  await checkBounds();
+  assert.ok(stub.state.startFroms.some((name) => name.endsWith("hashes/c")));
+  const send = stub.transport.sendRequest.bind(stub.transport);
+  stub.transport.sendRequest = (request) => {
+    const url = new URL(request.url);
+    url.searchParams.delete("startFrom");
+    request.url = url.href;
+    return send(request);
+  };
+  await checkBounds();
 });
 
 test("az passes the store suite over the Azure SDK transport", async (t) => {

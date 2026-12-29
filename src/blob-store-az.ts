@@ -32,12 +32,12 @@ import { isMissingModule, SDK_PACKAGES, type SdkPackage, installCommand } from "
 const BLOCK_BYTES = 4 * 1024 * 1024;
 const SHARE_MAX_EXPIRES_IN_S = 604800;
 
-/** The permissions a SAS token grants, when it says. */
 // Azure can include the starting name or ignore startFrom entirely.
 function pastStart(name: string, after: string | undefined): boolean {
   return after === undefined || name > after;
 }
 
+/** The permissions a SAS token grants, when it says. */
 function sasToken(token: string | undefined) {
   return new URLSearchParams(token).get("sp") ?? undefined;
 }
