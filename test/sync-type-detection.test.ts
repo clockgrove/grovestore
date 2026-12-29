@@ -108,3 +108,55 @@ test("sync dry runs reject contradictions", async (t) => {
     assert.equal(await target.has(entry.hash), false);
   }
 });
+
+test("sync checks matchType on reused blobs", async (t) => {
+  for (const rules of [
+    { matchType: true },
+    { matchType: true, types: ["image/png", "text/plain"] },
+  ]) {
+    const source = await store(t);
+    const target = withRules(await store(t), rules);
+    const files = openFiles(source);
+    const original = await files.put(png, { contentType: "image/png" });
+    await syncStores(source, target);
+    const valid = await files.put(png, { contentType: "image/png" });
+    const mismatch = await files.put(png, { contentType: "text/plain" });
+    await assert.rejects(syncStores(source, target), {
+      rule: "type",
+      details: { rule: "type", reason: "mismatch", claimedType: "text/plain", type: "image/png" },
+    });
+    assert.deepEqual(await openFiles(target).get(original.id), original);
+    for (const entry of [valid, mismatch])
+      await assert.rejects(openFiles(target).get(entry.id), { kind: "not_found" });
+  }
+});
+
+test("sync limits concurrent planning reads", async (t) => {
+  const source = await store(t);
+  const target = withRules(await store(t), { types });
+  for (const size of [1, 2, 3, 3]) {
+    await openFiles(source).put(Buffer.concat([png, Buffer.alloc(size)]), {
+      contentType: "text/plain",
+    });
+  }
+  const range = source.getRangeUnverified;
+  assert.ok(range);
+  let active = 0;
+  let peak = 0;
+  let reads = 0;
+  source.getRangeUnverified = async (hash, span, options) => {
+    reads++;
+    peak = Math.max(peak, ++active);
+    try {
+      return await range.call(source, hash, span, options);
+    } finally {
+      active--;
+    }
+  };
+  for (const concurrency of [1, 2]) {
+    peak = reads = 0;
+    await syncStores(source, target, { dryRun: true, concurrency });
+    assert.equal(reads, 3);
+    assert.equal(peak, concurrency);
+  }
+});
