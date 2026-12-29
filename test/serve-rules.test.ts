@@ -66,6 +66,7 @@ async function direct(rules: StoreRules, files = true) {
   const fileStore = openFiles(store);
   const handler = serveStore(files ? fileStore : store, {
     authorize: () => true,
+    reuseStored: true,
     uploadSecret: "s".repeat(40),
   });
   const browser = (bytes: Uint8Array) => backends[0]?.put?.(sha(bytes), bytes);
@@ -185,5 +186,47 @@ describe("serveStore direct uploads under rules", () => {
     assert.equal(done.status, 422);
     assert.deepEqual(await errorOf(done), { kind: "invalid_input", rule: "check" });
     assert.equal(await up.inner.has(sha(png)), false);
+  });
+
+  it("keeps refused bytes when a check looked at the claim, and removes them when it did not", async () => {
+    const text = new TextEncoder().encode("a,b\n1,2\n");
+    const cases: Array<[string, StoreRules["checks"], boolean]> = [
+      ["claimed type", [(file) => file.claimedType === "text/csv"], true],
+      ["name", [(file) => file.name?.endsWith(".csv") === true], true],
+      ["spread", [(file) => ({ ...file }).claimedType === "text/csv"], true],
+      ["in", [(file) => "name" in file && file.name === "a.csv"], true],
+      ["bytes", [(file) => file.size > 100], false],
+      ["both", [(file) => file.claimedType === "text/csv", () => false], false],
+    ];
+    for (const [label, checks, kept] of cases)
+      for (const files of [true, false]) {
+        const up = await direct({ types: ["text/*"], checks }, files);
+        const done = await upload(up, files ? "x.txt" : sha(text), text, "text/plain");
+        assert.equal(done.status, 422, label);
+        assert.deepEqual(await errorOf(done), { kind: "invalid_input", rule: "check" });
+        assert.equal(await up.inner.has(sha(text)), kept, `${label}, files: ${files}`);
+      }
+  });
+
+  it("never removes stored bytes it refuses to reuse", async () => {
+    const cases: StoreRules[] = [
+      { types: ["text/*"], checks: [(file) => file.claimedType === "text/csv"] },
+      { checks: [(file) => file.name?.endsWith(".csv") === true] },
+      { checks: [() => false] },
+      { types: ["image/*"] },
+      { maxSize: 5 },
+    ];
+    for (const rules of cases)
+      for (const files of [true, false]) {
+        const up = await direct(rules, files);
+        const hash = await up.inner.put(html);
+        const refused = await post(up.handler, `/${files ? "x.txt" : hash}?stored`, {
+          hash,
+          size: html.length,
+          contentType: "text/plain",
+        });
+        assert.equal(refused.status, 422);
+        assert.equal(await up.inner.has(hash), true);
+      }
   });
 });
