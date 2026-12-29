@@ -370,6 +370,19 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
   // A rules store inside keeps its own rules: the claim is passed on so that they see it too.
   const innerRules = rulesOf(store);
 
+  function putInspected(
+    source: PutSource,
+    options: PutSourceOptions,
+    claim: Claim,
+    own: Inspector,
+  ) {
+    return store.put(source, {
+      ...options,
+      ...(innerRules ? claim : {}),
+      [INSPECT]: chain(own, inspectorOf(options)),
+    } as PutSourceOptions);
+  }
+
   const view: Record<string, unknown> = {
     uri: store.uri,
     describe: (options?: CallOptions) => store.describe(options),
@@ -389,11 +402,7 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
       set.checkClaim({ name });
       const claim = contentClaim(contentType, name);
       const own = set.inspector(claim, found);
-      return store.put(source, {
-        ...rest,
-        ...(innerRules ? claim : {}),
-        [INSPECT]: chain(own, inspectorOf(options)),
-      } as PutSourceOptions);
+      return putInspected(source, rest, claim, own);
     },
     putFile: (path: string, options?: PutFileOptions) =>
       store.putFile(path, {
@@ -425,11 +434,7 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
           await rulesInspector.inspect(content);
         },
       };
-      await store.put(stream, {
-        ...rest,
-        ...(innerRules ? claim : {}),
-        [INSPECT]: chain(own, inspectorOf(options)),
-      } as PutSourceOptions);
+      await putInspected(stream, rest, claim, own);
       return hash;
     },
     blob(hash: string): BlobHandle {

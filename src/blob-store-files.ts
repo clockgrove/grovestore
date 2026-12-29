@@ -30,7 +30,13 @@ import {
   writeZip,
 } from "./blob-store-zip.ts";
 import type { BulkInputs } from "./blob-store-bulk.ts";
-import { FOUND_TYPE, type FoundType, RULES_CHECKED, rulesOf } from "./blob-store-rules.ts";
+import {
+  contentClaim,
+  FOUND_TYPE,
+  type FoundType,
+  RULES_CHECKED,
+  rulesOf,
+} from "./blob-store-rules.ts";
 import {
   checkLength,
   checkName,
@@ -750,10 +756,7 @@ export function openFiles(store: BlobStore): FileStore {
       const write = { ...rest, signal, ...entryWriteOptions };
       if (compress) {
         // The rules judge the claim and the original bytes; the gzip they become is then stored unchecked.
-        const claim = {
-          ...(contentType === undefined ? {} : { contentType }),
-          ...(name === undefined ? {} : { name }),
-        };
+        const claim = contentClaim(contentType, name);
         packed = await putGzip(
           store,
           source,
