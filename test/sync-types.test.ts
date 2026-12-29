@@ -179,3 +179,61 @@ test("sync tries another shared claim after a thrown refusal", async (t) => {
   });
   await assert.rejects(syncStores(source, other), (error) => error === refusal);
 });
+
+test("sync forwards named blobs directly through rules that need no content", async (t) => {
+  const source = await fileStore(t);
+  const entry = await openFiles(source).put(body, { name: "a.csv", contentType: csv });
+  const base = await fileStore(t);
+  const direct = t.mock.method(base, "putStream");
+  const target = withRules(withRules(base, { names: /\.csv$/, maxSize: body.length }), {
+    forceDownload: true,
+    maxLinkLifeS: 60,
+  });
+  await syncStores(source, target);
+  assert.equal(direct.mock.callCount(), 1);
+  assert.deepEqual(await openFiles(target).get(entry.id), entry);
+});
+
+test("sync applies maxSize to the stored gzip across stacked content rules", async (t) => {
+  const source = await fileStore(t);
+  const text = body.repeat(1000);
+  const entry = await openFiles(source).put(text, { contentType: csv, compress: true });
+  assert.equal(entry.encoding, "gzip");
+  const size = (await source.get(entry.hash)).length;
+  assert.ok(size < text.length);
+  const seen: number[] = [];
+  const target = withRules(withRules(await fileStore(t), { maxSize: size }), {
+    types: [csv],
+    checks: [
+      (file) => {
+        seen.push(file.size);
+      },
+    ],
+  });
+  await syncStores(source, target);
+  assert.deepEqual(seen, [text.length]);
+  assert.deepEqual(await target.get(entry.hash), await source.get(entry.hash));
+  const small = withRules(withRules(await fileStore(t), { maxSize: size - 1 }), { types: [csv] });
+  await assert.rejects(syncStores(source, small), { rule: "size" });
+  assert.equal(await small.has(entry.hash), false);
+});
+
+test("sync preserves a scanner outage when a later claim is refused", async (t) => {
+  const source = await fileStore(t);
+  const files = openFiles(source);
+  const entry = await files.put(body, { contentType: csv });
+  await files.put(body, { contentType: plain });
+  const outage = new StoreError("unavailable", "Scanner down");
+  let attempts = 0;
+  const target = withRules(await fileStore(t), {
+    checks: [
+      () => {
+        if (++attempts === 1) throw outage;
+        return false;
+      },
+    ],
+  });
+  await assert.rejects(syncStores(source, target), (error) => error === outage);
+  assert.equal(attempts, 2);
+  assert.equal(await target.has(entry.hash), false);
+});
