@@ -18,6 +18,7 @@ import {
   TID,
 } from "./blob-store-files.ts";
 import { NAME_KEY } from "./blob-store-files-names.ts";
+import { contentClaim, rulesOf, STREAM_CLAIM } from "./blob-store-rules.ts";
 
 export interface SyncOptions extends CallOptions {
   /** Remove target entries and files the source lacks; default false. */
@@ -49,6 +50,7 @@ interface SourceEntry {
   hash: string;
   size: number;
   expiresAt: Date | undefined;
+  contentType: string | undefined;
 }
 
 const unsupported = (message: string, operation: string) =>
@@ -125,8 +127,8 @@ async function plan(
       async ([, key]) => {
         const bytes = await from.get(key, { signal });
         if (bytes === undefined) return undefined;
-        const { hash, size, expiresAt } = entryFrom(bytes);
-        return { key, bytes, hash, size, expiresAt } satisfies SourceEntry;
+        const { hash, size, expiresAt, contentType } = entryFrom(bytes);
+        return { key, bytes, hash, size, expiresAt, contentType } satisfies SourceEntry;
       },
       { concurrency, signal },
     );
@@ -147,6 +149,13 @@ async function plan(
   const copyEntries = sorted([...entries.keys()].filter((id) => !targetIds.has(id)));
 
   if (copyEntries.length > 0) checkEntryNames(target, copyEntries);
+  const rules = rulesOf(target);
+  if (rules) {
+    for (const id of copyEntries) {
+      const type = entries.get(id)?.contentType;
+      if (type !== undefined) rules.checkClaim(contentClaim(type));
+    }
+  }
 
   const wanted = sorted(candidates);
   const missing = new Set<string>();
@@ -215,13 +224,28 @@ export async function syncStores(
       if (!result.ok) throw result.error;
   };
 
+  // Even an existing entry can supply a claim when its blob needs restoring.
+  const types = new Map<string, Set<string | undefined>>();
+  if (rulesOf(target)) {
+    for (const id of sorted(entries.keys())) {
+      const { hash, contentType } = entries.get(id) as SourceEntry;
+      const group = types.get(hash) ?? new Set<string | undefined>();
+      group.add(contentType);
+      types.set(hash, group);
+    }
+  }
+
   async function copy(hash: string, work: AbortSignal) {
     const { size } = await source.stat(hash, { signal: work });
-    await target.putStream(hash, await source.getStream(hash, { signal: work }), {
+    const group = types.get(hash);
+    const claims = group && Array.from(group, (type) => contentClaim(type));
+    const options = {
+      ...(claims ? { [STREAM_CLAIM]: claims.length === 1 ? claims[0] : claims } : {}),
       ...entryWriteOptions,
       size,
       signal: work,
-    });
+    };
+    await target.putStream(hash, await source.getStream(hash, { signal: work }), options);
   }
   await each(steps.copyFiles, copy);
 

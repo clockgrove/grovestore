@@ -39,7 +39,9 @@ When the source keeps records, each entry is copied with its id, `storedAt`, nam
 
 `mirror: true` also removes the target entries whose id the source lacks, as `FileStore.remove` does, and the target blobs the source lacks that no remaining target entry uses. Where the target has `removeIf`, a blob goes with `removeIf(hash, { notWrittenAfter })` set to the start of the call, so a blob written during the call stays; otherwise it goes with `remove`. `mirror` needs the target's `list` and a remove, else it fails `unsupported`. When the source holds no entries and no files, `mirror` fails `invalid_input` with `details.option` `"allowEmptySource"` before any change, unless you pass `allowEmptySource: true`.
 
-Before copying any blobs, `syncStores` checks the names of entries the target lacks. If a name breaks a target rule, the whole call rejects with `RuleError`. If the name exceeds the target’s length limit, it rejects with `invalid_input` and `details.reason` set to `"too_long"`.
+Before copying any blobs, `syncStores` checks the names and recorded content types of entries the target lacks. If a name breaks a target rule or a recorded type falls outside the target’s `types`, the whole call rejects with `RuleError`. If the name exceeds the target’s length limit, it rejects with `invalid_input` and `details.reason` set to `"too_long"`.
+
+When copying a blob, the target’s content checks see its recorded type as `claimedType`. If entries share a hash, sync tries distinct claims in entry ID order until one passes all the rules. It writes the blob once and keeps each entry’s own type.
 
 `dryRun: true` performs the same checks and rejects on the same errors. On success it returns the plan without changing the target.
 

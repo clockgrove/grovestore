@@ -101,7 +101,7 @@ export function contentClaim(contentType?: string, name?: string): Claim {
   return claim;
 }
 
-/** Internal option of putStream for uploads served by hash. */
+/** Internal option of putStream for a declared type or alternative claims for one hash. */
 export const STREAM_CLAIM: unique symbol = Symbol("grovestore.streamClaim");
 
 /** Internal: an out-parameter that receives the type the rules settled on. */
@@ -118,7 +118,7 @@ export const RULES_CHECKED: unique symbol = Symbol("grovestore.rulesChecked");
 /** Internal: the rules of a store, for code that checks content the store did not receive through put. */
 export interface RuleSet {
   inspector(claim: Claim, found?: FoundType): Inspector;
-  checkClaim(claim: { size?: number; type?: string; name?: string }): void;
+  checkClaim(claim: Claim & { size?: number }): void;
   checkContent(content: InspectedContent, claim: Claim): Promise<string | undefined>;
   /** Whether the rules refuse these bytes whatever type is claimed and with no name: true for content no caller could store. */
   refusesBytes(content: InspectedContent): Promise<boolean>;
@@ -134,10 +134,10 @@ interface OwnRules extends RuleSet {
 export const isRefusal = (e: unknown): boolean =>
   e instanceof RuleError || (e instanceof StoreError && e.kind === "invalid_input");
 
-const rulesByStore = new WeakMap<object, RuleSet>();
+const rulesByStore = new WeakMap<object, { rules: RuleSet; base: BlobStore }>();
 
 export function rulesOf(store: object): RuleSet | undefined {
-  return rulesByStore.get(store);
+  return rulesByStore.get(store)?.rules;
 }
 
 const bad = (message: string, details: Record<string, unknown> = {}) =>
@@ -313,7 +313,7 @@ function makeRuleSet(rules: StoreRules): OwnRules {
   return {
     needsContent: list !== undefined || matchType === true || checks.length > 0,
     refusesBytes,
-    checkClaim({ size, type, name }) {
+    checkClaim({ size, contentType: type, name }) {
       if (size !== undefined && maxSize !== undefined && size > maxSize) throw refuseSize(size);
       checkName(name);
       if (type !== undefined && list !== undefined && !list.allows(type))
@@ -402,13 +402,35 @@ function stackRules(inner: RuleSet, outer: RuleSet): RuleSet {
   };
 }
 
+// The same declaration must pass every layer. Reuse the verified spool for each attempt.
+async function checkAlternatives(rules: RuleSet, content: InspectedContent, claims: Claim[]) {
+  for (const claim of claims) {
+    content.signal?.throwIfAborted();
+    try {
+      await rules.checkContent(content, claim);
+      return;
+    } catch (error) {
+      if (
+        !isRuleError(error) ||
+        (error.rule !== "check" && error.rule !== "type") ||
+        claim === claims.at(-1)
+      )
+        throw error;
+    }
+  }
+  throw new StoreError("invalid_input", "A stream needs at least one claim");
+}
+
 /** Wraps a store so that put, putFile, putStream, share and uploadLink keep to the rules. */
 export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
   checkRules(rules);
   const set = makeRuleSet(rules);
   const { forceDownload } = rules;
   // A rules store inside keeps its own rules: the claim is passed on so that they see it too.
-  const innerRules = rulesOf(store);
+  const inner = rulesByStore.get(store);
+  const innerRules = inner?.rules;
+  const rulesForStore = innerRules ? stackRules(innerRules, set) : set;
+  const base = inner?.base ?? store;
 
   function putInspected(
     source: PutSource,
@@ -452,7 +474,7 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
     async putStream(
       hash: string,
       stream: ReadableStream<Uint8Array>,
-      options: PutStreamOptions & { [STREAM_CLAIM]?: Claim },
+      options: PutStreamOptions & { [STREAM_CLAIM]?: Claim | Claim[] },
     ): Promise<string> {
       if ((options as { [RULES_CHECKED]?: boolean } | undefined)?.[RULES_CHECKED])
         return store.putStream(hash, stream, options);
@@ -460,17 +482,25 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
       set.checkClaim({ size });
       if (!set.needsContent) return store.putStream(hash, stream, options);
       const { size: _size, [STREAM_CLAIM]: claim = {}, ...rest } = options;
-      const rulesInspector = set.inspector(claim);
+      const alternatives = Array.isArray(claim);
+      if (alternatives) rulesForStore.checkClaim({ size });
       const own: Inspector = {
         declaredSize: size,
         maxSize: size,
         tooLong: () => streamMismatch(hash, size),
         async inspect(content) {
           checkStreamContent(hash, size, content.hash, content.size);
-          await rulesInspector.inspect(content);
+          if (alternatives) await checkAlternatives(rulesForStore, content, claim);
+          else await set.checkContent(content, claim);
         },
       };
-      await putInspected(stream, rest, claim, own);
+      if (alternatives) {
+        // The inspector already applies the whole stack, so no layer should check a second time.
+        await base.put(stream, {
+          ...rest,
+          [INSPECT]: chain(own, inspectorOf(rest)),
+        } as PutSourceOptions);
+      } else await putInspected(stream, rest, claim, own);
       return hash;
     },
     blob(hash: string): BlobHandle {
@@ -522,7 +552,7 @@ export function withRules(store: BlobStore, rules: StoreRules): RulesStore {
     };
 
   const result = Object.freeze(view) as unknown as RulesStore;
-  rulesByStore.set(result, innerRules ? stackRules(innerRules, set) : set);
+  rulesByStore.set(result, { rules: rulesForStore, base });
   shareRecords(store, result);
   return result;
 }
