@@ -152,7 +152,11 @@ test("r2 binding: a removal in progress holds writers off, and no write replaces
   let offset = 20_000;
   const clock = mock.method(Date, "now", () => realNow() + (offset += 5_000));
   try {
-    await assert.rejects(store.put(other), { kind: "unavailable" });
+    await assert.rejects(store.put(other), {
+      kind: "unavailable",
+      message:
+        /named files.*files\.sweep.*Without names, do not sweep.*exclusive access.*grovestore-removing="1".*deleting that key/,
+    });
   } finally {
     clock.mock.restore();
   }

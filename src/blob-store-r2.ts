@@ -205,7 +205,7 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
   const unavailable = (operation: string) =>
     new StoreError(
       "unavailable",
-      `A removal marker holds back the write to ${shown}; a deleting file sweep can clear a stranded marker`,
+      `A removal marker blocks the write to ${shown}. If the removal stopped, apps with named files can run files.sweep({ delete: true }). Without names, do not sweep. With exclusive access to the key, verify ${MARKER}="1" in its custom metadata before deleting that key.`,
       { details: { store: shown, operation } },
     );
 
