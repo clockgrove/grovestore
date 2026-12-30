@@ -20,12 +20,12 @@ const tool = (tools: ReturnType<typeof storeTools>, name: string) => {
 describe("storeTools selection", () => {
   it("reads by default", async () => {
     const store = await openBlobStore("memory:");
-    assert.deepEqual(names(storeTools(store)), [
-      "read_blob",
-      "read_range",
-      "check_blob",
-      "list_blobs",
-    ]);
+    const tools = storeTools(store);
+    assert.deepEqual(
+      tools.map((t) => t.approval),
+      [false, false, false, false],
+    );
+    assert.deepEqual(names(tools), ["read_blob", "read_range", "check_blob", "list_blobs"]);
   });
 
   it("adds groups the app turns on, with approval flags", async () => {
@@ -41,13 +41,21 @@ describe("storeTools selection", () => {
       "remove_blob",
     ]);
     assert.equal(tool(tools, "put_text").approval, true);
+    assert.equal(tool(tools, "put_bytes").approval, true);
+    const removal = storeTools(store, { put: true, remove: "approval" });
+    assert.equal(tool(removal, "remove_blob").approval, true);
+    assert.equal(tool(removal, "put_text").approval, false);
     assert.equal(tool(tools, "remove_blob").approval, false);
   });
 
   it("leaves out what the store lacks", async () => {
     const store = (await openBlobStore("memory:")).readonly();
-    assert.ok(!names(storeTools(store, { put: true, remove: true })).includes("put_text"));
-    assert.ok(!names(storeTools(store, { put: true, remove: true })).includes("remove_blob"));
+    assert.deepEqual(names(storeTools(store, { put: true, remove: true, share: true })), [
+      "read_blob",
+      "read_range",
+      "check_blob",
+      "list_blobs",
+    ]);
   });
 
   it("rejects bad options", async () => {
@@ -215,6 +223,14 @@ describe("storeTools calls", () => {
 });
 
 describe("storeTools errors", () => {
+  it("reports a missing blob with the safe not_found message", async () => {
+    const store = await openBlobStore("memory:");
+    const read = tool(storeTools(store), "read_blob");
+    assert.deepEqual(await read.call({ hash: "ab".repeat(32) }), {
+      error: { kind: "not_found", message: "No blob with that hash is in the store." },
+    });
+  });
+
   const leaky = (message: string, kind: "forbidden" | "credential_failed") =>
     ({
       stat: async () => {

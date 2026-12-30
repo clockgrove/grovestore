@@ -131,6 +131,6 @@ It is read-only until you turn more on:
 | `--max-output-bytes <n>` | The most bytes of blob content one result carries. Default 8192, at least 256. |
 | `--max-share-expires-in <s>` | The longest link `share_blob` signs, in seconds. Default 3600. |
 
-A tool the store cannot back, such as `share_blob` on a `file` store, is left out. A tool result never carries a credential: a `share_blob` link that would carry one is an `unsupported` error, and an error result carries only the tool's own safe message, as for the library's tools.
+A tool the store cannot back, such as `share_blob` on a `file` store, is left out. A tool result never carries a credential: a `share_blob` link that would carry one is an `unsupported` error, and an error result carries only the tool's own safe message.
 
 To add it to an MCP client, give the client the command `grovestore` and the arguments `mcp` and the store URI, for example `{ "mcpServers": { "media": { "command": "grovestore", "args": ["mcp", "file:///srv/media"] } } }`, and put the store's credentials in the `env` the client passes to the command. Stored content is untrusted input to a model: a blob can hold text that reads like instructions. Turn on `--allow-put`, `--allow-share` and `--allow-remove` only where that is acceptable.

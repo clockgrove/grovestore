@@ -1,6 +1,6 @@
 ---
 name: grovestore
-description: Store, name, read, stream, share, sync and delete files with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob, Google Cloud Storage and Vercel Blob, keyed by SHA-256 hash. Use this whenever code imports @clockgrove/grovestore, calls openBlobStore or openFiles, or runs the grovestore command, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, files kept by name with metadata or expiry, uploads that go to a folder in development and a bucket in production, an upload and download route or browser uploads with progress, upload limits, verified downloads, agent tools for the AI SDK, OpenAI Agents SDK, Claude Agent SDK or MCP, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
+description: Store, name, read, stream, share, sync and delete files with @clockgrove/grovestore, one Node.js API (also Cloudflare Workers) over local folders, HTTPS hosts, AWS S3, Cloudflare R2, Azure Blob, Google Cloud Storage and Vercel Blob, keyed by SHA-256 hash. Use this whenever code imports @clockgrove/grovestore, calls openBlobStore or openFiles, or runs the grovestore command, and when a Node or TypeScript app needs content-addressed or deduplicated file storage, files kept by name with metadata or expiry, uploads that go to a folder in development and a bucket in production, an upload and download route or browser uploads with progress, upload limits, verified downloads, agent tools over MCP, presigned S3, R2 or Google Cloud Storage links, Azure SAS links, or help with a StoreError such as unauthenticated, unsupported or hash_mismatch.
 license: MIT
 ---
 
@@ -140,8 +140,8 @@ A hash is not permission. Anyone who can reach the store and knows a hash can re
 
 The type declarations give signatures. These files give what they cannot: limits, risks and the order to do things in. Read the one that matches before you write the code.
 
-- [Give an agent the store](references/agent-tools.md): tools for the AI SDK, OpenAI Agents SDK and Claude Agent SDK, with approval. Stored content is untrusted input to a model.
-- [Upload from a browser](references/browser.md): a client for a `serveStore` route, with progress, and its React, Vue and Svelte forms.
+- [Give an agent the store](references/agent-tools.md): serve one store over MCP with read access by default. Stored content is untrusted input to a model.
+- [Upload from a browser](references/browser.md): a client for a `serveStore` route, with progress and cancellation.
 - [Many files at once, and two stores in step](references/bulk-and-sync.md): `putFiles`, `getFiles`, `hasMany`, `removeMany`, `runMany` and `syncStores`.
 - [Progress, deadlines and resumed uploads](references/cancel-and-resume.md): `onProgress`, `signal`, idle timeouts, `maxGetBytes` and resume tokens.
 - [Cloud stores](references/cloud-stores.md): URI forms, SDK packages, credentials and limits for S3, R2, Azure, Google Cloud and Vercel Blob.

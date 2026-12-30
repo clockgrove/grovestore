@@ -14,7 +14,7 @@ import {
   type Page,
   serveHandler,
 } from "./helpers/browser.ts";
-import { bundleEntry, define, root } from "./helpers/bundle.ts";
+import { bundleEntry, root } from "./helpers/bundle.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 
 const skip = browserSkip();
@@ -25,16 +25,14 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
 const pattern = (n: number) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + 7) & 255);
 const kB = (n: number) => Number((n / 1000).toFixed(1));
 
-async function bundle(contents: string, extra: Record<string, unknown> = {}): Promise<string> {
+async function bundle(contents: string): Promise<string> {
   const out = await build({
     stdin: { contents, resolveDir: root, loader: "js" },
     bundle: true,
     format: "esm",
     platform: "browser",
     write: false,
-    define,
     logLevel: "silent",
-    ...extra,
   });
   return out.outputFiles?.[0]?.text ?? "";
 }
@@ -54,7 +52,7 @@ interface Failure {
   details?: Record<string, unknown>;
 }
 
-describe("browser entry points in a real browser", { skip }, () => {
+describe("browser client in a real browser", { skip }, () => {
   let dir: string;
   let browser: Browser;
   let page: Page;
@@ -376,103 +374,14 @@ describe("browser entry points in a real browser", { skip }, () => {
     t.diagnostic(`1 GB second upload skipped after ${second.hashMs + second.uploadMs} ms`);
   });
 
-  test("the framework wrappers work from their own entry points", async (t) => {
-    const app = await bundle(`
-      import { createElement as h, useEffect } from "react";
-      import { createRoot } from "react-dom/client";
-      import { createApp, h as vh } from "vue";
-      import { createFileClient as reactClient, useFileTransfer as useRT, useFileListing as useRL } from "./src/react.ts";
-      import { createFileClient as vueClient, useFileTransfer as useVT, useFileListing as useVL } from "./src/vue.ts";
-      import { createFileClient as svelteClient, fileTransfer, fileListing } from "./src/svelte.ts";
-
-      const file = (name) => new File([new TextEncoder().encode("hello " + name)], name, { type: "text/plain" });
-      const names = (entries) => entries.map((e) => e.name);
-
-      window.react = (name) => new Promise((resolve) => {
-        const client = reactClient({ baseUrl: "/files" });
-        const f = file(name);
-        function App() {
-          const t = useRT(client);
-          const l = useRL(client, { prefix: "fw/" });
-          useEffect(() => { void t.upload(f); }, []);
-          useEffect(() => { if (t.state.status === "done") void l.refresh(); }, [t.state.status]);
-          useEffect(() => {
-            if (t.state.status === "error") resolve({ status: String(t.state.error && t.state.error.message), names: [] });
-            else if (t.state.status === "done" && names(l.entries).includes(name))
-              resolve({ status: t.state.status, names: names(l.entries) });
-          });
-          return h("div", null, t.state.status);
-        }
-        createRoot(document.body.appendChild(document.createElement("div"))).render(h(App));
-      });
-
-      window.vue = (name) => new Promise((resolve) => {
-        const client = vueClient({ baseUrl: "/files" });
-        const f = file(name);
-        createApp({
-          setup() {
-            const t = useVT(client);
-            const l = useVL(client, { prefix: "fw/" });
-            t.upload(f).then(() => l.refresh()).then(() =>
-              resolve({ status: t.state.value.status, names: names(l.state.value.entries) }));
-            return () => vh("div", t.state.value.status);
-          },
-        }).mount(document.body.appendChild(document.createElement("div")));
-      });
-
-      window.svelte = async (name) => {
-        const client = svelteClient({ baseUrl: "/files" });
-        const transfer = fileTransfer(client);
-        const listing = fileListing(client, { prefix: "fw/" });
-        let status;
-        let entries = [];
-        const stops = [transfer.subscribe((s) => { status = s.status; }),
-          listing.subscribe((s) => { entries = s.entries; })];
-        await transfer.upload(file(name));
-        await listing.refresh();
-        stops.forEach((s) => s());
-        return { status, names: names(entries) };
-      };
-    `);
-    pages["/fw.js"] = { type: "text/javascript", body: app };
-    pages["/fw.html"] = { type: "text/html", body: html.replace("/app.js", "/fw.js") };
-    const tab = await browser.open(`${server.url}/fw.html`);
-    try {
-      for (const name of ["react", "vue", "svelte"]) {
-        const r = await tab.evaluate<{ status: string; names: string[] }>(
-          `window.${name}("fw/${name}.txt")`,
-          60_000,
-        );
-        assert.equal(r.status, "done", name);
-        assert.ok(r.names.includes(`fw/${name}.txt`), `${name} listing: ${r.names}`);
-        t.diagnostic(`${name} wrapper uploaded and listed fw/${name}.txt`);
-      }
-    } finally {
-      await tab.close();
-    }
-  });
-
   test("states its bundled size", async (t) => {
-    const size = async (entry: string, external: string[] = []) => {
-      const { bytes, externals, packages } = await bundleEntry(entry, external);
-      // Each entry builds for a browser (a `node:` import fails the build) and leaves to the
-      // app only its own framework, bundling no other package.
-      assert.deepEqual(externals, external, `${entry} imports`);
-      assert.deepEqual(packages, [], `${entry} bundles`);
-      return { min: bytes.length, gzip: gzipSync(bytes, { level: 9 }).length };
-    };
-    const browserSize = await size("src/browser.ts");
+    const { bytes, externals, packages } = await bundleEntry("src/browser.ts");
+    assert.deepEqual(externals, []);
+    assert.deepEqual(packages, []);
+    const browserSize = { min: bytes.length, gzip: gzipSync(bytes, { level: 9 }).length };
     t.diagnostic(
       `src/browser.ts minified ${kB(browserSize.min)} kB, gzipped ${kB(browserSize.gzip)} kB`,
     );
-    for (const [entry, external] of [
-      ["src/react.ts", ["react"]],
-      ["src/vue.ts", ["vue"]],
-      ["src/svelte.ts", ["svelte/store"]],
-    ] as const) {
-      const s = await size(entry, [...external]);
-      t.diagnostic(`${entry} minified ${kB(s.min)} kB, gzipped ${kB(s.gzip)} kB`);
-    }
     const docs = await readFile(join(root, "docs/reference/browser-client.md"), "utf8");
     const limit = /bundles to at most ([\d.]+) kB/.exec(docs)?.[1];
     assert.ok(

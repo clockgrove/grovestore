@@ -4,13 +4,6 @@ import { build } from "esbuild";
 
 export const root = fileURLToPath(new URL("../..", import.meta.url));
 
-export const define = {
-  "process.env.NODE_ENV": '"production"',
-  __VUE_OPTIONS_API__: "true",
-  __VUE_PROD_DEVTOOLS__: "false",
-  __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: "false",
-};
-
 /**
  * Bundle one entry point for a browser, minified, as an app would. The build fails when the
  * entry reaches a `node:` module. `externals` are the imports left to the app; `packages` are
@@ -18,7 +11,6 @@ export const define = {
  */
 export async function bundleEntry(
   entry: string,
-  external: string[] = [],
 ): Promise<{ bytes: Uint8Array; externals: string[]; packages: string[] }> {
   const out = await build({
     entryPoints: [join(root, entry)],
@@ -27,8 +19,6 @@ export async function bundleEntry(
     format: "esm",
     platform: "browser",
     write: false,
-    external,
-    define,
     metafile: true,
     logLevel: "silent",
   });
