@@ -9,7 +9,7 @@ const HASH_LINE_BYTES = 72;
 const MAX_LISTED = 1000;
 
 export interface StoreToolsOptions {
-  /** Turns on put_text and put_bytes; "approval" also asks through the SDK's approval step. Off by default. */
+  /** Turns on put_text and put_bytes; "approval" marks both tools as requiring approval. Off by default. */
   put?: boolean | "approval";
   /** Turns on share_blob. */
   share?: boolean | "approval";

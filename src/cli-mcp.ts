@@ -8,7 +8,7 @@ import {
   redact,
   refuseCredentialLink,
 } from "./cli-common.ts";
-import { isMissingModule, AGENT_SDK_PACKAGES, installCommand } from "./sdk.ts";
+import { isMissingModule, MCP_PACKAGES, installCommand } from "./sdk.ts";
 
 const READ_TOOLS = ["read_blob", "read_range", "check_blob", "list_blobs"];
 
@@ -60,9 +60,7 @@ export async function runMcp(args: string[]): Promise<number> {
     mods = { McpServer, StdioServerTransport, storeTools };
   } catch (error) {
     if (!isMissingModule(error)) throw error;
-    console.error(
-      `grovestore: mcp needs the MCP SDK and zod: ${installCommand(AGENT_SDK_PACKAGES.mcp)}`,
-    );
+    console.error(`grovestore: mcp needs the MCP SDK and zod: ${installCommand(MCP_PACKAGES)}`);
     return 1;
   }
   let store: Awaited<ReturnType<typeof openStore>>;

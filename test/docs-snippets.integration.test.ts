@@ -28,7 +28,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { SDK_PACKAGES } from "../src/index.ts";
-import { AGENT_SDK_PACKAGES, installCommand, UI_PACKAGES } from "../src/sdk.ts";
+import { MCP_PACKAGES, installCommand } from "../src/sdk.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { packTarball } from "./helpers/pack.ts";
 import {
@@ -85,35 +85,19 @@ const sdkCommands = {
   "s3.identity": installCommand([s3.identity]),
   "az.identity": installCommand([az.identity]),
   "gs.identity": installCommand([gs.identity]),
-  "ai-sdk.base": installCommand(AGENT_SDK_PACKAGES["ai-sdk"]),
-  "openai-agents.base": installCommand(AGENT_SDK_PACKAGES["openai-agents"]),
-  "claude-agent-sdk.base": installCommand(AGENT_SDK_PACKAGES["claude-agent-sdk"]),
-  "mcp.base": installCommand(AGENT_SDK_PACKAGES.mcp),
-  "react.base": installCommand(UI_PACKAGES.react),
-  "vue.base": installCommand(UI_PACKAGES.vue),
-  "svelte.base": installCommand(UI_PACKAGES.svelte),
+  "mcp.base": installCommand(MCP_PACKAGES),
 };
 
-/** Each agent and browser entry point's specifier and the source file behind its built file. */
-const entrySources = Object.entries(pkg.exports).flatMap(([subpath, target]) =>
-  typeof target === "object" &&
-  /^\.\/(ai-sdk|openai-agents|claude-agent-sdk|browser|react|vue|svelte)$/.test(subpath)
-    ? [
-        [
-          `${pkg.name}${subpath.slice(1)}`,
-          target.default.replace(/^\.\/dist\/(.*)\.js$/, "src/$1.ts"),
-        ],
-      ]
-    : [],
-);
-
-/** Rewrites imports the snippet cannot resolve from a temp folder: this package's agent entry
- * points to src/, and a devDependency to where the checkout resolves it. */
+/** Resolve the browser entry from source and devDependencies from the checkout. */
 function rewriteImports(code: string): string {
   const quoted = /\b(from\s*|import\s*\(\s*)"([^"]+)"/g;
   return code.replace(quoted, (whole, lead: string, spec: string) => {
-    const entry = entrySources.find(([name]) => name === spec);
-    if (entry) return `${lead}${JSON.stringify(pathToFileURL(join(root, entry[1]!)).href)}`;
+    if (spec === `${pkg.name}/browser`) {
+      const entry = pkg.exports["./browser"];
+      assert.ok(entry && typeof entry === "object");
+      const source = entry.default.replace(/^\.\/dist\/(.*)\.js$/, "src/$1.ts");
+      return `${lead}${JSON.stringify(pathToFileURL(join(root, source)).href)}`;
+    }
     const name = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]!;
     if (!Object.hasOwn(pkg.devDependencies, name)) return whole;
     return `${lead}${JSON.stringify(import.meta.resolve(spec))}`;
@@ -162,7 +146,8 @@ async function runInstall(code: string): Promise<void> {
             `the checkout installs ${name}@${manifest.version}`,
           );
           args.push(local);
-          installed.push(name);
+          // The MCP SDK exposes its server through a subpath.
+          installed.push(name === "@modelcontextprotocol/sdk" ? `${name}/server/mcp.js` : name);
         }
       }
       const npm = process.platform === "win32" ? "npm.cmd" : "npm";

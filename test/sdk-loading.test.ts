@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runMcp } from "../src/cli-mcp.ts";
 import { openBlobStore, StoreError } from "../src/index.ts";
-import { AGENT_SDK_PACKAGES, installCommand, SDK_PACKAGES } from "../src/sdk.ts";
+import { MCP_PACKAGES, installCommand, SDK_PACKAGES } from "../src/sdk.ts";
 import { sdkPeers } from "./helpers/sdk.ts";
 
 test("optional SDK ranges start at the tested versions", async () => {
@@ -81,7 +81,7 @@ test("MCP gives install advice for a missing CommonJS module", async (t) => {
   assert.equal(await runMcp(["file:///store"]), 1);
   assert.deepEqual(
     output.mock.calls.map((call) => call.arguments),
-    [[`grovestore: mcp needs the MCP SDK and zod: ${installCommand(AGENT_SDK_PACKAGES.mcp)}`]],
+    [[`grovestore: mcp needs the MCP SDK and zod: ${installCommand(MCP_PACKAGES)}`]],
   );
 });
 

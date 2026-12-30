@@ -163,7 +163,7 @@ try {
 
 ### Upload and show files from a browser
 
-`@clockgrove/grovestore/browser` is a client for that handler: it hashes a file in a Web Worker, skips bytes the server already holds (with `reuseStored`), reports upload progress, can be cancelled, and checks every download against its hash. `/react`, `/vue` and `/svelte` add a hook, a composable and stores over it. Runnable programs: [Upload and show files from a browser](docs/recipes/upload-and-show-files-from-a-browser.md).
+`@clockgrove/grovestore/browser` is a client for that handler: it hashes a file in a Web Worker, skips bytes the server already holds (with `reuseStored`), reports upload progress, can be cancelled, and checks every download against its hash. See [Upload and show files from a browser](docs/recipes/upload-and-show-files-from-a-browser.md).
 
 ### Keep secrets out of your code
 
@@ -221,7 +221,7 @@ The package's `grovestore` command makes any store the home of a Git repository'
 
 ### Give an agent a store
 
-Three entry points hand an agent SDK ready-made tools over an open store: `@clockgrove/grovestore/ai-sdk`, `@clockgrove/grovestore/openai-agents` and `@clockgrove/grovestore/claude-agent-sdk`. Reading is on by default; putting, sharing and removing are off until you turn them on, and each can wait for your approval. Stored content is untrusted input to a model: a blob can hold text that reads like instructions. `grovestore mcp <store-uri>` serves the same tools to any MCP client. See [Agent tools](docs/reference/agent-tools.md), the [recipe](docs/recipes/give-an-agent-a-store.md) and [Command line](docs/command-line.md#serve-a-store-to-an-agent-over-mcp).
+`grovestore mcp <store-uri>` gives an MCP client read access to one store over stdio. Enable writes, sharing or removal only if the agent may perform them without asking. Stored content is untrusted input to a model. A blob can hold text that reads like instructions. See [Agent tools](docs/reference/agent-tools.md), the [recipe](docs/recipes/give-an-agent-a-store.md) and [Command line](docs/command-line.md#serve-a-store-to-an-agent-over-mcp).
 
 ### Give read-only code a read-only store
 
@@ -286,7 +286,7 @@ For authentication, cloud SDKs may contact identity services to obtain or refres
 ## Requirements
 
 - Node 24 or later, on Linux, macOS or Windows. The table below lists every runtime and its status.
-- No runtime dependencies. The AWS, Azure, Google Cloud and Vercel Blob SDKs are optional peer dependencies. Each loads only when its adapter opens a store. The agent tools take the SDK you use as an optional peer too: see [Agent tools](docs/reference/agent-tools.md).
+- No runtime dependencies. The AWS, Azure, Google Cloud and Vercel Blob SDKs are optional peer dependencies. Each loads only when its adapter opens a store. The MCP server needs two optional peers, the [MCP SDK and Zod](docs/command-line.md#serve-a-store-to-an-agent-over-mcp).
 - ESM only, with its own type declarations.
 - Cloudflare Workers with the `nodejs_compat` compatibility flag, and other runtimes with no file system: import `@clockgrove/grovestore` (Wrangler resolves its `workerd` condition) or `@clockgrove/grovestore/core`. The core registers `https`, `memory`, `s3` and the adapters you pass, such as `createR2Adapter(env.BUCKET)` for an R2 binding with no S3 keys ([a Worker that stores and serves a file](docs/adapters/r2.md)); `putFile` and `getFile` fail `unsupported`, and so does a stream given to `put`, which needs a file system to wait in; pass bytes or a `Blob`, or `putStream` when the hash and size are known. See [Runtimes without a file system](docs/reference/runtimes-without-a-file-system.md).
 
@@ -300,7 +300,7 @@ Of the maintained Node lines (22, 24 and 26), 24 is the oldest on which the whol
 | Deno 2.9 | Tested | The core API, `file` and `s3` stores, by `corepack pnpm test:deno`. Untested for `https`, `az`, `gs` and the `grovestore` command. Deno does not say when a reader has read a stream and let it go, so `put` stores what is left of such a stream where Node and Bun refuse it. |
 | Bun 1.5 | Tested | The same coverage, by `corepack pnpm test:bun`, except the install message for a missing `s3` credential-source peer: that test needs `module.registerHooks`, which Bun lacks. Untested for the same parts. |
 | AWS Lambda | Untested | A managed Node runtime older than 24 is not supported (see the Node lines). A Node 24 runtime or a container image with Node 24 has not been tried. |
-| Browsers | Tested | The `browser`, `react`, `vue` and `svelte` entry points, in headless Firefox by `test/browser.integration.test.ts`. The main entry does not run in a browser. |
+| Browsers | Tested | The `browser` entry point, in headless Firefox by `test/browser.integration.test.ts`. The main entry does not run in a browser. |
 | Workers | Tested | Cloudflare Workers with `nodejs_compat`: the core entry, the `r2` binding and `serveStore`, in Miniflare. Other edge runtimes are untested. |
 
 ## Documentation
