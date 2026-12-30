@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createCipheriv, createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -214,13 +214,10 @@ export interface StoreSuiteReport {
 class Skip extends Error {}
 
 function dataFor(name: string, length: number): Uint8Array {
-  const out = new Uint8Array(length);
-  for (let offset = 0, counter = 0; offset < length; counter++) {
-    const block = createHash("sha256").update(`${name}:${counter}`).digest();
-    out.set(block.subarray(0, Math.min(block.length, length - offset)), offset);
-    offset += block.length;
-  }
-  return out;
+  const key = createHash("sha256").update(name).digest();
+  // One cipher call: hashing each 32-byte block took a third of a suite run's CPU time.
+  const data = createCipheriv("aes-256-ctr", key, Buffer.alloc(16)).update(new Uint8Array(length));
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 
 /** Sends `bytes` in pieces, then runs `before` once most of them are sent and the last is still to come. */
