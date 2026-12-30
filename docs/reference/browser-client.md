@@ -1,6 +1,6 @@
 # Browser client
 
-`@clockgrove/grovestore/browser` is the client for the routes `serveStore` answers. It runs in a page, bundles no store and no adapter, and needs no framework. Recipe: [Upload and show files from a browser](../recipes/upload-and-show-files-from-a-browser.md). Minified and gzipped, the `browser` entry point bundles to at most 5.6 kB; the `react`, `vue` and `svelte` entry points add about 0.2 kB to that, their framework not counted. `test/browser.integration.test.ts` measures both.
+`@clockgrove/grovestore/browser` is the client for the routes `serveStore` answers. It runs in a page, bundles no store and no adapter, and needs no framework. Recipe: [Upload and show files from a browser](../recipes/upload-and-show-files-from-a-browser.md). Minified and gzipped, the `browser` entry point bundles to at most 5.6 kB. `test/browser.integration.test.ts` measures it.
 
 `createFileClient(options: FileClientOptions): FileClient`:
 
@@ -32,18 +32,6 @@ Before sending a request, `upload` (including stored-byte reuse), `download` and
 
 Every failure is a `StoreError` (also exported, with `isStoreError` and `STORE_ERROR_KINDS`). An error answer takes the server's `kind` and carries `details.status` and, when the server gave one, `details.reason`. A server `internal` answer is not a `StoreErrorKind`, so it becomes `unavailable` with `details.kind: "internal"`. An answer without a readable error body takes its kind from the status: 404 `not_found`, 401 `unauthenticated`, 403 `forbidden`, other 4xx `invalid_input`, the rest `unavailable`. A network failure is `unavailable`. An abort rejects with the signal's reason.
 
-## Framework entry points
+## Transfer and listing state
 
-Each entry point re-exports everything from `browser`. The framework is an optional peer dependency; install the one you use:
-
-- `react`: `npm install react@^19.3.1`
-- `vue`: `npm install vue@^3.5.48`
-- `svelte`: `npm install svelte@^5.63.0`
-
-| Entry | Exports | Peer |
-| --- | --- | --- |
-| `@clockgrove/grovestore/react` | `useFileTransfer(client)` returns `{ state, upload, download, cancel, reset }`; `useFileListing(client, { prefix?, limit? })` returns the listing state and `refresh` | `react@^19.3.1` |
-| `@clockgrove/grovestore/vue` | The same two functions, with `state` a read-only ref; stopping the effect scope cancels the transfer | `vue@^3.5.48` |
-| `@clockgrove/grovestore/svelte` | `fileTransfer(client)`, a store of the transfer with `upload`, `download`, `cancel` and `reset`; `fileListing(client, options?)`, a store with `refresh` | `svelte@^5.63.0` |
-
-`createTransfer(client)` and `createFileListing(client, options?)` are the framework-free state they share, exported from `browser`. A `Transfer` has `getState()`, `subscribe(listener)` (returns an unsubscribe function), `upload`, `download`, `cancel()` and `reset()`; its `upload` and `download` never reject and resolve `undefined` on failure or cancel. `TransferState` is `{ status, progress?, upload?, download?, error? }`, where `status` is `idle`, `hashing`, `uploading`, `downloading`, `done`, `error` or `cancelled`. A new transfer cancels the one running. A `FileListing` has `getState()` (`{ entries, truncated, loading, error? }`), `subscribe` and `refresh()`.
+The browser entry point exports `createTransfer` and `createFileListing`. Call `createTransfer(client)` to track a transfer or `createFileListing(client, options?)` to track a list. Both let a page subscribe to changes and read the latest state. A `Transfer` has `getState()`, `subscribe(listener)` (returns an unsubscribe function), `upload`, `download`, `cancel()` and `reset()`; its `upload` and `download` never reject and resolve `undefined` on failure or cancel. `TransferState` is `{ status, progress?, upload?, download?, error? }`, where `status` is `idle`, `hashing`, `uploading`, `downloading`, `done`, `error` or `cancelled`. A new transfer cancels the one running. A `FileListing` has `getState()` (`{ entries, truncated, loading, error? }`), `subscribe` and `refresh()`.

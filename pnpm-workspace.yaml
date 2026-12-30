@@ -15,5 +15,3 @@ minimumReleaseAgeExclude:
 overrides:
   "@opentelemetry/instrumentation-http@<0.222.0": "0.222.0"
   "uuid@<11.1.1": "11.1.1"
-  # Brought in by @openai/agents, which pins an older one. Remove once it brings in 8.1.4 or newer itself.
-  "tar@<8.1.4": "8.2.3"

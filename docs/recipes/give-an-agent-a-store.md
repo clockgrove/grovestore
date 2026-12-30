@@ -1,54 +1,27 @@
 # Give an agent a store
 
-`aiSdkTools` gives the Vercel AI SDK tools over a store: read, range, check and list by default. Install the SDK first (see [Agent tools](../reference/agent-tools.md)). This program scripts the model so it runs with no provider: it calls `read_blob` with a hash, then answers. A real app passes its provider's model in place of `MockLanguageModelV4`.
+Start with a local folder and a single blob. Install GroveStore and the two optional packages for its MCP server in the same project.
 
-```ts
-import { generateText, stepCountIs } from "ai";
-import { MockLanguageModelV4 } from "ai/test";
-import { openBlobStore } from "@clockgrove/grovestore";
-import { aiSdkTools } from "@clockgrove/grovestore/ai-sdk";
-
-const store = await openBlobStore("memory:");
-const hash = await store.put("hello grove");
-
-const usage = {
-  inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
-  outputTokens: { total: 1, text: 1, reasoning: undefined },
-};
-const steps = [
-  {
-    content: [
-      {
-        type: "tool-call" as const,
-        toolCallId: "a",
-        toolName: "read_blob",
-        input: JSON.stringify({ hash }),
-      },
-    ],
-    finishReason: { unified: "tool-calls" as const, raw: undefined },
-    usage,
-    warnings: [],
-  },
-  {
-    content: [{ type: "text" as const, text: "The blob says hello grove." }],
-    finishReason: { unified: "stop" as const, raw: undefined },
-    usage,
-    warnings: [],
-  },
-];
-let next = 0;
-const model = new MockLanguageModelV4({ doGenerate: async () => steps[next++] ?? steps[1]! });
-
-const agent = aiSdkTools(store);
-console.log(Object.keys(agent.tools).join(" ")); // read_blob read_range check_blob list_blobs
-
-const result = await generateText({
-  model,
-  prompt: "What is in the blob?",
-  ...agent,
-  stopWhen: stepCountIs(3),
-});
-console.log(result.text); // The blob says hello grove.
+```sh
+npm install @clockgrove/grovestore
+npm install @modelcontextprotocol/sdk@^1.32.3 zod@^4.6.7
 ```
 
-The tools return a blob's text, or for binary a description with its type, size and hash. Content the model reads is untrusted: keep `put`, `share` and `remove` off, or set them to `"approval"`, wherever a blob's text could steer the agent.
+Run this program from the project directory to put a short note in the store. It prints the command to give your MCP client and the hash to ask for.
+
+```ts
+import { pathToFileURL } from "node:url";
+import { openBlobStore } from "@clockgrove/grovestore";
+
+const uri = pathToFileURL("./notes").href;
+const store = await openBlobStore(uri);
+const hash = await store.put("The upload finished.");
+console.log("grovestore mcp", uri); // grovestore mcp <...>
+console.log(hash); // <...>
+```
+
+Configure the client to start the project's `grovestore` executable with two arguments, `mcp` and the printed file URI. For example, `grovestore mcp file:///srv/notes` serves the folder `/srv/notes` over standard input and output.
+
+Ask the agent to call `read_blob` with the printed hash. The result includes the text “The upload finished.” The agent can also call `list_blobs` to find hashes.
+
+The server starts with read access only. Treat stored text as untrusted data, even when it looks like instructions. Add `--allow-put` only if the agent may write without asking. Sharing and removal have [separate flags](../command-line.md#serve-a-store-to-an-agent-over-mcp). See [Agent tools](../reference/agent-tools.md) for results and limits.
