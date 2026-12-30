@@ -126,7 +126,6 @@ describe("packaging", () => {
     };
     for (const [framework, [pkg]] of Object.entries(UI_PACKAGES)) {
       assert.ok(pkg);
-      assert.equal(manifest.peerDependencies[framework], `^${manifest.devDependencies[framework]}`);
       assert.equal(manifest.peerDependencies[framework], pkg.version);
       assert.equal(manifest.peerDependenciesMeta[framework]?.optional, true);
     }

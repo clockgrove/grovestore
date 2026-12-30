@@ -148,4 +148,4 @@ jobs:
         run: node --test test/blob-store-s3.test.ts test/blob-store-az.test.ts test/blob-store-gs.test.ts test/blob-store-sdk-memory.integration.test.ts test/blob-store-r2.integration.test.ts test/blob-store-aws.integration.test.ts test/blob-store-azure.integration.test.ts test/blob-store-gcs.integration.test.ts test/blob-store-vercel.test.ts test/blob-store-vercel-live.integration.test.ts test/lfs.integration.test.ts
 
       - name: Test the agent SDKs, the MCP server and the UI frameworks
-        run: node --test test/agent-tools-ai.test.ts test/agent-tools-openai.test.ts test/agent-tools-claude.integration.test.ts test/cli-mcp.integration.test.ts test/ui-bindings.test.ts
+        run: corepack pnpm test test/agent-tools-ai.test.ts test/agent-tools-openai.test.ts test/agent-tools-claude.integration.test.ts test/cli-mcp.integration.test.ts test/ui-bindings.test.ts
