@@ -75,8 +75,8 @@
     "test": "node scripts/test.ts unit",
     "test:integration": "node scripts/test.ts integration",
     "test:all": "node scripts/test.ts all",
-    "test:deno": "deno test --allow-all --no-check test/blob-store.test.ts test/blob-store-file.test.ts test/blob-store-s3.test.ts",
-    "test:bun": "bun test --timeout 600000 ./test/blob-store.test.ts ./test/blob-store-file.test.ts ./test/blob-store-s3.test.ts"
+    "test:deno": "deno test --allow-all --no-check test/blob-store.test.ts test/blob-store-file.test.ts test/blob-store-file.integration.test.ts test/blob-store-s3.test.ts",
+    "test:bun": "bun test --timeout 600000 ./test/blob-store.test.ts ./test/blob-store-file.test.ts ./test/blob-store-file.integration.test.ts ./test/blob-store-s3.test.ts"
   },
   "peerDependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.353",

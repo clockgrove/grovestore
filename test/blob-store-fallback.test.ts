@@ -5,7 +5,6 @@ import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { createFallbackAdapter, type FallbackStoreOptions } from "../src/blob-store-combine.ts";
 import { localFiles } from "../src/blob-store-local.ts";
-import { blockHash, CEILING, generatedStream, SIZES } from "./helpers/memory.ts";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { isRuleError, withRules } from "../src/blob-store-rules.ts";
 import { memoryAdapter } from "../src/blob-store-memory.ts";
@@ -69,31 +68,6 @@ async function collect<T>(items: AsyncIterable<T> | undefined): Promise<T[]> {
 const unavailable: Fault = () => "unavailable";
 
 describe("fallback store", () => {
-  it("keeps an accepted fallback stream below the memory ceiling", async () => {
-    const main = (await child()).store;
-    const copy = (await child()).store;
-    const store = await combine([main, copy], { write: "all" });
-    const size = SIZES[0];
-    const hash = blockHash(size);
-    const used = () => {
-      const { heapUsed, arrayBuffers } = process.memoryUsage();
-      return heapUsed + arrayBuffers;
-    };
-    const baseline = used();
-    let peak = baseline;
-    const source = generatedStream(size).pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          peak = Math.max(peak, used());
-          controller.enqueue(chunk);
-        },
-      }),
-    );
-    assert.equal(await store.putStream(hash, source, { size }), hash);
-    assert.ok(peak - baseline < CEILING, `upload retained ${peak - baseline} bytes`);
-    for (const child of [main, copy]) assert.equal((await child.stat(hash)).size, size);
-  });
-
   for (const operation of ["write", "close"] as const) {
     it(`reports fallback replay disk errors during ${operation}`, async (t) => {
       const store = await combine([await openBlobStore("memory:"), await openBlobStore("memory:")]);

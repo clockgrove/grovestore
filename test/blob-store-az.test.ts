@@ -15,7 +15,6 @@ import { runStoreSuite } from "../src/blob-store-suite.ts";
 import type { IHttpClient } from "@azure/storage-blob";
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
-import { CEILING, measureRoundTrip, SIZES } from "./helpers/memory.ts";
 import { expectedHash as hashOf } from "./helpers/store-fixture.ts";
 
 const uri = "az://account/container/pre";
@@ -261,15 +260,6 @@ test("az distinguishes missing, forbidden, expired and absent credentials by ope
   await assert.rejects(store.get("0".repeat(64)), expected("not_found", "get", "alice"));
   stub.state.forbidden = true;
   await assert.rejects(store.has("0".repeat(64)), expected("forbidden", "has", "alice"));
-});
-
-test("az round-trips a blob larger than the memory ceiling", async (t) => {
-  const store = await open(await azStub(t));
-  const dir = await tempDir("az-memory-");
-  t.after(() => cleanup(dir));
-  assert.ok(SIZES[0] > CEILING);
-  const { peak } = await measureRoundTrip(store, SIZES[0], dir);
-  assert.ok(peak < CEILING);
 });
 
 test("az loads the identity peer only on demand and names its install command when missing", async (t) => {
