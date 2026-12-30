@@ -48,7 +48,8 @@ If the installed GroveStore wants other versions, `error.details.install` says s
 `createR2Adapter(env.BUCKET)` builds an `r2` adapter over a Worker's R2 binding, which needs no S3 keys and no credential source. Pass it in `adapters: [...]` to `openBlobStore` or `registerAdapter`; it is not registered by default. The URI is `r2://<label>/<prefix>`: the label shows in errors and `describe()`, the binding decides the bucket, and the prefix is optional. Blobs are at `<prefix>/sha256/<hash>`, as in `s3`, so an `s3` store over the same bucket and prefix reads them.
 
 - Writes never overwrite a held blob; a held blob of another size fails `hash_mismatch`.
-- `removeIf` briefly puts a 16-byte removal marker on the object; reads and listings ignore it, and an `s3` store may see it for a few milliseconds.
+- `removeIf` puts a 16-byte removal marker on the object before deleting it. Reads and ordinary listings ignore it. An `s3` store can see it. Writers wait up to 12 seconds and fail `unavailable` if it stays.
+- If the Worker stopped, iterate `files.sweep({ delete: true })` after `keepWrittenWithinMs` to clear the marker. Without names, [verify and delete the marker directly](delete.md) under exclusive access. A blob written between the final check and the unconditional delete can be lost.
 - `openFiles` works, and an `s3` store over the same bucket and prefix finds the same files.
 - `share` and `uploadLink` are unsupported: a binding cannot presign. Use an `s3` store with R2 keys for links.
 - A blob is at most 5 GiB (`unsupported` above). A Worker has 128 MB of memory and a request body is at most 100 MB (Free, Pro), 200 MB (Business) or 500 MB (Enterprise): `putStream` large files and serve with `getStream`.

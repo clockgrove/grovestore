@@ -156,6 +156,15 @@ export interface BlobStat {
   modifiedAt?: number;
 }
 
+// Only file sweeps see removal markers. Keep this flag off the public store API.
+export const removalMarker = Symbol("removalMarker");
+export function markerSweep<T extends CallOptions>(options: T) {
+  return { ...options, [removalMarker]: true };
+}
+export function includesRemovalMarkers(options?: CallOptions) {
+  return options !== undefined && removalMarker in options;
+}
+
 export interface StoreEntry {
   hash: string;
   identity: WriteIdentity;
@@ -2675,6 +2684,7 @@ function wrapBackendAsStore(
     return (options?: ListOptions): AsyncIterableIterator<T> => {
       const signal = options?.signal;
       const after = options?.after;
+      const args = after === undefined ? { signal } : { signal, after };
       let inner: AsyncIterator<T> | undefined;
       let first = true;
       let finished = false;
@@ -2719,7 +2729,7 @@ function wrapBackendAsStore(
               signal.addEventListener("abort", onAbort, { once: true });
             }
             const current = (inner ??= iterate
-              .call(backend, after === undefined ? { signal } : { signal, after })
+              .call(backend, includesRemovalMarkers(options) ? markerSweep(args) : args)
               [Symbol.asyncIterator]());
             let result = await raceAbort(signal, () => current.next());
             while (!result.done && after !== undefined && !(hashOf(result.value) > after)) {
@@ -2777,7 +2787,16 @@ function wrapBackendAsStore(
       const run = prepared.get(condition);
       try {
         const result = await raceAbort(signal, () =>
-          guarded(() => (run ? run(signal) : removeIf.call(backend, hash, guard, { signal }))),
+          guarded(() =>
+            run
+              ? run(signal)
+              : removeIf.call(
+                  backend,
+                  hash,
+                  guard,
+                  includesRemovalMarkers(options) ? markerSweep({ signal }) : { signal },
+                ),
+          ),
         );
         // A kept result may have required only read access.
         if (result.status === "removed") learned.remove = { state: "allowed", learnedBy: "probe" };

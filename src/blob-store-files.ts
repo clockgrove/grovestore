@@ -5,10 +5,12 @@ import {
   type CallOptions,
   type FileRecords,
   INSPECT,
+  markerSweep,
   type Original,
   originalsOf,
   parseHash,
   type PreparedRemoval,
+  removalMarker,
   removalPreparerOf,
   type PutSource,
   type PutSourceOptions,
@@ -113,7 +115,14 @@ export interface SweepOptions extends CallOptions {
 export type SweepFinding =
   | { kind: "expired"; hash: string; entry: FileRef; deleted: boolean }
   | { kind: "orphan"; hash: string; entry: FileRef; deleted: boolean }
-  | { kind: "unused"; hash: string; size?: number; writtenAt: Date; deleted: boolean };
+  | {
+      kind: "unused";
+      hash: string;
+      size?: number;
+      writtenAt: Date;
+      removalMarker?: true;
+      deleted: boolean;
+    };
 
 export interface ImportOptions extends CallOptions {
   /** Brings in the originals whose key starts with this, from the root of the store's bucket, container or folder; "" takes them all. */
@@ -536,7 +545,7 @@ export function openFiles(store: BlobStore): FileStore {
       last = hash;
     };
     try {
-      for await (const entry of store.listEntries({ signal: options.signal, after })) {
+      for await (const entry of store.listEntries(markerSweep({ signal: options.signal, after }))) {
         yielded = true;
         checkOrder(entry.hash);
         if (before !== undefined && entry.hash >= before) return;
@@ -554,7 +563,7 @@ export function openFiles(store: BlobStore): FileStore {
       )
         throw error;
     }
-    for await (const entry of store.listEntries({ signal: options.signal })) {
+    for await (const entry of store.listEntries(markerSweep({ signal: options.signal }))) {
       checkOrder(entry.hash);
       if (before !== undefined && entry.hash >= before) return;
       yield entry;
@@ -974,8 +983,11 @@ export function openFiles(store: BlobStore): FileStore {
 
       // A later page can invalidate the scan. Only hold candidates for destructive
       // sweeps on providers whose listings can be cut short.
+      type Unused = Extract<SweepFinding, { kind: "unused" }>;
       type Candidate =
-        { kind: "expired" | "orphan"; marker: Marker } | Extract<SweepFinding, { kind: "unused" }>;
+        | { kind: "removal"; finding: Unused; identity: WriteIdentity }
+        | { kind: "expired" | "orphan"; marker: Marker }
+        | Unused;
       const pending: Candidate[] | undefined =
         options.delete && /^(s3|r2|vercel-blob):/.test(store.uri) ? [] : undefined;
       const prepare = pending && removalPreparerOf(store);
@@ -984,6 +996,18 @@ export function openFiles(store: BlobStore): FileStore {
         remove?: PreparedRemoval,
       ): Promise<SweepFinding> => {
         signal?.throwIfAborted();
+        if (candidate.kind === "removal") {
+          const { finding, identity } = candidate;
+          if (options.delete && store.removeIf) {
+            const result = await store.removeIf(
+              finding.hash,
+              { unchangedSince: identity },
+              markerSweep({ signal }),
+            );
+            finding.deleted = result.status === "removed";
+          }
+          return finding;
+        }
         if (candidate.kind === "unused") {
           if (options.delete && store.removeIf) {
             const result = remove
@@ -1058,8 +1082,13 @@ export function openFiles(store: BlobStore): FileStore {
             deleted: false,
           };
           if (held.size !== undefined) finding.size = held.size;
-          if (pending) pending.push(finding);
-          else yield await finish(finding);
+          let candidate: Candidate = finding;
+          if (removalMarker in held) {
+            finding.removalMarker = true;
+            candidate = { kind: "removal", finding, identity: held.identity };
+          }
+          if (pending) pending.push(candidate);
+          else yield await finish(candidate);
         }
       }
       if (pending) {

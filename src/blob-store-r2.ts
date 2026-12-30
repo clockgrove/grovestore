@@ -6,12 +6,14 @@ import {
   type CallOptions,
   checkRemoveCondition,
   collect,
+  includesRemovalMarkers,
   type ListOptions,
   type OperationReport,
   type PutOptions,
   type PutStreamOptions,
   type RangeRead,
   type RecordStore,
+  removalMarker,
   type RemoveCondition,
   type RemoveResult,
   type StoreAdapter,
@@ -175,7 +177,7 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
         continue;
       }
       if (isMarker(held)) {
-        // A removal owns its marker until it deletes it; no write replaces one, so that delete never takes a blob.
+        // A delayed delete could take a replacement blob. Only a sweep may reclaim a stranded marker.
         if (Date.now() + wait > deadline) throw unavailable("put");
         await sleep(wait, signal);
         wait = Math.min(wait * 2, 1000);
@@ -203,7 +205,7 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
   const unavailable = (operation: string) =>
     new StoreError(
       "unavailable",
-      `A removal marker holds back the write to ${shown}; a marker no removal is running for stays until its key is deleted from the bucket`,
+      `A removal marker blocks the write to ${shown}. If the removal stopped, apps with named files can run files.sweep({ delete: true }). Without names, do not sweep. With exclusive access to the key, verify ${MARKER}="1" in its custom metadata before deleting that key.`,
       { details: { store: shown, operation } },
     );
 
@@ -233,8 +235,15 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
       for (const object of page.objects) {
         signal?.throwIfAborted();
         const hash = object.key.slice(listPrefix.length);
-        if (!HASH.test(hash) || isMarker(object)) continue;
-        yield { hash, identity: identityOf(object), size: object.size };
+        if (!HASH.test(hash)) continue;
+        const marked = isMarker(object);
+        if (marked && !includesRemovalMarkers(options)) continue;
+        yield {
+          hash,
+          identity: identityOf(object),
+          size: object.size,
+          ...(marked ? { [removalMarker]: true } : {}),
+        };
       }
     } while (cursor !== undefined);
   }
@@ -376,6 +385,17 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
       const kept = (reason: "missing" | "changed"): RemoveResult => ({ status: "kept", reason });
       const checked = await head(hash, "remove", signal);
       if (!checked) return kept("missing");
+      if (includesRemovalMarkers(options)) {
+        if (
+          !isMarker(checked) ||
+          !("unchangedSince" in condition) ||
+          checkRemoveCondition(identityOf(checked), condition)
+        )
+          return kept("changed");
+        // R2 cannot condition delete. Never retry after an ambiguous result.
+        await call("remove", signal, () => bucket.delete(key));
+        return { status: "removed" };
+      }
       if (isMarker(checked)) return kept("missing");
       const reason = checkRemoveCondition(identityOf(checked), condition);
       if (reason) return { status: "kept", reason };
@@ -390,8 +410,7 @@ function openR2(bucket: R2BucketBinding, uri: URL): StoreBackend {
         const again = await head(hash, "remove", signal);
         return !again || isMarker(again) ? kept("missing") : kept("changed");
       }
-      // Only this call changes the key while its marker is there (writers wait; `remove` and `removeIf` read it
-      // as absent), so the delete takes the marker and nothing else. It ignores the signal, so an abort leaves none.
+      // Writers wait for this delete. The sweep window must cover the whole removal, including retries.
       for (let attempt = 1; ; attempt++) {
         try {
           await call("remove", undefined, () => bucket.delete(key));

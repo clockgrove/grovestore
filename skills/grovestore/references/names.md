@@ -67,6 +67,8 @@ A failed `put` can leave a marker with no entry. A removal that stops after dele
 
 On S3, R2 and Vercel Blob, `sweep({ delete: true })` finishes listing blobs and markers in the requested range before deleting anything. It holds one candidate per finding in memory. Use `from` and `before` to limit the range. An incomplete page without a usable continuation fails with `unavailable`.
 
+On an R2 binding, a stopped removal can leave a marker in the blob's place. After `keepWrittenWithinMs`, iterate `files.sweep()` to see it as `unused` with `removalMarker: true`. Iterate again with `delete: true` to clear it. Allow time for the original removal to finish and avoid overlapping deleting sweeps. A replacement after the last check can be lost. For blobs used only by hash, see [Delete safely](delete.md).
+
 Use `sweep({ checkMarkers: true })` to find markers with no entry. Add `delete: true` to remove them. Leave this check off by default because it costs one entry read per marker older than `keepWrittenWithinMs`.
 
 For costs and limits, see [Files with names](https://github.com/clockgrove/grovestore/blob/main/docs/concepts/files-with-names.md).
