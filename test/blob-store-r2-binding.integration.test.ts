@@ -16,6 +16,7 @@ before(async () => {
   mf = new Miniflare({
     telemetry: { enabled: false },
     cf: false,
+    enableDevRegistry: false,
     workers: [
       {
         config: {
