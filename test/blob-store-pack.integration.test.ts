@@ -60,7 +60,7 @@ test("the packed package has only optional vendor peers with caret ranges, no ru
       "@google-cloud/storage": "^9.1.0",
       "@vercel/blob": "^3.0.1",
       ai: "^7.1.16",
-      "@openai/agents": "^0.24.0",
+      "@openai/agents": "^0.25.0",
       "@anthropic-ai/claude-agent-sdk": "^0.3.353",
       "@modelcontextprotocol/sdk": "^1.32.3",
       zod: "^4.6.7",

@@ -6,7 +6,7 @@ name: Release suite
 # Cloudflare R2 bucket from the R2_* secrets, under a run-unique prefix it removes afterwards. It also runs the live
 # AWS S3, Azure Blob, Google Cloud Storage and Vercel Blob tests from their secrets (AWS_S3_*, AZURE_STORAGE_*, GCS_*,
 # VERCEL_BLOB_TOKEN), each under a run-unique prefix removed afterwards, warning and skipping when one is absent.
-# Its own runs, not a release's, also test the newest cloud SDKs the peer ranges allow, which is what users install.
+# Its own runs, not a release's, also test the newest SDKs the peer ranges allow, which is what users install.
 on:
   schedule:
     - cron: "29 13 * * 1" # weekly, Monday
@@ -102,7 +102,7 @@ jobs:
           node --test test/blob-store-aws.integration.test.ts test/blob-store-azure.integration.test.ts test/blob-store-gcs.integration.test.ts test/blob-store-vercel-live.integration.test.ts
 
   newest-sdks:
-    name: newest cloud SDKs
+    name: newest SDKs
     if: github.workflow == 'Release suite' # skipped when the release workflow calls this one
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -123,7 +123,7 @@ jobs:
           # `pnpm add` would keep the locked version. pnpm holds back a release less than a day old.
           jq '.devDependencies += .peerDependencies' package.json > "$RUNNER_TEMP/package.json"
           mv "$RUNNER_TEMP/package.json" package.json
-          jq -r '.peerDependencies | keys[]' package.json | xargs corepack pnpm update
+          jq -r '.peerDependencies | keys[], "react-dom"' package.json | xargs corepack pnpm update
           corepack pnpm list --depth 0
 
       - name: Type-check
@@ -146,3 +146,6 @@ jobs:
           GCS_SERVICE_ACCOUNT_KEY: ${{ secrets.GCS_SERVICE_ACCOUNT_KEY }}
           VERCEL_BLOB_TOKEN: ${{ secrets.VERCEL_BLOB_TOKEN }}
         run: node --test test/blob-store-s3.test.ts test/blob-store-az.test.ts test/blob-store-gs.test.ts test/blob-store-sdk-memory.integration.test.ts test/blob-store-r2.integration.test.ts test/blob-store-aws.integration.test.ts test/blob-store-azure.integration.test.ts test/blob-store-gcs.integration.test.ts test/blob-store-vercel.test.ts test/blob-store-vercel-live.integration.test.ts test/lfs.integration.test.ts
+
+      - name: Test the agent SDKs, the MCP server and the UI frameworks
+        run: node --test test/agent-tools-ai.test.ts test/agent-tools-openai.test.ts test/agent-tools-claude.integration.test.ts test/cli-mcp.integration.test.ts test/ui-bindings.test.ts

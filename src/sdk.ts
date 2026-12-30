@@ -27,7 +27,7 @@ export const AGENT_SDK_PACKAGES = {
     { name: "zod", version: "^4.6.7" },
   ],
   "openai-agents": [
-    { name: "@openai/agents", version: "^0.24.0" },
+    { name: "@openai/agents", version: "^0.25.0" },
     { name: "zod", version: "^4.6.7" },
   ],
   "claude-agent-sdk": [
