@@ -52,4 +52,7 @@ jobs:
         run: corepack pnpm check
 
       - name: Unit tests
+        env:
+          # Each test file is a process of its own: they share the code Node compiled.
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache
         run: corepack pnpm test
