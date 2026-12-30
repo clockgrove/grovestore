@@ -3,6 +3,7 @@
 # GroveStore
 
 [![npm](https://img.shields.io/npm/v/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
+[![Downloads](https://img.shields.io/npm/dm/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
 [![CI](https://github.com/clockgrove/grovestore/actions/workflows/ci.yml/badge.svg)](https://github.com/clockgrove/grovestore/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/node/v/@clockgrove/grovestore)](https://www.npmjs.com/package/@clockgrove/grovestore)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
