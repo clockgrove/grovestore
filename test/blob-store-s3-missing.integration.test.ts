@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
-import { sdkPeers } from "./helpers/sdk.ts";
 
 const run = promisify(execFile);
 const entry = pathToFileURL(resolve(import.meta.dirname, "../src/index.ts")).href;
@@ -40,14 +38,6 @@ async function child(script: string): Promise<unknown> {
   });
   return JSON.parse(stdout);
 }
-
-test("optional SDK ranges start at the tested versions", async () => {
-  const manifest = JSON.parse(await readFile(join(import.meta.dirname, "../package.json"), "utf8"));
-  assert.deepEqual(manifest.peerDependencies, sdkPeers);
-  for (const [name, version] of Object.entries(sdkPeers)) {
-    assert.equal(version, `^${manifest.devDependencies[name]}`);
-  }
-});
 
 test("the SDK is imported only when an s3 store is opened", async () => {
   const dir = await tempDir("s3-lazy-");

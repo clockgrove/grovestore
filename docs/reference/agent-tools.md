@@ -3,7 +3,7 @@
 Three entry points give an agent SDK ready-made tools over an open store. Each SDK is an optional peer dependency, so the default install carries none of them. Install the one you use:
 
 - `ai-sdk`: `npm install ai@^7.1.16 zod@^4.6.7`
-- `openai-agents`: `npm install @openai/agents@^0.24.0 zod@^4.6.7`
+- `openai-agents`: `npm install @openai/agents@^0.25.0 zod@^4.6.7`
 - `claude-agent-sdk`: `npm install @anthropic-ai/claude-agent-sdk@^0.3.353 zod@^4.6.7`
 
 | Entry | Call | Returns | Spread into |

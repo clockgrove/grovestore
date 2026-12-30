@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
+import { join } from "node:path";
 import { test } from "node:test";
 import { runMcp } from "../src/cli-mcp.ts";
 import { openBlobStore, StoreError } from "../src/index.ts";
 import { AGENT_SDK_PACKAGES, installCommand, SDK_PACKAGES } from "../src/sdk.ts";
+import { sdkPeers } from "./helpers/sdk.ts";
+
+test("optional SDK ranges start at the tested versions", async () => {
+  const manifest = JSON.parse(await readFile(join(import.meta.dirname, "../package.json"), "utf8"));
+  assert.deepEqual(manifest.peerDependencies, sdkPeers);
+  for (const [name, version] of Object.entries(sdkPeers)) {
+    assert.equal(version, `^${manifest.devDependencies[name]}`);
+  }
+});
 
 function failImport(name: string, error: Error) {
   return registerHooks({
