@@ -4,6 +4,8 @@ Follow this page when your app must delete a person's file and then know that no
 
 `files.erase(id, { keepWrittenWithinMs })` removes the entry and its marker. By default it keeps blobs written in the last day (86 400 000 ms). With `keepWrittenWithinMs: 0`, it tries to delete an unshared blob immediately, even if the store dates the write in the future. It checks listed markers directly and keeps the blob if `removeIf` detects a different write since `erase` read its identity. It returns `{ removed, fileDeleted }`. See [Erase a file](concepts/erase-a-file.md).
 
+On an [R2 binding](adapters/r2.md#interrupted-removals), a stopped Worker can leave a removal marker in place of the blob. Reads already see it as absent, but writes of those bytes wait and can fail. Once the removal can no longer resume and the marker has aged past `keepWrittenWithinMs`, iterate `files.sweep()` to find it (`unused`, `removalMarker: true`) and `files.sweep({ delete: true })` to clear it. Avoid overlapping removals for that hash. A replacement between the final check and the unconditional delete can be lost. Without names, hold exclusive access and delete only the bucket key whose `grovestore-removing` metadata you verified as `"1"`. A general deleting sweep may erase other blobs used only by hash.
+
 Other things can keep bytes readable after an `erase`:
 
 - A second entry, or your own record, that uses the same hash ([step 2](#steps)).

@@ -4,6 +4,8 @@ Delete the record first, then check that no other record uses the hash, then cal
 
 For named files, `files.erase(id, { keepWrittenWithinMs: 0 })` skips the age check even if the store clock runs ahead. It checks listed markers directly and keeps rewrites the store can detect. Stop concurrent writes of the same bytes before using zero.
 
+On an R2 binding, a stopped Worker can leave a removal marker that blocks writes of the same bytes. With names, iterate `files.sweep({ delete: true })` after `keepWrittenWithinMs` to clear it. Without names, avoid a general deleting sweep because it can remove blobs used by hash. Stop all writes and removals for the key, including sweeps. Once the original removal cannot resume, check `env.BUCKET.head(key)` for `grovestore-removing` custom metadata equal to `"1"` at `<prefix>/sha256/<hash>`. Only then call `env.BUCKET.delete(key)` before releasing the lock. The binding's unconditional delete takes any replacement written between the check and the delete.
+
 In a cleanup job that sweeps unreferenced blobs, an upload can land between the listing and the delete. Use `removeMany` with a `notWrittenAfter` condition, which keeps a blob written after the cutoff:
 
 ```ts
