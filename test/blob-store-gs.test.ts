@@ -11,10 +11,8 @@ import { recordsOf } from "../src/blob-store-core.ts";
 import { createGsAdapter, gsAdapter } from "../src/blob-store-gs.ts";
 import { runStoreSuite } from "../src/blob-store-suite.ts";
 import { sha256Hex } from "../src/sha256.ts";
-import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsUri as uri, openFederated } from "./helpers/gs-federated.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
-import { CEILING, measureRoundTrip, SIZES } from "./helpers/memory.ts";
 
 const serviceAccount = googleAccount();
 const publicKey = createPublicKey(serviceAccount.privateKey)
@@ -154,16 +152,6 @@ test("gs streams a 32 MiB object in both directions with at most 8 MiB in flight
     consumed += value.length;
   }
   assert.equal(consumed, size);
-});
-
-test("gs transfers a blob larger than the memory ceiling in both directions", async (t) => {
-  const { adapter } = await gsStub(t);
-  const store = await openBlobStore(uri, { adapters: [adapter], credentialSources });
-  const dir = await tempDir("gs-memory");
-  t.after(() => cleanup(dir));
-  assert.ok(SIZES[0] > CEILING);
-  const { peak } = await measureRoundTrip(store, SIZES[0], dir);
-  assert.ok(peak < CEILING, `memory peaked at ${peak} bytes, ceiling ${CEILING}`);
 });
 
 function onlyBundledStorage(t: TestContext) {

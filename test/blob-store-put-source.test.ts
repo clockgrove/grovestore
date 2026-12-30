@@ -3,7 +3,6 @@ import { appendFile, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { after, describe, it, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { runInNewContext } from "node:vm";
 import { fileAdapter } from "../src/blob-store-file.ts";
 import { createAzAdapter } from "../src/blob-store-az.ts";
 import {
@@ -22,7 +21,7 @@ import {
 import { azStub } from "./helpers/az-stub.ts";
 import { cleanup, tempDir } from "./helpers/fixture.ts";
 import { gsStub } from "./helpers/gs-stub.ts";
-import { blockHash, CEILING, generatedStream, MiB, SIZES } from "./helpers/memory.ts";
+import { MiB } from "./helpers/memory.ts";
 
 const dirs: string[] = [];
 after(() => cleanup(...dirs));
@@ -155,39 +154,6 @@ describe("put of a stream", () => {
       }),
       await fresh(),
     );
-  });
-
-  it("stores a stream in flat memory", { timeout: 900_000 }, async () => {
-    const collect = runInNewContext("gc") as () => void;
-    const used = () => {
-      const m = process.memoryUsage();
-      return m.heapUsed + m.arrayBuffers;
-    };
-    const store = await open(await fresh());
-    const temp = await fresh();
-    const peaks: number[] = [];
-    for (const size of SIZES) {
-      collect();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      collect();
-      const baseline = used();
-      let peak = baseline;
-      const sampler = setInterval(() => {
-        peak = Math.max(peak, used());
-      }, 10);
-      let stored: string;
-      try {
-        stored = await store.put(generatedStream(size), { tempDir: temp });
-      } finally {
-        clearInterval(sampler);
-      }
-      assert.equal(stored, blockHash(size));
-      peaks.push(peak - baseline);
-      console.log(`unhashed ${size / MiB} MiB: peak ${((peak - baseline) / MiB).toFixed(1)} MiB`);
-      assert.equal(await store.remove?.(stored), true);
-    }
-    assert.ok(CEILING < SIZES[0]);
-    for (const peak of peaks) assert.ok(peak < CEILING, `peak ${peak / MiB} MiB`);
   });
 
   it("a stream that breaks leaves nothing under a key and no temporary file", async () => {

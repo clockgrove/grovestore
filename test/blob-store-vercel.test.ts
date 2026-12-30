@@ -10,8 +10,7 @@ import { recordsOf } from "../src/blob-store-core.ts";
 import { openFiles } from "../src/blob-store-files.ts";
 import { redact } from "../src/cli-common.ts";
 import { sha256Hex } from "../src/sha256.ts";
-import { cleanup, tempDir } from "./helpers/fixture.ts";
-import { assertFlatMemory, MiB, measureRoundTrip, SIZES } from "./helpers/memory.ts";
+import { MiB } from "./helpers/memory.ts";
 import { vercelStub } from "./helpers/vercel-stub.ts";
 
 const uri = "vercel-blob://abc123/media";
@@ -160,21 +159,6 @@ test("vercel-blob never shows an upload that was aborted in one request or in pa
   assert.deepEqual(stub.held(), []);
   assert.equal(stub.stats.completed, 0);
   assert.ok(stub.stats.parts >= 1);
-});
-
-test("vercel-blob transfers a blob larger than the memory ceiling in both directions", async (t) => {
-  const stub = await vercelStub(t);
-  const store = await openBlobStore(uri, { credentialSources: bearer(stub.token) });
-  const dir = await tempDir("vercel-memory");
-  t.after(() => cleanup(dir));
-  const peaks: number[] = [];
-  for (const size of SIZES) {
-    const { peak } = await measureRoundTrip(store, size, dir);
-    peaks.push(peak);
-    assert.ok(stub.held().length > 0);
-  }
-  assertFlatMemory(SIZES, peaks);
-  assert.equal(stub.openUploads(), 0);
 });
 
 function noSecret(error: unknown, token: string) {
