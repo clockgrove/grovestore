@@ -1,11 +1,11 @@
 name: Full suite
 
 # Every test on Linux, unit and integration, on each runtime the docs list as tested: Node 26, Node 24 (the oldest
-# line `engines` allows), Deno and Bun. Runs once a day on main, by hand, and in the release suite before each
-# release. Never a required check: a change runs only the unit tests (ci.yml).
+# line `engines` allows), Deno and Bun. Runs once a day on main, by hand, and in the release suite, which runs
+# before each release and on Mondays. Never a required check: a change runs only the unit tests (ci.yml).
 on:
   schedule:
-    - cron: "47 12 * * *" # daily
+    - cron: "47 12 * * 0,2-6" # daily, but on Mondays release-suite.yml runs it
   workflow_dispatch:
   workflow_call:
 
