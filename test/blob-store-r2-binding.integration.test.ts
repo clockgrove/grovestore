@@ -163,6 +163,73 @@ test("r2 binding: a removal in progress holds writers off, and no write replaces
   assert.deepEqual(all, [hash, otherHash].sort());
 });
 
+async function collect<T>(items: AsyncIterable<T>) {
+  const result: T[] = [];
+  for await (const item of items) result.push(item);
+  return result;
+}
+
+async function strandedMarker(prefix: string) {
+  const store = await open(bucket, `r2://label/${prefix}`);
+  const bytes = text(prefix);
+  const hash = sha(bytes);
+  const key = `${prefix}/sha256/${hash}`;
+  const marker = await bucket.put(key, new Uint8Array(16), { customMetadata: MARKER });
+  assert.ok(marker);
+  const finding = {
+    kind: "unused",
+    hash,
+    size: 16,
+    writtenAt: marker.uploaded,
+    removalMarker: true,
+  };
+  return { store, files: openFiles(store), key, bytes, hash, marker, finding };
+}
+
+test("r2 binding: sweep clears a stranded removal marker and permits a new write", async (t) => {
+  const { store, files, key, bytes, hash, marker, finding } = await strandedMarker("recover");
+  t.mock.method(Date, "now", () => marker.uploaded.getTime() + 1001);
+  assert.deepEqual(await collect(files.sweep({ delete: true, keepWrittenWithinMs: 1000 })), [
+    { ...finding, deleted: true },
+  ]);
+  assert.equal(await bucket.head(key), null);
+  assert.equal(await store.put(bytes), hash);
+  assert.deepEqual(await store.get(hash), bytes);
+});
+
+test("r2 binding: sweep keeps a recent removal marker", async (t) => {
+  const { files, key, marker } = await strandedMarker("recent");
+  t.mock.method(Date, "now", () => marker.uploaded.getTime() + 999);
+  assert.deepEqual(await collect(files.sweep({ delete: true, keepWrittenWithinMs: 1000 })), []);
+  assert.equal((await bucket.head(key))?.version, marker.version);
+});
+
+test("r2 binding: sweep reports an old removal marker without changing it", async (t) => {
+  const { store, files, key, marker, finding } = await strandedMarker("report");
+  t.mock.method(Date, "now", () => marker.uploaded.getTime() + 86_400_001);
+  assert.ok(store.listEntries);
+  assert.deepEqual(await collect(store.listEntries()), []);
+  assert.deepEqual(await collect(files.sweep()), [{ ...finding, deleted: false }]);
+  assert.equal((await bucket.head(key))?.version, marker.version);
+});
+
+test("r2 binding: sweep rechecks a listed marker before deleting", async () => {
+  const { store, files, key, bytes, hash, finding } = await strandedMarker("replaced");
+  const findings = await collect(
+    files.sweep({
+      delete: true,
+      keepWrittenWithinMs: 0,
+      async keep() {
+        await bucket.delete(key);
+        await store.put(bytes);
+        return false;
+      },
+    }),
+  );
+  assert.deepEqual(findings, [{ ...finding, deleted: false }]);
+  assert.deepEqual(await store.get(hash), bytes);
+});
+
 test("r2 binding: a stalled removeIf delete never takes a blob written after its check", async () => {
   const bytes = text("stored while a removal stalled");
   const hash = sha(bytes);
