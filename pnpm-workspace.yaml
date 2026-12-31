@@ -13,5 +13,7 @@ minimumReleaseAgeExclude:
   - "@vercel/oidc@6.0.7"
 # Fixed versions of two packages that azurite brings in. Remove each once azurite brings in a fixed one itself.
 overrides:
+  # miniflare pins 8.23.1, which GHSA-w7p6-25gg-jppr and GHSA-rx28-c24h-x234 cover.
+  "miniflare>ws": "8.23.4"
   "@opentelemetry/instrumentation-http@<0.222.0": "0.222.0"
   "uuid@<11.1.1": "11.1.1"
