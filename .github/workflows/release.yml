@@ -258,4 +258,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ inputs.version }}
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "${TAG#v}" --generate-notes --latest
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "GroveStore ${TAG#v}" --generate-notes --latest
